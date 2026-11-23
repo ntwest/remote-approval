@@ -1,0 +1,18 @@
+[package]
+name = "seat"
+description = "Ask one seat's forwarded agent to sign a challenge."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
+trust = { path = "../trust" }
+
+[dev-dependencies]
+trust = { path = "../trust", features = ["testkit"] }
+approval-msg = { path = "../approval-msg" }
+
+[lints]
+workspace = true
