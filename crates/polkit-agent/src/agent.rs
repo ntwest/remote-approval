@@ -1,0 +1,193 @@
+//! The `org.freedesktop.PolicyKit1.AuthenticationAgent` object and its registration.
+
+use std::collections::HashMap;
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use zbus::blocking::{Connection, Proxy};
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
+use crate::helper::{HelperOutcome, authenticate_on};
+
+const HELPER_SOCKET: &str = "/run/polkit/agent-helper.socket";
+const OBJECT_PATH: &str = "/org/omarchy/RemoteApproval/SessionAgent";
+/// Longest one authentication may run before this agent gives up on it.
+const AUTH_DEADLINE: Duration = Duration::from_secs(30);
+/// How often the agent checks its login session is still open.
+const SESSION_POLL: Duration = Duration::from_secs(5);
+
+/// Why the agent stopped.
+#[derive(Debug)]
+pub enum AgentError {
+    Bus(zbus::Error),
+}
+
+impl From<zbus::Error> for AgentError {
+    fn from(e: zbus::Error) -> Self {
+        Self::Bus(e)
+    }
+}
+
+impl std::fmt::Display for AgentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self::Bus(e) = self;
+        write!(f, "D-Bus: {e}")
+    }
+}
+
+impl std::error::Error for AgentError {}
+
+type Identity = (String, HashMap<String, OwnedValue>);
+
+struct Agent {
+    user: String,
+    uid: u32,
+    /// Open helper connections by cookie, so a cancel can close one.
+    live: Arc<Mutex<HashMap<String, UnixStream>>>,
+    log: fn(&str),
+}
+
+#[zbus::interface(name = "org.freedesktop.PolicyKit1.AuthenticationAgent")]
+impl Agent {
+    async fn begin_authentication(
+        &self,
+        action_id: String,
+        message: String,
+        icon_name: String,
+        details: HashMap<String, String>,
+        cookie: String,
+        identities: Vec<Identity>,
+    ) -> zbus::fdo::Result<()> {
+        let log = self.log;
+        if !identities.iter().any(|(kind, fields)| {
+            kind == "unix-user"
+                && fields
+                    .get("uid")
+                    .and_then(|v| u32::try_from(v).ok())
+                    .is_some_and(|u| u == self.uid)
+        }) {
+            log(&format!("begin {action_id}: not for this user"));
+            return Err(failed("not for this user"));
+        }
+        log(&format!(
+            "begin {action_id}: {message:?} (icon {icon_name:?}, {} details)",
+            details.len()
+        ));
+        let stream = UnixStream::connect(HELPER_SOCKET).map_err(|e| failed(&e.to_string()))?;
+        let keep = stream.try_clone().map_err(|e| failed(&e.to_string()))?;
+        if let Ok(mut live) = self.live.lock() {
+            live.insert(cookie.clone(), keep);
+        }
+        let user = self.user.clone();
+        let c = cookie.clone();
+        let outcome = blocking::unblock(move || {
+            authenticate_on(stream, &user, &c, Instant::now() + AUTH_DEADLINE)
+        })
+        .await;
+        if let Ok(mut live) = self.live.lock() {
+            live.remove(&cookie);
+        }
+        match outcome {
+            Ok(HelperOutcome::Success) => {
+                log(&format!("{action_id}: success"));
+                Ok(())
+            }
+            Ok(HelperOutcome::Failure) => {
+                log(&format!("{action_id}: failure"));
+                Err(failed("authentication failed"))
+            }
+            Err(e) => {
+                log(&format!("{action_id}: {e}"));
+                Err(failed(&e.to_string()))
+            }
+        }
+    }
+
+    fn cancel_authentication(&self, cookie: &str) {
+        (self.log)("cancel");
+        if let Some(s) = self.live.lock().ok().and_then(|mut l| l.remove(cookie)) {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+fn failed(why: &str) -> zbus::fdo::Error {
+    zbus::fdo::Error::Failed(why.to_owned())
+}
+
+/// Registers this process as the polkit agent for login session `session_id` and serves
+/// until that session closes. `log` receives one line per event.
+///
+/// # Errors
+///
+/// Returns a D-Bus error from connecting, serving or registering.
+pub fn run_agent(session_id: &str, user: &str, uid: u32, log: fn(&str)) -> Result<(), AgentError> {
+    let agent = Agent {
+        user: user.to_owned(),
+        uid,
+        live: Arc::default(),
+        log,
+    };
+    let conn = zbus::blocking::connection::Builder::system()?
+        .serve_at(OBJECT_PATH, agent)?
+        .build()?;
+    let authority = Proxy::new(
+        &conn,
+        "org.freedesktop.PolicyKit1",
+        "/org/freedesktop/PolicyKit1/Authority",
+        "org.freedesktop.PolicyKit1.Authority",
+    )?;
+    let subject = (
+        "unix-session",
+        HashMap::from([("session-id", Value::from(session_id))]),
+    );
+    let options: HashMap<&str, Value> = HashMap::new();
+    let locale = std::env::var("LANG").unwrap_or_else(|_| "C".to_owned());
+    authority.call_method(
+        "RegisterAuthenticationAgentWithOptions",
+        &(&subject, locale.as_str(), OBJECT_PATH, &options),
+    )?;
+    log(&format!("registered for session {session_id}"));
+
+    let manager = Proxy::new(
+        &conn,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+    )?;
+    loop {
+        std::thread::sleep(SESSION_POLL);
+        if !session_open(&conn, &manager, session_id) {
+            break;
+        }
+    }
+    let _ = authority.call_method("UnregisterAuthenticationAgent", &(&subject, OBJECT_PATH));
+    log(&format!("session {session_id} closed"));
+    Ok(())
+}
+
+fn session_open(conn: &Connection, manager: &Proxy<'_>, session_id: &str) -> bool {
+    let Ok(path) = manager.call::<_, _, OwnedObjectPath>("GetSession", &(session_id,)) else {
+        return false;
+    };
+    let Ok(session) = Proxy::new(
+        conn,
+        "org.freedesktop.login1",
+        path,
+        "org.freedesktop.login1.Session",
+    ) else {
+        return false;
+    };
+    session
+        .get_property::<String>("State")
+        .is_ok_and(|s| s != "closing")
+}
+
+/// Whether `/run/polkit/agent-helper.socket` exists; without it this agent cannot work.
+#[must_use]
+pub fn helper_available() -> bool {
+    Path::new(HELPER_SOCKET).exists()
+}
