@@ -26,13 +26,26 @@ impl Sessions for FakeSessions {
 struct FakeAddrs;
 impl SeatAddresses for FakeAddrs {
     fn addresses(&self, seat: &str) -> Vec<IpAddr> {
-        if seat == "laptop" {
-            vec![SEAT_IP.parse().expect("ip")]
+        match seat {
+            "laptop" => vec![SEAT_IP.parse().expect("ip")],
+            "main" => vec![OTHER_IP.parse().expect("ip")],
+            _ => vec![],
+        }
+    }
+
+    fn seat_for(&self, ip: IpAddr) -> Option<String> {
+        if ip == SEAT_IP.parse::<IpAddr>().expect("ip") {
+            Some("laptop".to_owned())
+        } else if ip == OTHER_IP.parse::<IpAddr>().expect("ip") {
+            Some("main".to_owned())
         } else {
-            vec![]
+            None
         }
     }
 }
+
+/// A seat with no session in these tests.
+const OTHER_IP: &str = "100.64.0.9";
 
 fn uid() -> u32 {
     rustix::process::getuid().as_raw()
@@ -46,12 +59,17 @@ fn now() -> u64 {
 }
 
 fn fake_proc(root: &Path, pid: u32, start: u64) {
+    fake_proc_under(root, pid, start, 1);
+}
+
+/// `pid` as a child of `parent`, such as an SSH session's leader.
+fn fake_proc_under(root: &Path, pid: u32, start: u64, parent: u32) {
     let dir = root.join(pid.to_string());
     std::fs::create_dir_all(&dir).expect("proc dir");
     let filler = "0 ".repeat(17);
     std::fs::write(
         dir.join("stat"),
-        format!("{pid} (bash) S 1 {filler}{start} 0 0\n"),
+        format!("{pid} (bash) S {parent} {filler}{start} 0 0\n"),
     )
     .expect("stat");
     std::fs::write(dir.join("comm"), "bash\n").expect("comm");
@@ -88,10 +106,11 @@ fn env(key: &SoftSkKey, seat: Option<&str>, records: u32, mode: Mode, session_ip
             .expect("encodes"),
     )
     .expect("host key");
+    let choices = runtime.join("remote-approval/choices");
     if let Some(seat) = seat {
-        std::fs::create_dir_all(runtime.join("remote-approval")).expect("dir");
-        std::fs::write(runtime.join("remote-approval/seat"), format!("{seat}\n")).expect("seat");
+        seat_choice::store(&choices, &seat_choice::Scope::All, seat, 3600, now()).expect("seat");
     }
+    let used = p("used");
     for i in 0..records {
         fake_proc(&proc_root, SUBJECT + i, 777);
         write_record(
@@ -132,6 +151,8 @@ fn env(key: &SoftSkKey, seat: Option<&str>, records: u32, mode: Mode, session_ip
             host_key,
             home,
             runtime_dir: runtime,
+            choices,
+            used,
             proc_root,
             deadline: Duration::from_secs(5),
         },
@@ -258,7 +279,7 @@ fn silent_seat_returns_false_before_deadline() {
 }
 
 fn seat_path(e: &Env) -> PathBuf {
-    e.cfg.runtime_dir.join("remote-approval/seat")
+    e.cfg.choices.join("all")
 }
 
 #[test]
@@ -266,7 +287,7 @@ fn symlinked_seat_file_steps_aside() {
     let (k, agent_k) = key_pair();
     let e = env(&k, Some("laptop"), 1, Mode::Keys(vec![agent_k]), SEAT_IP);
     let target = e.cfg.runtime_dir.join("secret");
-    std::fs::write(&target, "laptop\n").expect("target");
+    std::fs::write(&target, format!("seat=laptop\nset={}\nidle=3600\n", now())).expect("target");
     std::fs::remove_file(seat_path(&e)).expect("rm");
     std::os::unix::fs::symlink(&target, seat_path(&e)).expect("symlink");
     let (ok, lines) = go(&e);
@@ -337,4 +358,67 @@ fn a_seat_that_fails_the_sign_steps_aside() {
         SEAT_IP,
     );
     assert_eq!(go_verdict(&e).0, Verdict::StepAside);
+}
+
+#[test]
+fn the_requesters_ssh_session_is_used_with_no_choice() {
+    let (k, agent_k) = key_pair();
+    let e = env(&k, None, 1, Mode::Keys(vec![agent_k]), SEAT_IP);
+    // The requester runs under the SSH session's leader, which the fake sessions name.
+    fake_proc_under(
+        &e.cfg.proc_root,
+        SUBJECT,
+        777,
+        std::os::unix::process::parent_id(),
+    );
+    let (ok, lines) = go(&e);
+    assert!(ok, "{lines:?}");
+    assert!(
+        logged(&lines, "seat laptop (this SSH session)"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_chosen_seat_without_a_session_steps_aside() {
+    let (k, agent_k) = key_pair();
+    // main is chosen, but only laptop has a session, and the requester runs in it.
+    let e = env(&k, Some("main"), 1, Mode::Keys(vec![agent_k]), SEAT_IP);
+    fake_proc_under(
+        &e.cfg.proc_root,
+        SUBJECT,
+        777,
+        std::os::unix::process::parent_id(),
+    );
+    let (ok, lines) = go(&e);
+    assert!(!ok);
+    assert!(
+        logged(&lines, "seat main (your choice for everything)"),
+        "{lines:?}"
+    );
+    assert!(logged(&lines, "no session from seat main"), "{lines:?}");
+}
+
+#[test]
+fn an_approval_restarts_the_choice_clock() {
+    let (k, agent_k) = key_pair();
+    let e = env(&k, Some("laptop"), 1, Mode::Keys(vec![agent_k]), SEAT_IP);
+    let note = e.cfg.used.join(format!("{}-all", uid()));
+    assert!(!note.exists());
+    assert!(go(&e).0);
+    assert!(note.exists());
+}
+
+#[test]
+fn a_refused_request_does_not_restart_the_clock() {
+    let (k, agent_k) = key_pair();
+    let e = env(
+        &k,
+        Some("laptop"),
+        1,
+        Mode::RefuseSign(vec![agent_k]),
+        SEAT_IP,
+    );
+    let _ = go(&e);
+    assert!(!e.cfg.used.join(format!("{}-all", uid())).exists());
 }

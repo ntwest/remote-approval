@@ -13,8 +13,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use approval_msg::Challenge;
 use requester::{Match, consume, find_for_user_at, reported_chain};
 use seat::{Outcome, ask};
+use seat_locator::{Source, locate, requester};
 use sha2::{Digest, Sha256};
-use socket_resolver::{SeatAddresses, Sessions, resolve};
+use socket_resolver::{SeatAddresses, Sessions, resolve_from};
 use trust::{NonceLedger, issue, load_trusted, verify};
 
 /// Where `approve-pam` reads and how long it may take.
@@ -25,6 +26,10 @@ pub struct Config {
     pub host_key: PathBuf,
     pub home: PathBuf,
     pub runtime_dir: PathBuf,
+    /// The user's seat choices: `<runtime_dir>/remote-approval/choices`.
+    pub choices: PathBuf,
+    /// Root-owned notes of approvals that used a choice: `/run/remote-approval/used`.
+    pub used: PathBuf,
     pub proc_root: PathBuf,
     pub deadline: Duration,
 }
@@ -101,10 +106,6 @@ fn approve(
     log: &mut dyn FnMut(&str),
     deadline: Instant,
 ) -> Result<(), Ended> {
-    let seat_name =
-        read_seat(&cfg.runtime_dir.join("remote-approval/seat"), uid).ok_or("no seat chosen")?;
-    log(&format!("seat {seat_name}"));
-
     let now = unix_now();
     let (record, path) = match find_for_user_at(&cfg.spool, &cfg.proc_root, uid, now) {
         Match::One(r, p) => (r, p),
@@ -117,10 +118,27 @@ fn approve(
         record.action_id, record.subject_pid, record.program, record.command_line
     ));
 
+    let located = locate(
+        &requester(&cfg.proc_root, record.subject_pid),
+        &cfg.choices,
+        &cfg.used,
+        uid,
+        now,
+        &sessions.ssh_sessions(uid),
+        addrs,
+    )
+    .ok_or("no seat chosen")?;
+    let seat_name = located.seat.as_str();
+    log(&format!("seat {seat_name} ({})", located.source));
+    let leader = match located.source {
+        Source::SshSession { leader_pid } => Some(leader_pid),
+        Source::Pane(_) | Source::All => None,
+    };
+
     let trusted_text = fs::read_to_string(&cfg.trusted).map_err(|_| "no trusted list")?;
     let trusted = load_trusted(&trusted_text).map_err(|e| format!("trusted list: {e}"))?;
 
-    let resolved = resolve(&seat_name, uid, &cfg.home, sessions, addrs)
+    let resolved = resolve_from(seat_name, leader, uid, &cfg.home, sessions, addrs)
         .ok_or_else(|| format!("no session from seat {seat_name}"))?;
     log(&format!("socket {}", resolved.socket.display()));
 
@@ -153,6 +171,11 @@ fn approve(
     )
     .map_err(|e| format!("bad signature: {e}"))?;
     log("verified");
+    match &located.source {
+        Source::Pane(scope) => seat_choice::note_used(&cfg.used, uid, scope),
+        Source::All => seat_choice::note_used(&cfg.used, uid, &seat_choice::Scope::All),
+        Source::SshSession { .. } => {}
+    }
     // A record that cannot be removed expires after the window anyway.
     let _ = consume(&path);
     Ok(())
@@ -176,34 +199,4 @@ fn nonce() -> Result<[u8; 32], String> {
         .and_then(|mut f| f.read_exact(&mut n))
         .map_err(|_| "no randomness")?;
     Ok(n)
-}
-
-/// Longest seat name accepted.
-const MAX_SEAT_NAME: usize = 64;
-
-/// Reads the user's seat choice. The file is the user's, read as root, so it must be a regular
-/// file owned by `uid`, opened without following a symlink and without blocking on a FIFO. Only
-/// its first line counts, and only a short name of letters, digits, `.`, `_` and `-`.
-fn read_seat(path: &std::path::Path, uid: u32) -> Option<String> {
-    use rustix::fs::{FileType, Mode, OFlags, fstat, open};
-    let fd = open(
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
-    let st = fstat(&fd).ok()?;
-    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile || st.st_uid != uid {
-        return None;
-    }
-    let mut buf = [0u8; MAX_SEAT_NAME + 2];
-    let n = rustix::io::read(&fd, &mut buf).ok()?;
-    let text = std::str::from_utf8(&buf[..n]).ok()?;
-    let name = text.lines().next()?.trim();
-    let ok = !name.is_empty()
-        && name.len() <= MAX_SEAT_NAME
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    ok.then(|| name.to_owned())
 }

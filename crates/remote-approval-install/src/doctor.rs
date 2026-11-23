@@ -86,6 +86,10 @@ pub fn target(p: &Paths) -> Vec<Check> {
             p.user(".ssh/rc").is_file(),
             "~/.ssh/rc starts session-agent",
         ),
+        with(
+            file(&p.user(".local/bin/approval-seat")),
+            "approval-seat installed",
+        ),
     ];
     if p.live() {
         let protect = Command::new("systemctl")

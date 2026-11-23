@@ -55,6 +55,8 @@ fn main() -> ExitCode {
         host_key: PathBuf::from("/etc/ssh/ssh_host_ed25519_key.pub"),
         home: user.dir.clone(),
         runtime_dir: PathBuf::from(format!("/run/user/{uid}")),
+        choices: PathBuf::from(format!("/run/user/{uid}/remote-approval/choices")),
+        used: PathBuf::from("/run/remote-approval/used"),
         proc_root: PathBuf::from("/proc"),
         deadline: DEADLINE,
     };

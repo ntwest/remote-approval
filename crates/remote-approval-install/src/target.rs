@@ -228,7 +228,9 @@ pub fn install_user(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     let bytes = fs::read(p.bin_dir.join("session-agent"))?;
     put(&agent, &bytes, 0o755, log)?;
     let body = format!("{RC_MARK}\n\"{}\"\n", agent.display());
-    put(&rc, body.as_bytes(), 0o644, log)
+    put(&rc, body.as_bytes(), 0o644, log)?;
+    let seat = fs::read(p.bin_dir.join("approval-seat"))?;
+    put(&p.user(".local/bin/approval-seat"), &seat, 0o755, log)
 }
 
 /// Removes the user part. A `~/.ssh/rc` that is not ours stays.
@@ -242,6 +244,7 @@ pub fn uninstall_user(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
         remove(&rc, log)?;
     }
     remove(&p.user(".local/lib/remote-approval/session-agent"), log)?;
+    remove(&p.user(".local/bin/approval-seat"), log)?;
     remove_empty(&p.user(".local/lib/remote-approval"))
 }
 

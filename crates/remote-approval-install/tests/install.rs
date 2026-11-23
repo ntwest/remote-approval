@@ -27,6 +27,7 @@ fn env() -> Env {
         "approval-record",
         "session-agent",
         "seat-agent-proxy",
+        "approval-seat",
     ] {
         fs::write(bins.join(b), format!("#!{b}")).expect("bin");
     }
@@ -431,6 +432,50 @@ fn the_helper_may_write_refusal_notes() {
         tmpfiles
             .lines()
             .any(|l| l == "d /run/remote-approval/refused 0700 root root -"),
+        "{tmpfiles}"
+    );
+}
+
+#[test]
+fn approval_seat_is_installed_and_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    target::install_user(&e.p, &mut quiet()).expect("user");
+    let bin = e.p.user(".local/bin/approval-seat");
+    assert_eq!(fs::read_to_string(&bin).expect("bin"), "#!approval-seat");
+    assert_eq!(
+        fs::metadata(&bin).expect("meta").permissions().mode() & 0o777,
+        0o755
+    );
+    assert!(
+        doctor::target(&e.p)
+            .iter()
+            .any(|c| c.what == "approval-seat installed" && c.status == doctor::Status::Ok)
+    );
+    target::uninstall_user(&e.p, &mut quiet()).expect("uninstall");
+    assert!(!bin.exists());
+}
+
+#[test]
+fn the_helper_may_write_used_notes() {
+    let e = env();
+    target::install_root(&e.p, None, None, &mut quiet()).expect("install");
+    let dropin = fs::read_to_string(
+        e.p.sys("/etc/systemd/system/polkit-agent-helper@.service.d/50-remote-approval.conf"),
+    )
+    .expect("dropin");
+    assert!(
+        dropin
+            .lines()
+            .any(|l| l == "ReadWritePaths=-/run/remote-approval/used"),
+        "{dropin}"
+    );
+    let tmpfiles =
+        fs::read_to_string(e.p.sys("/etc/tmpfiles.d/remote-approval.conf")).expect("tmpfiles");
+    assert!(
+        tmpfiles
+            .lines()
+            .any(|l| l == "d /run/remote-approval/used 0755 root root -"),
         "{tmpfiles}"
     );
 }

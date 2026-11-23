@@ -11,6 +11,8 @@ approval-msg = { path = "../approval-msg" }
 trust = { path = "../trust" }
 requester = { path = "../requester" }
 socket-resolver = { path = "../socket-resolver" }
+seat-locator = { path = "../seat-locator" }
+seat-choice = { path = "../seat-choice" }
 seat = { path = "../seat" }
 ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
 sha2 = "0.10"
@@ -21,6 +23,7 @@ rustix = { version = "1", features = ["process", "event", "fs"] }
 rustix = { version = "1", features = ["fs", "process"] }
 tempfile = "3.27.0"
 trust = { path = "../trust", features = ["testkit"] }
+seat-choice = { path = "../seat-choice" }
 
 [lints]
 workspace = true
