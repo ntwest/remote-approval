@@ -1,22 +1,46 @@
 //! Checks each installed piece and reports one line per check.
 
 use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
 use std::process::Command;
 
 use crate::Paths;
 use crate::target::PAM_LINE;
 
+/// How one check came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Ok,
+    Fail,
+    /// This user may not look, for example at a root-only directory.
+    Unknown,
+}
+
 /// One check's result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
-    pub ok: bool,
+    pub status: Status,
     pub what: String,
 }
 
 fn check(ok: bool, what: &str) -> Check {
+    with(if ok { Status::Ok } else { Status::Fail }, what)
+}
+
+fn with(status: Status, what: &str) -> Check {
     Check {
-        ok,
+        status,
         what: what.to_owned(),
+    }
+}
+
+/// Whether `path` is a file, or `Unknown` when this user may not look.
+fn file(path: &Path) -> Status {
+    match fs::metadata(path) {
+        Ok(m) if m.is_file() => Status::Ok,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => Status::Unknown,
+        _ => Status::Fail,
     }
 }
 
@@ -33,27 +57,24 @@ pub fn target(p: &Paths) -> Vec<Check> {
             first_auth == Some(PAM_LINE),
             "approve-pam is the first auth line of polkit-1",
         ),
-        check(
-            p.sys("/usr/local/lib/remote-approval/approve-pam")
-                .is_file(),
+        with(
+            file(&p.sys("/usr/local/lib/remote-approval/approve-pam")),
             "approve-pam installed",
         ),
-        check(
-            p.sys("/usr/local/lib/remote-approval/approval-record")
-                .is_file(),
+        with(
+            file(&p.sys("/usr/local/lib/remote-approval/approval-record")),
             "approval-record installed",
         ),
-        check(
-            p.sys("/etc/polkit-1/rules.d/90-remote-approval.rules")
-                .is_file(),
+        with(
+            file(&p.sys("/etc/polkit-1/rules.d/90-remote-approval.rules")),
             "polkit rule installed",
         ),
-        check(
-            p.sys("/etc/remote-approval/trusted").is_file(),
+        with(
+            file(&p.sys("/etc/remote-approval/trusted")),
             "trusted key list present",
         ),
-        check(
-            p.sys("/etc/remote-approval/seats").is_file(),
+        with(
+            file(&p.sys("/etc/remote-approval/seats")),
             "seats file present",
         ),
         check(

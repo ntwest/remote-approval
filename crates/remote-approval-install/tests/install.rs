@@ -82,7 +82,10 @@ fn target_install_writes_every_file() {
     .expect("root");
     target::install_user(&e.p, &mut quiet()).expect("user");
     let checks = doctor::target(&e.p);
-    assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    assert!(
+        checks.iter().all(|c| c.status == doctor::Status::Ok),
+        "{checks:?}"
+    );
     assert!(e.p.sys("/etc/tmpfiles.d/remote-approval.conf").is_file());
     assert!(
         e.p.sys("/etc/systemd/system/polkit-agent-helper@.service.d/50-remote-approval.conf")
@@ -208,7 +211,10 @@ fn seat_install_writes_units_and_ssh_block() {
     let (e, o) = seat_env();
     seat::install(&e.p, &o, &mut quiet()).expect("seat");
     let checks = doctor::seat(&e.p);
-    assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    assert!(
+        checks.iter().all(|c| c.status == doctor::Status::Ok),
+        "{checks:?}"
+    );
     let config = fs::read_to_string(e.p.user(".ssh/config")).expect("config");
     assert!(config.starts_with(BLOCK_BEGIN), "{config}");
     assert!(config.contains("Host laptop omarchy-legion-laptop\n"));
@@ -247,4 +253,52 @@ fn seat_refuses_missing_key_handle() {
     let (e, mut o) = seat_env();
     o.keys = vec!["/nonexistent/handle".to_owned()];
     assert!(seat::install(&e.p, &o, &mut quiet()).is_err());
+}
+
+#[test]
+fn unreadable_check_is_unknown_not_fail() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = env();
+    target::install_root(
+        &e.p,
+        Some("ssh-sk x\n"),
+        Some("main 100.1.2.3\n"),
+        &mut quiet(),
+    )
+    .expect("root");
+    target::install_user(&e.p, &mut quiet()).expect("user");
+    let rules = e.p.sys("/etc/polkit-1/rules.d");
+    fs::set_permissions(&rules, fs::Permissions::from_mode(0o000)).expect("chmod");
+    let checks = doctor::target(&e.p);
+    fs::set_permissions(&rules, fs::Permissions::from_mode(0o755)).expect("chmod back");
+    let rule = checks
+        .iter()
+        .find(|c| c.what == "polkit rule installed")
+        .expect("rule check");
+    assert_eq!(rule.status, doctor::Status::Unknown, "{checks:?}");
+    assert!(
+        checks.iter().all(|c| c.status != doctor::Status::Fail),
+        "{checks:?}"
+    );
+}
+
+#[test]
+fn missing_file_is_fail() {
+    let e = env();
+    let checks = doctor::target(&e.p);
+    let rule = checks
+        .iter()
+        .find(|c| c.what == "polkit rule installed")
+        .expect("rule check");
+    assert_eq!(rule.status, doctor::Status::Fail);
+}
+
+#[test]
+fn signer_unit_treats_agent_exit_2_as_success() {
+    let (e, o) = seat_env();
+    seat::install(&e.p, &o, &mut quiet()).expect("seat");
+    let unit = fs::read_to_string(e.p.user(".config/systemd/user/remote-approval-signer.service"))
+        .expect("unit");
+    // ssh-agent -D exits 2 on SIGTERM; without this, every stop leaves the unit "failed".
+    assert!(unit.lines().any(|l| l == "SuccessExitStatus=2"), "{unit}");
 }

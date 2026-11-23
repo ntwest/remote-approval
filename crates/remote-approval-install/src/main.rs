@@ -100,9 +100,19 @@ fn main() -> ExitCode {
                 doctor::seat(&p)
             };
             for c in &checks {
-                println!("{} {}", if c.ok { "ok  " } else { "FAIL" }, c.what);
+                let mark = match c.status {
+                    doctor::Status::Ok => "ok  ",
+                    doctor::Status::Fail => "FAIL",
+                    doctor::Status::Unknown => "??  ",
+                };
+                let note = if c.status == doctor::Status::Unknown {
+                    " (can't check as this user)"
+                } else {
+                    ""
+                };
+                println!("{mark} {}{note}", c.what);
             }
-            if checks.iter().all(|c| c.ok) {
+            if checks.iter().all(|c| c.status != doctor::Status::Fail) {
                 Ok(())
             } else {
                 Err(std::io::Error::other("some checks failed"))
