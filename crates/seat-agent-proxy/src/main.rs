@@ -40,6 +40,7 @@ fn main() -> ExitCode {
         lock: Arc::new(CommandLock::omarchy()),
         log,
         reset_signer: Arc::new(reset_signer),
+        notify: Arc::new(notify),
     };
     log(&format!("listening on {}", socket.display()));
     serve(&listener, deps, Limits::default());
@@ -60,6 +61,20 @@ fn reset_signer() {
         if !ok {
             log("could not restart the dedicated agent");
         }
+    });
+}
+
+/// A desktop notification that goes away by itself once the key's wait is over.
+fn notify(title: &str, body: &str) {
+    let (title, body) = (title.to_owned(), body.to_owned());
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("notify-send")
+            .args(["--app-name=Remote approval", "--expire-time=30000", "--"])
+            .args([&title, &body])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     });
 }
 

@@ -42,6 +42,7 @@ fn payload_matches_contract_examples() {
             row("Via", "ssh to omarchy-legion-laptop", RowKind::Observed),
         ],
         deadline_unix: 1_800_000_020,
+        held_by: None,
     };
     let reply = "/run/user/1000/remote-approval/cards/r.a1b2c3d4e5f6";
     let got: serde_json::Value =
@@ -58,6 +59,17 @@ fn payload_matches_contract_examples() {
     ))
     .expect("json");
     assert_eq!(got, example("touch.json"));
+
+    let mut busy = touch.clone();
+    busy.state = CardState::Busy;
+    busy.held_by = Some("/usr/bin/true PRESS-ESCAPE-1".to_owned());
+    let got: serde_json::Value = serde_json::from_str(&payload(
+        &busy,
+        "b1b2b3b4b5b6",
+        "/run/user/1000/remote-approval/cards/r.b1b2b3b4b5b6",
+    ))
+    .expect("json");
+    assert_eq!(got, example("busy.json"));
 
     let got: serde_json::Value =
         serde_json::from_str(&close_payload("a1b2c3d4e5f6")).expect("json");
@@ -102,6 +114,7 @@ fn card() -> Card {
         state: CardState::Waiting,
         rows: vec![],
         deadline_unix: 0,
+        held_by: None,
     }
 }
 

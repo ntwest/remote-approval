@@ -47,7 +47,7 @@ impl Shell for FakeShell {
         let v: serde_json::Value = serde_json::from_str(payload).expect("json");
         let answer = *self.answer.lock().expect("lock");
         if v["action"] == "show"
-            && v["state"] == "touch"
+            && (v["state"] == "touch" || v["state"] == "busy")
             && let Some(reply) = v["reply"].as_str()
         {
             let reply = reply.to_owned();
@@ -155,6 +155,8 @@ struct Rig {
     resets: Arc<AtomicUsize>,
     /// Sign requests the fake agent refuses at once before it signs again.
     fails_left: Arc<AtomicUsize>,
+    /// Desktop notifications: title and body.
+    notes: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 fn rig(answer: Option<&'static str>, delay_ms: u64, limits: Limits) -> Rig {
@@ -190,6 +192,8 @@ fn rig_touch(
     });
     let resets = Arc::new(AtomicUsize::new(0));
     let reset_count = Arc::clone(&resets);
+    let notes: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let note_list = Arc::clone(&notes);
     let shell = Arc::new(FakeShell {
         answer: Mutex::new(answer),
         ack: AtomicBool::new(true),
@@ -214,6 +218,12 @@ fn rig_touch(
         reset_signer: Arc::new(move || {
             reset_count.fetch_add(1, Ordering::SeqCst);
         }),
+        notify: Arc::new(move |title: &str, body: &str| {
+            note_list
+                .lock()
+                .expect("notes")
+                .push((title.to_owned(), body.to_owned()));
+        }),
     };
     std::thread::spawn(move || serve(&listener, deps, limits));
     Rig {
@@ -226,6 +236,7 @@ fn rig_touch(
         signs,
         resets,
         fails_left,
+        notes,
     }
 }
 
@@ -688,4 +699,51 @@ fn a_retried_sign_stops_when_the_card_is_cancelled() {
         after,
         "no retry after the card closed"
     );
+}
+
+#[test]
+fn a_cancel_at_the_key_says_the_key_is_still_waiting() {
+    let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(1500));
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![5]
+    );
+    let notes = r.notes.lock().expect("notes");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "Security key still waiting");
+    assert!(
+        notes[0].1.contains("'/usr/bin/true APPROVE-1'")
+            && notes[0].1.contains("Touch to release it")
+            && notes[0].1.contains("wait ~30 s"),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_card_while_the_key_is_held_says_so_then_asks_for_the_touch() {
+    let long = Limits {
+        card_secs: 8,
+        sign_secs: 8,
+        ..limits()
+    };
+    let r = rig_touch(Some("CANCEL"), 50, long, Duration::from_millis(2500));
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![5]
+    );
+    // The key refuses twice at once while it waits out the cancelled touch, then asks again.
+    *r.shell.answer.lock().expect("lock") = None;
+    r.fails_left.store(2, Ordering::SeqCst);
+    r.shell.seen.lock().expect("lock").clear();
+    let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert_eq!(reply[0], 14);
+    let seen = r.shell.seen.lock().expect("lock");
+    let states: Vec<&str> = seen
+        .iter()
+        .filter(|v| v["action"] == "show")
+        .filter_map(|v| v["state"].as_str())
+        .collect();
+    assert_eq!(states, ["busy", "touch"], "{seen:?}");
+    let first = seen.iter().find(|v| v["action"] == "show").expect("card");
+    assert_eq!(first["heldBy"], "/usr/bin/true APPROVE-1");
 }

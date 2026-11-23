@@ -49,6 +49,9 @@ impl Default for Limits {
     }
 }
 
+/// Shows a desktop notification: title, body.
+pub type Notify = dyn Fn(&str, &str) + Send + Sync;
+
 /// Everything the proxy talks to.
 #[derive(Clone)]
 pub struct Deps {
@@ -62,6 +65,8 @@ pub struct Deps {
     pub log: fn(&str),
     /// Restarts the dedicated agent, which ends a sign still waiting at the key.
     pub reset_signer: Arc<dyn Fn() + Send + Sync>,
+    /// Shows a desktop notification: title, body.
+    pub notify: Arc<Notify>,
 }
 
 /// Shared between connections.
@@ -72,6 +77,8 @@ pub(crate) struct State {
     pub signing: Mutex<()>,
     /// The dedicated agent's last key listing, answered while it is busy at the key.
     pub identities: Mutex<Option<Vec<u8>>>,
+    /// A cancelled request whose touch the key is still waiting out, and until about when.
+    pub key_held: Mutex<Option<(String, std::time::Instant)>>,
 }
 
 /// Serves forwarded connections on `listener` until it fails, one thread per connection, at most
@@ -83,6 +90,7 @@ pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
         pending: AtomicUsize::new(0),
         signing: Mutex::new(()),
         identities: Mutex::new(None),
+        key_held: Mutex::new(None),
     });
     let live = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {

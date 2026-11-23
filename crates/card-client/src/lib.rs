@@ -44,6 +44,8 @@ pub enum CardState {
     Queued,
     Waiting,
     Touch,
+    /// The key is still waiting out a cancelled request's touch; see [`Card::held_by`].
+    Busy,
     Error,
     Cancelled,
 }
@@ -59,6 +61,8 @@ pub struct Card {
     pub state: CardState,
     pub rows: Vec<Row>,
     pub deadline_unix: u64,
+    /// For [`CardState::Busy`]: the cancelled request's command.
+    pub held_by: Option<String>,
 }
 
 /// How a shown card ended.
@@ -120,6 +124,8 @@ struct ShowPayload<'a> {
     subtitle: &'a str,
     command: &'a str,
     state: CardState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held_by: Option<&'a str>,
     rows: &'a [Row],
     deadline_unix: u64,
     reply: &'a str,
@@ -144,6 +150,7 @@ pub fn payload(card: &Card, request_key: &str, reply: &str) -> String {
         subtitle: &card.subtitle,
         command: &card.command,
         state: card.state,
+        held_by: card.held_by.as_deref(),
         rows: &card.rows,
         deadline_unix: card.deadline_unix,
         reply,
