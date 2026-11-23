@@ -1,0 +1,22 @@
+[package]
+name = "trust"
+description = "Trusted credential list and every remote-approval signature check."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+testkit = []
+
+[dependencies]
+approval-msg = { path = "../approval-msg" }
+ed25519-dalek = "3.0.0"
+sha2 = "0.10"
+ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+trust = { path = ".", features = ["testkit"] }
