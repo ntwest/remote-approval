@@ -352,3 +352,24 @@ fn seat_install_and_uninstall_keep_a_symlinked_ssh_config() {
         "Host laptop\n    User ntw\n"
     );
 }
+
+#[test]
+fn proxy_unit_survives_a_restart_of_the_signer() {
+    let (e, o) = seat_env();
+    seat::install(&e.p, &o, &mut quiet()).expect("seat");
+    let unit = fs::read_to_string(e.p.user(".config/systemd/user/remote-approval-proxy.service"))
+        .expect("unit");
+    // The proxy restarts the signer to end a sign stuck at the key; Requires= or BindsTo= would
+    // take the proxy down with it, mid-reply.
+    assert!(
+        !unit
+            .lines()
+            .any(|l| l.starts_with("Requires=") || l.starts_with("BindsTo=")),
+        "{unit}"
+    );
+    assert!(
+        unit.lines()
+            .any(|l| l == "Wants=remote-approval-signer.service"),
+        "{unit}"
+    );
+}

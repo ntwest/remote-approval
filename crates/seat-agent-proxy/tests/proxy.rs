@@ -107,6 +107,7 @@ fn fake_signer(
     signs: &AtomicUsize,
     touch_after: Duration,
     busy: &Mutex<()>,
+    fails_left: &AtomicUsize,
 ) {
     while let Ok(msg) = wire::read_message(s, Instant::now() + Duration::from_secs(30)) {
         let _busy = busy.lock().expect("busy");
@@ -116,6 +117,15 @@ fn fake_signer(
                 wire::put_string(&mut out, &key.public().to_bytes().expect("blob")).expect("put");
                 wire::put_string(&mut out, b"test").expect("put");
                 out
+            }
+            Some((&13, _))
+                if fails_left
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok() =>
+            {
+                // A key still busy with an abandoned sign: refused at once, no touch asked.
+                signs.fetch_add(1, Ordering::SeqCst);
+                vec![5]
             }
             Some((&13, mut rest)) => {
                 signs.fetch_add(1, Ordering::SeqCst);
@@ -143,6 +153,8 @@ struct Rig {
     key: SoftSkKey,
     signs: Arc<AtomicUsize>,
     resets: Arc<AtomicUsize>,
+    /// Sign requests the fake agent refuses at once before it signs again.
+    fails_left: Arc<AtomicUsize>,
 }
 
 fn rig(answer: Option<&'static str>, delay_ms: u64, limits: Limits) -> Rig {
@@ -165,12 +177,15 @@ fn rig_touch(
     let agent_key = key.clone();
     let counter = Arc::clone(&signs);
     let busy = Arc::new(Mutex::new(()));
+    let fails_left = Arc::new(AtomicUsize::new(0));
+    let fails = Arc::clone(&fails_left);
     std::thread::spawn(move || {
         for s in signer_listener.incoming().flatten() {
             let k = agent_key.clone();
             let c = Arc::clone(&counter);
             let b = Arc::clone(&busy);
-            std::thread::spawn(move || fake_signer(&s, &k, &c, touch_after, &b));
+            let f = Arc::clone(&fails);
+            std::thread::spawn(move || fake_signer(&s, &k, &c, touch_after, &b, &f));
         }
     });
     let resets = Arc::new(AtomicUsize::new(0));
@@ -210,6 +225,7 @@ fn rig_touch(
         key,
         signs,
         resets,
+        fails_left,
     }
 }
 
@@ -646,4 +662,30 @@ fn a_key_listing_is_answered_while_a_sign_waits_at_the_key() {
         start.elapsed()
     );
     let _ = sign.join();
+}
+
+#[test]
+fn a_sign_the_key_refuses_at_once_is_tried_again_while_the_card_is_up() {
+    let r = rig(None, 0, limits());
+    r.fails_left.store(2, Ordering::SeqCst);
+    let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert_eq!(reply[0], 14);
+    assert_eq!(r.signs.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_retried_sign_stops_when_the_card_is_cancelled() {
+    let r = rig(Some("CANCEL"), 300, limits());
+    r.fails_left.store(usize::MAX, Ordering::SeqCst);
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![5]
+    );
+    let after = r.signs.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(
+        r.signs.load(Ordering::SeqCst),
+        after,
+        "no retry after the card closed"
+    );
 }

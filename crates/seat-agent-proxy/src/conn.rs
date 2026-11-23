@@ -16,6 +16,12 @@ use crate::State;
 /// How long the proxy waits for the next message on an idle connection.
 const IDLE: Duration = Duration::from_secs(3600);
 
+/// A sign refused faster than this never waited for a touch.
+const QUICK_REFUSAL: Duration = Duration::from_secs(2);
+
+/// Pause before trying such a sign again.
+const RETRY_AFTER: Duration = Duration::from_millis(500);
+
 pub fn handle(state: &Arc<State>, stream: &UnixStream) {
     let via = peer_description(stream);
     let mut bound: Option<Bound> = None;
@@ -241,7 +247,24 @@ fn ask_key(state: &Arc<State>, msg: &[u8], deadline: Instant) -> KeyAsk {
         }
         let sign_deadline =
             deadline.min(Instant::now() + Duration::from_secs(signer_state.limits.sign_secs));
-        let reply = forward(&signer_state, &request, sign_deadline);
+        // A key still waiting out an abandoned sign refuses a new one at once, without asking
+        // for a touch. Such a quick refusal is tried again while the card is up.
+        let reply = loop {
+            let started = Instant::now();
+            let reply = forward(&signer_state, &request, sign_deadline);
+            let quick = started.elapsed() < QUICK_REFUSAL;
+            if reply.first() == Some(&wire::SIGN_RESPONSE)
+                || !quick
+                || ended_there.load(Ordering::SeqCst)
+                || Instant::now() + RETRY_AFTER >= sign_deadline
+            {
+                break reply;
+            }
+            std::thread::sleep(RETRY_AFTER);
+            if ended_there.load(Ordering::SeqCst) {
+                break reply;
+            }
+        };
         at_key_there.store(false, Ordering::SeqCst);
         let _ = tx.send(reply);
     });

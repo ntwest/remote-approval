@@ -1,6 +1,6 @@
 [Unit]
 Description=remote-approval: seat proxy (card and touch for approval challenges)
-Requires=remote-approval-signer.service
+Wants=remote-approval-signer.service
 After=remote-approval-signer.service
 
 [Service]
