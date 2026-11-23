@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use approve_pam::{Config, journal, run};
+use approve_pam::{Config, Verdict, journal, run};
 use nix::unistd::User;
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use socket_resolver::{Logind, SeatFile};
@@ -14,6 +14,21 @@ use socket_resolver::{Logind, SeatFile};
 const DEADLINE: Duration = Duration::from_secs(25);
 
 fn main() -> ExitCode {
+    // The PAM line after ours: exit 0 (which stops the stack) only when this helper's request was
+    // just refused by the seat.
+    if std::env::args().nth(1).as_deref() == Some("--was-refused") {
+        let me = std::os::unix::process::parent_id();
+        return if approve_pam::refusal::take(
+            std::path::Path::new(approve_pam::refusal::DIR),
+            me,
+            std::time::SystemTime::now(),
+        ) {
+            journal::send("refused: not asking this host's own key");
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     // A panic message on stderr would reach PAM, which the frozen local card takes as the key
     // cue. Log it and fail instead.
     std::panic::set_hook(Box::new(|info| {
@@ -45,7 +60,7 @@ fn main() -> ExitCode {
     };
     let seats =
         SeatFile::parse(&std::fs::read_to_string("/etc/remote-approval/seats").unwrap_or_default());
-    let approved = run(
+    let verdict = run(
         &cfg,
         &user.name,
         uid,
@@ -54,10 +69,16 @@ fn main() -> ExitCode {
         &mut watch_requester,
         &mut journal::send,
     );
-    if approved {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    match verdict {
+        Verdict::Approved => ExitCode::SUCCESS,
+        Verdict::Refused => {
+            approve_pam::refusal::record(
+                std::path::Path::new(approve_pam::refusal::DIR),
+                std::os::unix::process::parent_id(),
+            );
+            ExitCode::FAILURE
+        }
+        Verdict::StepAside => ExitCode::FAILURE,
     }
 }
 

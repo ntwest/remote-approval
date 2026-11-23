@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use approve_pam::{Config, run};
+use approve_pam::{Config, Verdict, run};
 use fake_agent::{Mode, serve};
 use requester::{Record, write_record};
 use socket_resolver::{SeatAddresses, Sessions, SshSession};
@@ -141,8 +141,13 @@ fn env(key: &SoftSkKey, seat: Option<&str>, records: u32, mode: Mode, session_ip
 }
 
 fn go(e: &Env) -> (bool, Vec<String>) {
+    let (verdict, lines) = go_verdict(e);
+    (verdict == Verdict::Approved, lines)
+}
+
+fn go_verdict(e: &Env) -> (Verdict, Vec<String>) {
     let mut lines = Vec::new();
-    let ok = run(
+    let verdict = run(
         &e.cfg,
         "ntw",
         uid(),
@@ -151,7 +156,7 @@ fn go(e: &Env) -> (bool, Vec<String>) {
         &mut |_| {},
         &mut |l| lines.push(l.to_owned()),
     );
-    (ok, lines)
+    (verdict, lines)
 }
 
 fn logged(lines: &[String], what: &str) -> bool {
@@ -297,4 +302,26 @@ fn fifo_seat_file_does_not_hang() {
     let start = std::time::Instant::now();
     assert!(!go(&e).0);
     assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_seat_refusal_is_a_refusal_not_a_step_aside() {
+    let (k, agent_k) = key_pair();
+    let e = env(
+        &k,
+        Some("laptop"),
+        1,
+        Mode::RefuseSign(vec![agent_k]),
+        SEAT_IP,
+    );
+    let (verdict, lines) = go_verdict(&e);
+    assert_eq!(verdict, Verdict::Refused, "{lines:?}");
+    assert!(logged(&lines, "refused by the seat"), "{lines:?}");
+}
+
+#[test]
+fn a_seat_that_cannot_answer_steps_aside() {
+    let (k, _) = key_pair();
+    let e = env(&k, None, 1, Mode::Failure, SEAT_IP);
+    assert_eq!(go_verdict(&e).0, Verdict::StepAside);
 }

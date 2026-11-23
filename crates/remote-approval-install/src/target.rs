@@ -9,6 +9,9 @@ use crate::{Paths, put, remove, run, sha256_file};
 /// The PAM line, verbatim from the spec.
 pub const PAM_LINE: &str =
     "auth [success=done default=ignore] pam_exec.so /usr/local/lib/remote-approval/approve-pam";
+/// After [`PAM_LINE`]: stops the stack when the seat refused, so B's own key is not asked.
+pub const PAM_REFUSED_LINE: &str = "auth [success=die default=ignore] pam_exec.so quiet quiet_log \
+     /usr/local/lib/remote-approval/approve-pam --was-refused";
 const PAM: &str = "/etc/pam.d/polkit-1";
 const PAM_BACKUP: &str = "/etc/pam.d/polkit-1.remote-approval-backup";
 const PAM_SHA: &str = "/etc/remote-approval/polkit-1.sha256";
@@ -88,7 +91,8 @@ pub fn install_root(
 fn insert_pam_line(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     let pam = p.sys(PAM);
     let text = fs::read_to_string(&pam)?;
-    if text.lines().any(|l| l.trim() == PAM_LINE) {
+    let has = |want: &str| text.lines().any(|l| l.trim() == want);
+    if has(PAM_LINE) && has(PAM_REFUSED_LINE) {
         return Ok(());
     }
     if !p.sys(PAM_BACKUP).exists() {
@@ -101,12 +105,15 @@ fn insert_pam_line(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
         let sum = sha256_file(&pam)?;
         put(&p.sys(PAM_SHA), format!("{sum}\n").as_bytes(), 0o644, log)?;
     }
-    let mut out = String::with_capacity(text.len() + PAM_LINE.len() + 1);
+    // Our two lines, first among the auth lines; an older install's lone line is replaced.
+    let mut out = String::with_capacity(text.len() + PAM_LINE.len() + PAM_REFUSED_LINE.len() + 2);
     let mut done = false;
-    for line in text.lines() {
+    for line in without_our_line(&text).lines() {
         if !done && line.trim_start().starts_with("auth") {
-            out.push_str(PAM_LINE);
-            out.push('\n');
+            for ours in [PAM_LINE, PAM_REFUSED_LINE] {
+                out.push_str(ours);
+                out.push('\n');
+            }
             done = true;
         }
         out.push_str(line);
@@ -170,7 +177,10 @@ fn restore_pam(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
         }
         _ => {
             // No trustworthy backup, or the file changed since: take out only our line.
-            if text.lines().any(|l| l.trim() == PAM_LINE) {
+            if text
+                .lines()
+                .any(|l| l.trim() == PAM_LINE || l.trim() == PAM_REFUSED_LINE)
+            {
                 log(&format!(
                     "the file changed since install or has no usable backup; removing only the \
                      approve-pam line from {}",
@@ -188,10 +198,10 @@ fn lines(text: &str) -> String {
     text.lines().flat_map(|l| [l, "\n"]).collect()
 }
 
-/// `text` without our PAM line, every line ending in a newline.
+/// `text` without our PAM lines, every line ending in a newline.
 fn without_our_line(text: &str) -> String {
     text.lines()
-        .filter(|l| l.trim() != PAM_LINE)
+        .filter(|l| l.trim() != PAM_LINE && l.trim() != PAM_REFUSED_LINE)
         .flat_map(|l| [l, "\n"])
         .collect()
 }

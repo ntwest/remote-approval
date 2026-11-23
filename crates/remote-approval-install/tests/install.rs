@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use remote_approval_install::seat::{self, BLOCK_BEGIN, SeatOptions};
-use remote_approval_install::target::{self, PAM_LINE, RC_MARK};
+use remote_approval_install::target::{self, PAM_LINE, PAM_REFUSED_LINE, RC_MARK};
 use remote_approval_install::{Paths, doctor};
 
 const PAM: &str = "auth      [success=1 default=ignore]  pam_exec.so quiet quiet_log /usr/local/lib/omarchy-auth-prompts/bin/auth-turn-pam\nauth      sufficient pam_u2f.so cue authfile=/etc/fido2/fido2\nauth      required pam_unix.so\n\naccount   required pam_unix.so\n";
@@ -371,5 +371,66 @@ fn proxy_unit_survives_a_restart_of_the_signer() {
         unit.lines()
             .any(|l| l == "Wants=remote-approval-signer.service"),
         "{unit}"
+    );
+}
+
+#[test]
+fn the_refusal_line_follows_the_approve_line() {
+    let e = env();
+    target::install_root(&e.p, None, None, &mut quiet()).expect("install");
+    target::install_root(&e.p, None, None, &mut quiet()).expect("again");
+    let pam = fs::read_to_string(e.p.sys("/etc/pam.d/polkit-1")).expect("pam");
+    let lines: Vec<&str> = pam.lines().collect();
+    assert_eq!(lines[0], PAM_LINE);
+    assert_eq!(lines[1], PAM_REFUSED_LINE);
+    assert_eq!(pam.matches("--was-refused").count(), 1, "{pam}");
+    // A refusal stops the stack; a missing program falls through.
+    assert!(PAM_REFUSED_LINE.starts_with("auth [success=die default=ignore] pam_exec.so quiet"));
+}
+
+#[test]
+fn an_older_install_gains_the_refusal_line() {
+    let e = env();
+    let pam = e.p.sys("/etc/pam.d/polkit-1");
+    fs::write(&pam, format!("{PAM_LINE}\n{PAM}")).expect("old install");
+    target::install_root(&e.p, None, None, &mut quiet()).expect("install");
+    let text = fs::read_to_string(&pam).expect("pam");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(&lines[..2], [PAM_LINE, PAM_REFUSED_LINE]);
+}
+
+#[test]
+fn uninstall_takes_out_both_lines_when_the_file_changed() {
+    let e = env();
+    target::install_root(&e.p, None, None, &mut quiet()).expect("install");
+    let pam = e.p.sys("/etc/pam.d/polkit-1");
+    let text = fs::read_to_string(&pam).expect("pam");
+    fs::write(&pam, format!("{text}# later edit\n")).expect("edit");
+    target::uninstall_root(&e.p, &mut quiet()).expect("uninstall");
+    let after = fs::read_to_string(&pam).expect("pam");
+    assert_eq!(after, format!("{PAM}# later edit\n"));
+}
+
+#[test]
+fn the_helper_may_write_refusal_notes() {
+    let e = env();
+    target::install_root(&e.p, None, None, &mut quiet()).expect("install");
+    let dropin = fs::read_to_string(
+        e.p.sys("/etc/systemd/system/polkit-agent-helper@.service.d/50-remote-approval.conf"),
+    )
+    .expect("dropin");
+    assert!(
+        dropin
+            .lines()
+            .any(|l| l == "ReadWritePaths=-/run/remote-approval/refused"),
+        "{dropin}"
+    );
+    let tmpfiles =
+        fs::read_to_string(e.p.sys("/etc/tmpfiles.d/remote-approval.conf")).expect("tmpfiles");
+    assert!(
+        tmpfiles
+            .lines()
+            .any(|l| l == "d /run/remote-approval/refused 0700 root root -"),
+        "{tmpfiles}"
     );
 }

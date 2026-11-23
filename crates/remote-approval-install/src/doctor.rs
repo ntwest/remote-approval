@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::Paths;
-use crate::target::PAM_LINE;
+use crate::target::{PAM_LINE, PAM_REFUSED_LINE};
 
 /// How one check came out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,14 +48,19 @@ fn file(path: &Path) -> Status {
 #[must_use]
 pub fn target(p: &Paths) -> Vec<Check> {
     let pam = fs::read_to_string(p.sys("/etc/pam.d/polkit-1")).unwrap_or_default();
-    let first_auth = pam
+    let mut auth = pam
         .lines()
-        .find(|l| l.trim_start().starts_with("auth"))
+        .filter(|l| l.trim_start().starts_with("auth"))
         .map(str::trim);
+    let (first_auth, second_auth) = (auth.next(), auth.next());
     let mut out = vec![
         check(
             first_auth == Some(PAM_LINE),
             "approve-pam is the first auth line of polkit-1",
+        ),
+        check(
+            second_auth == Some(PAM_REFUSED_LINE),
+            "a seat's refusal stops polkit-1 (second auth line)",
         ),
         with(
             file(&p.sys("/usr/local/lib/remote-approval/approve-pam")),

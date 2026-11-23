@@ -3,6 +3,7 @@
 //! Every other outcome returns `false`, and PAM falls through to the host's own lines.
 
 pub mod journal;
+pub mod refusal;
 
 use std::fs;
 use std::io::Read;
@@ -42,15 +43,48 @@ pub fn run(
     addrs: &dyn SeatAddresses,
     watch: &mut dyn FnMut(u32),
     log: &mut dyn FnMut(&str),
-) -> bool {
+) -> Verdict {
     let deadline = Instant::now() + cfg.deadline;
     match approve(cfg, user, uid, sessions, addrs, watch, log, deadline) {
-        Ok(()) => true,
-        Err(reason) => {
+        Ok(()) => Verdict::Approved,
+        Err(Ended::Refused) => {
+            log("refused by the seat");
+            Verdict::Refused
+        }
+        Err(Ended::Aside(reason)) => {
             log(&format!("step aside: {reason}"));
-            false
+            Verdict::StepAside
         }
     }
+}
+
+/// Why `approve` stopped short.
+enum Ended {
+    Refused,
+    Aside(String),
+}
+
+impl From<String> for Ended {
+    fn from(reason: String) -> Self {
+        Self::Aside(reason)
+    }
+}
+
+impl From<&str> for Ended {
+    fn from(reason: &str) -> Self {
+        Self::Aside(reason.to_owned())
+    }
+}
+
+/// How a request ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// The seat's key signed the challenge.
+    Approved,
+    /// The seat answered no. B's own key must not be asked after this.
+    Refused,
+    /// The seat could not answer; B's own authentication carries on.
+    StepAside,
 }
 
 #[allow(
@@ -66,7 +100,7 @@ fn approve(
     watch: &mut dyn FnMut(u32),
     log: &mut dyn FnMut(&str),
     deadline: Instant,
-) -> Result<(), String> {
+) -> Result<(), Ended> {
     let seat_name =
         read_seat(&cfg.runtime_dir.join("remote-approval/seat"), uid).ok_or("no seat chosen")?;
     log(&format!("seat {seat_name}"));
@@ -74,8 +108,8 @@ fn approve(
     let now = unix_now();
     let (record, path) = match find_for_user_at(&cfg.spool, &cfg.proc_root, uid, now) {
         Match::One(r, p) => (r, p),
-        Match::None => return Err("no request record".to_owned()),
-        Match::Ambiguous => return Err("ambiguous request".to_owned()),
+        Match::None => return Err("no request record".into()),
+        Match::Ambiguous => return Err("ambiguous request".into()),
     };
     watch(record.subject_pid);
     log(&format!(
@@ -106,7 +140,8 @@ fn approve(
 
     let (signer, signature) = match ask(&resolved.stream, &trusted, issued.bytes(), deadline) {
         Outcome::Signed { signer, signature } => (signer, signature),
-        Outcome::CannotAnswer(why) => return Err(format!("seat cannot answer: {why}")),
+        Outcome::CannotAnswer(why) => return Err(format!("seat cannot answer: {why}").into()),
+        Outcome::Refused => return Err(Ended::Refused),
     };
     verify(
         &trusted,

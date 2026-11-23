@@ -137,3 +137,14 @@ fn garbage_identity_is_skipped() {
         Outcome::Signed { .. }
     ));
 }
+
+#[test]
+fn agent_refusing_the_sign_is_a_refusal() {
+    let k = SoftSkKey::generate();
+    let list = trusted(&k);
+    let (stream, _h) = spawn(Mode::RefuseSign(vec![k]));
+    assert!(matches!(
+        ask(&stream, &list, issued().bytes(), soon()),
+        Outcome::Refused
+    ));
+}

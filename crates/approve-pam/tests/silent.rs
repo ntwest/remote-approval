@@ -57,3 +57,17 @@ fn test_builds_send_log_lines_to_the_socket_the_test_names() {
     let line = String::from_utf8_lossy(&buf[..n]);
     assert!(line.contains("step aside: no PAM user"), "{line}");
 }
+
+#[test]
+fn was_refused_without_a_note_is_silent_and_says_no() {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_approve-pam"));
+    cmd.env_clear()
+        .env(
+            "REMOTE_APPROVAL_TEST_LOG",
+            "/nonexistent/remote-approval-test-log",
+        )
+        .arg("--was-refused");
+    let out = cmd.output().expect("runs");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+}

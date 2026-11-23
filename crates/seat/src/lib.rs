@@ -19,6 +19,9 @@ pub enum Outcome {
     },
     /// The seat could not answer; the reason is for the log.
     CannotAnswer(&'static str),
+    /// The seat answered and said no: the owner cancelled, the seat was locked, or the seat's
+    /// proxy refused the request.
+    Refused,
 }
 
 /// Asks the agent on `stream` to sign `challenge` with a trusted key, before `deadline`.
@@ -65,7 +68,7 @@ fn try_ask(
             },
             _ => Outcome::CannotAnswer("malformed sign response"),
         },
-        Some((&wire::FAILURE, _)) => Outcome::CannotAnswer("agent refused"),
+        Some((&wire::FAILURE, _)) => Outcome::Refused,
         _ => Outcome::CannotAnswer("unexpected reply"),
     })
 }
