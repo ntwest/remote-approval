@@ -1,0 +1,24 @@
+[package]
+name = "seat-agent-proxy"
+description = "Seat side: show a card for each approval challenge and sign only after approval."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+agent-wire = { path = "../agent-wire" }
+approval-msg = { path = "../approval-msg" }
+card-client = { path = "../card-client" }
+classify = { path = "../classify" }
+rustix = { version = "1", features = ["net", "process"] }
+
+[dev-dependencies]
+ed25519-dalek = "3"
+serde_json = "1.0.154"
+ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
+tempfile = "3.27.0"
+trust = { path = "../trust", features = ["testkit"] }
+
+[lints]
+workspace = true

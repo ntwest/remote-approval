@@ -1,5 +1,5 @@
-//! The two ssh-agent exchanges `seat` needs (draft-miller-ssh-agent): request identities, and
-//! sign. Every message is a `u32` length, a type byte and a payload. Strings are SSH strings.
+//! ssh-agent message framing (draft-ietf-sshm-ssh-agent): every message is a `u32` length, a
+//! type byte and a payload; strings are SSH strings. Reads are capped and bounded by a deadline.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -10,10 +10,17 @@ pub const REQUEST_IDENTITIES: u8 = 11;
 pub const IDENTITIES_ANSWER: u8 = 12;
 pub const SIGN_REQUEST: u8 = 13;
 pub const SIGN_RESPONSE: u8 = 14;
+pub const SUCCESS: u8 = 6;
+pub const EXTENSION: u8 = 27;
 
-/// Largest reply accepted, in bytes.
+/// Largest message accepted, in bytes.
 pub const MAX_REPLY: usize = 64 * 1024;
 
+/// Appends an SSH string.
+///
+/// # Errors
+///
+/// A string too long for a `u32` length.
 pub fn put_string(out: &mut Vec<u8>, b: &[u8]) -> io::Result<()> {
     let len = u32::try_from(b.len()).map_err(|_| io::Error::other("string too long"))?;
     out.extend_from_slice(&len.to_be_bytes());
@@ -21,6 +28,8 @@ pub fn put_string(out: &mut Vec<u8>, b: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Takes an SSH string off the front of `b`.
+#[must_use]
 pub fn take_string<'a>(b: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (len, rest) = b.split_first_chunk::<4>()?;
     let len = usize::try_from(u32::from_be_bytes(*len)).ok()?;
@@ -32,13 +41,49 @@ pub fn take_string<'a>(b: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(s)
 }
 
+/// Takes a big-endian `u32` off the front of `b`.
+#[must_use]
 pub fn take_u32(b: &mut &[u8]) -> Option<u32> {
     let (n, rest) = b.split_first_chunk::<4>()?;
     *b = rest;
     Some(u32::from_be_bytes(*n))
 }
 
+/// Reads one message (type byte and payload) before `deadline`.
+///
+/// # Errors
+///
+/// `TimedOut` at the deadline; `UnexpectedEof` when the peer closed; `Other` for a length of 0
+/// or over [`MAX_REPLY`].
+pub fn read_message(stream: &UnixStream, deadline: Instant) -> io::Result<Vec<u8>> {
+    let mut len = [0u8; 4];
+    read_until(stream, &mut len, deadline)?;
+    let len = usize::try_from(u32::from_be_bytes(len)).map_err(io::Error::other)?;
+    if len == 0 || len > MAX_REPLY {
+        return Err(io::Error::other("message length out of range"));
+    }
+    let mut body = vec![0u8; len];
+    read_until(stream, &mut body, deadline)?;
+    Ok(body)
+}
+
+/// Writes one message whose body (type byte and payload) is `body`.
+///
+/// # Errors
+///
+/// Any write error, or a body too long for a `u32` length.
+pub fn write_message(mut stream: &UnixStream, body: &[u8]) -> io::Result<()> {
+    let len = u32::try_from(body.len()).map_err(|_| io::Error::other("too long"))?;
+    let mut out = len.to_be_bytes().to_vec();
+    out.extend_from_slice(body);
+    stream.write_all(&out)
+}
+
 /// Sends one message and reads one reply, never past `deadline`.
+///
+/// # Errors
+///
+/// As [`read_message`], plus any write error.
 pub fn exchange(
     mut stream: &UnixStream,
     msg_type: u8,

@@ -3,7 +3,7 @@
 //! `seat` talks to one agent: it lists identities, picks the first that `trust` lists, and
 //! asks it to sign. It does not judge the signature; `trust::verify` does that.
 
-mod wire;
+use agent_wire as wire;
 
 use std::os::unix::net::UnixStream;
 use std::time::Instant;

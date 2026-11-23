@@ -1,0 +1,196 @@
+//! One forwarded connection: read a message, answer it, repeat.
+
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use agent_wire as wire;
+use approval_msg::Challenge;
+use card_client::{Card, CardState, Reply, Row, RowKind};
+use classify::{Bound, Kind, classify, host_rows, parse_session_bind};
+
+use crate::State;
+
+/// How long the proxy waits for the next message on an idle connection.
+const IDLE: Duration = Duration::from_secs(3600);
+
+pub fn handle(state: &State, stream: &UnixStream) {
+    let via = peer_description(stream);
+    let mut bound: Option<Bound> = None;
+    loop {
+        let Ok(msg) = wire::read_message(stream, Instant::now() + IDLE) else {
+            return;
+        };
+        let reply = match msg.split_first() {
+            Some((&wire::REQUEST_IDENTITIES, _)) => pass_through(state, &msg),
+            Some((&wire::EXTENSION, payload)) => {
+                if let Some(b) = parse_session_bind(payload) {
+                    bound = Some(b);
+                    vec![wire::SUCCESS]
+                } else {
+                    vec![wire::FAILURE]
+                }
+            }
+            Some((&wire::SIGN_REQUEST, payload)) => {
+                sign(state, &msg, payload, bound.as_ref(), &via)
+            }
+            _ => vec![wire::FAILURE],
+        };
+        if wire::write_message(stream, &reply).is_err() {
+            return;
+        }
+    }
+}
+
+/// Sends `msg` to the dedicated agent and returns its reply, or a failure.
+fn forward(state: &State, msg: &[u8], deadline: Instant) -> Vec<u8> {
+    let Ok(signer) = UnixStream::connect(&state.deps.signer) else {
+        return vec![wire::FAILURE];
+    };
+    let (msg_type, payload) = msg.split_first().unwrap_or((&wire::FAILURE, &[]));
+    wire::exchange(&signer, *msg_type, payload, deadline).unwrap_or_else(|_| vec![wire::FAILURE])
+}
+
+fn pass_through(state: &State, msg: &[u8]) -> Vec<u8> {
+    forward(state, msg, Instant::now() + Duration::from_secs(5))
+}
+
+/// Counts a request as pending for as long as it lives.
+struct Pending<'a>(&'a State);
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.0.pending.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn sign(state: &State, msg: &[u8], payload: &[u8], bound: Option<&Bound>, via: &str) -> Vec<u8> {
+    let log = state.deps.log;
+    let mut r = payload;
+    let (Some(_key), Some(data)) = (wire::take_string(&mut r), wire::take_string(&mut r)) else {
+        return vec![wire::FAILURE];
+    };
+    let challenge = match classify(data) {
+        Kind::Approval(c) => c,
+        Kind::Refuse(why) => {
+            log(&format!("refused: {why}"));
+            return vec![wire::FAILURE];
+        }
+    };
+    let now = unix_now();
+    if now >= challenge.expires_unix {
+        log("refused: challenge expired");
+        return vec![wire::FAILURE];
+    }
+    if state.deps.lock.locked() {
+        log("refused: seat locked");
+        return vec![wire::FAILURE];
+    }
+    if state.pending.fetch_add(1, Ordering::SeqCst) >= state.limits.total {
+        state.pending.fetch_sub(1, Ordering::SeqCst);
+        log("refused: too many requests");
+        return vec![wire::FAILURE];
+    }
+    let _pending = Pending(state);
+
+    let secs_left = challenge
+        .expires_unix
+        .saturating_sub(now)
+        .min(state.limits.card_secs);
+    let deadline = Instant::now() + Duration::from_secs(secs_left);
+    let label = format!(
+        "Approve {}@{}: {}",
+        challenge.user, challenge.host_key_fingerprint, challenge.program
+    );
+    let Some(_turn) = state.deps.queue.take(&label, deadline) else {
+        log("refused: no turn");
+        return vec![wire::FAILURE];
+    };
+
+    let card = Card {
+        title: format!("Approve root for {}", challenge.user),
+        state: CardState::Waiting,
+        rows: rows(&challenge, bound, via),
+        deadline_unix: unix_now() + deadline.saturating_duration_since(Instant::now()).as_secs(),
+    };
+    let shell = state.deps.shell.as_ref();
+    let Ok(mut shown) = card_client::open(shell, &state.deps.runtime_dir, &card) else {
+        log("refused: card could not be shown");
+        return vec![wire::FAILURE];
+    };
+    let lock = &state.deps.lock;
+    let reply = shown.wait(deadline, &|| !lock.locked());
+    if reply != Reply::Approve {
+        log(&format!("refused: {reply:?}"));
+        shown.close(shell);
+        return vec![wire::FAILURE];
+    }
+    shown.set_state(shell, CardState::Touch);
+    log("approved; asking the key");
+    let answer = {
+        let _one = state.signing.lock();
+        forward(
+            state,
+            msg,
+            Instant::now() + Duration::from_secs(state.limits.sign_secs),
+        )
+    };
+    shown.close(shell);
+    log(if answer.first() == Some(&wire::SIGN_RESPONSE) {
+        "signed"
+    } else {
+        "key did not sign"
+    });
+    answer
+}
+
+fn rows(c: &Challenge, bound: Option<&Bound>, via: &str) -> Vec<Row> {
+    let row = |label: &str, value: String, kind| Row {
+        label: label.to_owned(),
+        value,
+        kind,
+    };
+    let mut rows = host_rows(c, bound);
+    rows.push(row(
+        "User",
+        format!("{} (uid {})", c.user, c.uid),
+        RowKind::Trusted,
+    ));
+    rows.push(row("Action", c.action_id.clone(), RowKind::Trusted));
+    rows.push(row("Program", c.program.clone(), RowKind::Trusted));
+    rows.push(row("Command", c.argv.join(" "), RowKind::Trusted));
+    if !c.reported_chain.is_empty() {
+        rows.push(row(
+            "Asked by",
+            c.reported_chain.join(" ← "),
+            RowKind::Reported,
+        ));
+    }
+    rows.push(row("Via", via.to_owned(), RowKind::Observed));
+    rows
+}
+
+/// The local program on the other end of the forwarded socket, normally this seat's `ssh`.
+fn peer_description(stream: &UnixStream) -> String {
+    let Ok(cred) = rustix::net::sockopt::socket_peercred(stream) else {
+        return "unknown local process".to_owned();
+    };
+    let pid = cred.pid.as_raw_nonzero().get();
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let text: Vec<String> = cmdline
+        .split(|&b| b == 0)
+        .filter(|a| !a.is_empty())
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect();
+    if text.is_empty() {
+        format!("pid {pid}")
+    } else {
+        format!("{} (pid {pid})", text.join(" "))
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}

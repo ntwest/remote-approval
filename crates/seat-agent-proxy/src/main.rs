@@ -1,0 +1,53 @@
+//! `seat-agent-proxy`: listens on `$XDG_RUNTIME_DIR/remote-approval/seat.sock` in front of the
+//! dedicated agent on `$XDG_RUNTIME_DIR/remote-approval/signer.sock`. Started by the
+//! `remote-approval-proxy` user unit. It never sets `SSH_ASKPASS` for anything.
+
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixDatagram, UnixListener};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use card_client::OmarchyShell;
+use seat_agent_proxy::{AuthTurn, Deps, Limits, OmarchyLock, serve};
+
+fn main() -> ExitCode {
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
+        log("no XDG_RUNTIME_DIR");
+        return ExitCode::FAILURE;
+    };
+    let dir = runtime.join("remote-approval");
+    let socket = dir.join("seat.sock");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    let _ = std::fs::remove_file(&socket);
+    let listener = match UnixListener::bind(&socket) {
+        Ok(l) => l,
+        Err(e) => {
+            log(&format!("cannot listen on {}: {e}", socket.display()));
+            return ExitCode::FAILURE;
+        }
+    };
+    let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
+    let deps = Deps {
+        signer: dir.join("signer.sock"),
+        runtime_dir: runtime,
+        shell: Arc::new(OmarchyShell),
+        queue: Arc::new(AuthTurn {
+            tool: home.join(".local/bin/auth-turn"),
+        }),
+        lock: Arc::new(OmarchyLock),
+        log,
+    };
+    log(&format!("listening on {}", socket.display()));
+    serve(&listener, deps, Limits::default());
+    ExitCode::FAILURE
+}
+
+/// One line to the system log, identifier `remote-approval-seat`.
+fn log(line: &str) {
+    if let Ok(sock) = UnixDatagram::unbound() {
+        let msg = format!("<{}>remote-approval-seat: {line}", (1 << 3) | 6);
+        let _ = sock.send_to(msg.as_bytes(), "/dev/log");
+    }
+}

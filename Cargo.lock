@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "agent-wire"
+version = "0.1.0"
+
+[[package]]
 name = "approval-msg"
 version = "0.1.0"
 
@@ -1123,8 +1127,25 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 name = "seat"
 version = "0.1.0"
 dependencies = [
+ "agent-wire",
  "approval-msg",
  "ssh-key",
+ "trust",
+]
+
+[[package]]
+name = "seat-agent-proxy"
+version = "0.1.0"
+dependencies = [
+ "agent-wire",
+ "approval-msg",
+ "card-client",
+ "classify",
+ "ed25519-dalek 3.0.0",
+ "rustix",
+ "serde_json",
+ "ssh-key",
+ "tempfile",
  "trust",
 ]
 

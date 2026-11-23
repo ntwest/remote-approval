@@ -1,0 +1,12 @@
+[package]
+name = "agent-wire"
+description = "ssh-agent message framing with a size cap and deadlines."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
