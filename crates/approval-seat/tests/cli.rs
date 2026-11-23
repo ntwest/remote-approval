@@ -1,0 +1,168 @@
+//! `approval-seat` as the user runs it.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Env {
+    tmp: tempfile::TempDir,
+}
+
+impl Env {
+    /// A runtime dir, a seats file naming `main`, a used-notes dir, and a fake `herdr` that lists
+    /// only pane `w1:p1`.
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().expect("tmp");
+        std::fs::create_dir_all(tmp.path().join("run")).expect("run");
+        std::fs::create_dir_all(tmp.path().join("used")).expect("used");
+        std::fs::write(tmp.path().join("seats"), "# seats\nmain 100.64.0.10\n").expect("seats");
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        Self { tmp }.with_herdr(r#"printf '%s' '{"result":{"panes":[{"pane_id":"w1:p1"}]}}'"#)
+    }
+
+    fn with_herdr(self, body: &str) -> Self {
+        let herdr = self.tmp.path().join("bin/herdr");
+        std::fs::write(&herdr, format!("#!/bin/sh\n{body}\n")).expect("herdr");
+        std::fs::set_permissions(&herdr, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        self
+    }
+
+    fn choices(&self) -> PathBuf {
+        self.tmp.path().join("run/remote-approval/choices")
+    }
+
+    fn run(&self, pane: Option<&str>, args: &[&str]) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_approval-seat"));
+        cmd.env_clear()
+            .env("XDG_RUNTIME_DIR", self.tmp.path().join("run"))
+            .env("APPROVAL_SEAT_SEATS", self.tmp.path().join("seats"))
+            .env("APPROVAL_SEAT_USED", self.tmp.path().join("used"))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.tmp.path().join("bin").display()),
+            )
+            .args(args);
+        if let Some(p) = pane {
+            cmd.env("HERDR_PANE_ID", p);
+        }
+        cmd.output().expect("runs")
+    }
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+fn exists(dir: &Path, name: &str) -> bool {
+    dir.join(name).exists()
+}
+
+#[test]
+fn use_all_then_show() {
+    let e = Env::new();
+    let set = e.run(None, &["use", "main", "--all"]);
+    assert!(set.status.success(), "{}", err(&set));
+    let show = e.run(None, &["show"]);
+    assert!(show.status.success());
+    assert!(
+        out(&show).contains("everything: main, 7h 59m left")
+            || out(&show).contains("everything: main, 8h 0m left"),
+        "{}",
+        out(&show)
+    );
+}
+
+#[test]
+fn use_in_a_pane_scopes_to_the_pane() {
+    let e = Env::new();
+    assert!(e.run(Some("w1:p1"), &["use", "main"]).status.success());
+    assert!(exists(&e.choices(), "pane-w1:p1"));
+    assert!(!exists(&e.choices(), "all"));
+    let show = out(&e.run(Some("w1:p1"), &["show"]));
+    assert!(show.contains("this pane (w1:p1): main,"), "{show}");
+    assert!(show.contains("everything: auto"), "{show}");
+}
+
+#[test]
+fn use_outside_a_pane_needs_all() {
+    let e = Env::new();
+    let o = e.run(None, &["use", "main"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        err(&o).contains("not in a herdr pane; add --all"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn unknown_seat_is_refused() {
+    let e = Env::new();
+    let o = e.run(None, &["use", "laptop", "--all"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        err(&o).contains("unknown seat laptop; known: main"),
+        "{}",
+        err(&o)
+    );
+}
+
+#[test]
+fn use_auto_clears() {
+    let e = Env::new();
+    assert!(e.run(None, &["use", "main", "--all"]).status.success());
+    assert!(e.run(None, &["use", "auto", "--all"]).status.success());
+    assert!(!exists(&e.choices(), "all"));
+    assert!(out(&e.run(None, &["show"])).contains("everything: auto"));
+}
+
+#[test]
+fn for_sets_the_idle_time() {
+    let e = Env::new();
+    assert!(
+        e.run(None, &["use", "main", "--all", "--for", "30m"])
+            .status
+            .success()
+    );
+    let show = out(&e.run(None, &["show"]));
+    assert!(
+        show.contains("everything: main, 30m left") || show.contains("everything: main, 29m left"),
+        "{show}"
+    );
+    let bad = e.run(None, &["use", "main", "--all", "--for", "31d"]);
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn a_closed_panes_choice_is_dropped() {
+    let e = Env::new();
+    assert!(e.run(Some("w1:p9"), &["use", "main"]).status.success());
+    assert!(exists(&e.choices(), "pane-w1:p9"));
+    let _ = e.run(None, &["show"]);
+    assert!(!exists(&e.choices(), "pane-w1:p9"));
+}
+
+#[test]
+fn herdr_missing_drops_nothing() {
+    let e = Env::new().with_herdr("exit 1");
+    assert!(e.run(Some("w1:p9"), &["use", "main"]).status.success());
+    let _ = e.run(None, &["show"]);
+    assert!(exists(&e.choices(), "pane-w1:p9"));
+}
+
+#[test]
+fn no_arguments_prints_usage() {
+    let e = Env::new();
+    let o = e.run(None, &[]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        err(&o).contains("usage: approval-seat use <seat|auto> [--all] [--for <duration>] | show"),
+        "{}",
+        err(&o)
+    );
+}

@@ -1,0 +1,18 @@
+[package]
+name = "approval-seat"
+description = "Set and show which seat approves this host's root requests."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+seat-choice = { path = "../seat-choice" }
+serde_json = "1.0.154"
+rustix = { version = "1", features = ["process"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

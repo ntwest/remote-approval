@@ -19,6 +19,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "approval-seat"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "seat-choice",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "approve-pam"
 version = "0.1.0"
 dependencies = [
