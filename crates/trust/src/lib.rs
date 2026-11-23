@@ -13,7 +13,7 @@ pub mod testkit;
 use std::collections::HashSet;
 use std::fmt;
 
-use approval_msg::{Challenge, encode};
+use approval_msg::{Challenge, EncodeError, encode};
 
 pub use list::{ListError, load_trusted};
 
@@ -47,13 +47,16 @@ impl Issued {
 }
 
 /// Encodes `c` and keeps its nonce and expiry for [`verify`].
-#[must_use]
-pub fn issue(c: &Challenge) -> Issued {
-    Issued {
-        bytes: encode(c),
+///
+/// # Errors
+///
+/// Returns [`EncodeError`] when a field is over the challenge format's limits.
+pub fn issue(c: &Challenge) -> Result<Issued, EncodeError> {
+    Ok(Issued {
+        bytes: encode(c)?,
         nonce: c.nonce,
         expires_unix: c.expires_unix,
-    }
+    })
 }
 
 /// Nonces already accepted in this run. A nonce is accepted at most once.

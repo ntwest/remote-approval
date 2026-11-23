@@ -55,32 +55,50 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
+/// Why a challenge cannot be encoded: a field is over a limit `decode` enforces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncodeError {
+    TooLong { field: &'static str },
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self::TooLong { field } = self;
+        write!(f, "field {field} is over its length limit")
+    }
+}
+
+impl std::error::Error for EncodeError {}
+
 /// True when `bytes` starts with [`PREFIX`].
 #[must_use]
 pub fn has_prefix(bytes: &[u8]) -> bool {
     bytes.starts_with(PREFIX)
 }
 
-/// Encodes `c`. Fields over the decode limits are encoded as given; `decode` rejects them.
+/// Encodes `c`, refusing any field `decode` would reject, so every encoding decodes.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics if a field or list is longer than `u32::MAX`, which no caller can build in memory
-/// as a sane challenge.
-#[must_use]
-pub fn encode(c: &Challenge) -> Vec<u8> {
+/// Returns [`EncodeError::TooLong`] for a string over [`MAX_STRING`] bytes or a list over
+/// [`MAX_LIST`] entries.
+pub fn encode(c: &Challenge) -> Result<Vec<u8>, EncodeError> {
     let mut out = PREFIX.to_vec();
-    put_bytes(&mut out, c.host_key_fingerprint.as_bytes());
-    put_bytes(&mut out, c.user.as_bytes());
+    put_bytes(
+        &mut out,
+        "host_key_fingerprint",
+        c.host_key_fingerprint.as_bytes(),
+    )?;
+    put_bytes(&mut out, "user", c.user.as_bytes())?;
     out.extend_from_slice(&c.uid.to_be_bytes());
-    put_bytes(&mut out, &c.request_hash);
-    put_bytes(&mut out, c.action_id.as_bytes());
-    put_bytes(&mut out, c.program.as_bytes());
-    put_list(&mut out, &c.argv);
-    put_list(&mut out, &c.reported_chain);
-    put_bytes(&mut out, &c.nonce);
+    put_bytes(&mut out, "request_hash", &c.request_hash)?;
+    put_bytes(&mut out, "action_id", c.action_id.as_bytes())?;
+    put_bytes(&mut out, "program", c.program.as_bytes())?;
+    put_list(&mut out, "argv", &c.argv)?;
+    put_list(&mut out, "reported_chain", &c.reported_chain)?;
+    put_bytes(&mut out, "nonce", &c.nonce)?;
     out.extend_from_slice(&c.expires_unix.to_be_bytes());
-    out
+    Ok(out)
 }
 
 /// Decodes a challenge, rejecting anything that is not exactly one well-formed encoding.
@@ -117,22 +135,26 @@ pub fn decode(bytes: &[u8]) -> Result<Challenge, DecodeError> {
     }
 }
 
-fn len_u32(n: usize) -> [u8; 4] {
+fn len_u32(field: &'static str, n: usize, max: usize) -> Result<[u8; 4], EncodeError> {
     u32::try_from(n)
-        .expect("challenge field length fits in u32")
-        .to_be_bytes()
+        .ok()
+        .filter(|_| n <= max)
+        .map(u32::to_be_bytes)
+        .ok_or(EncodeError::TooLong { field })
 }
 
-fn put_bytes(out: &mut Vec<u8>, b: &[u8]) {
-    out.extend_from_slice(&len_u32(b.len()));
+fn put_bytes(out: &mut Vec<u8>, field: &'static str, b: &[u8]) -> Result<(), EncodeError> {
+    out.extend_from_slice(&len_u32(field, b.len(), MAX_STRING)?);
     out.extend_from_slice(b);
+    Ok(())
 }
 
-fn put_list(out: &mut Vec<u8>, items: &[String]) {
-    out.extend_from_slice(&len_u32(items.len()));
+fn put_list(out: &mut Vec<u8>, field: &'static str, items: &[String]) -> Result<(), EncodeError> {
+    out.extend_from_slice(&len_u32(field, items.len(), MAX_LIST)?);
     for s in items {
-        put_bytes(out, s.as_bytes());
+        put_bytes(out, field, s.as_bytes())?;
     }
+    Ok(())
 }
 
 struct Reader<'a> {

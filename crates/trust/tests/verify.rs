@@ -30,7 +30,7 @@ fn trusted(key: &SoftSkKey) -> Vec<TrustedCredential> {
 #[test]
 fn accepts_touch_signature_over_issued_challenge() {
     let key = SoftSkKey::generate();
-    let issued = issue(&challenge(2));
+    let issued = issue(&challenge(2)).expect("issues");
     let sig = key.sign(issued.bytes(), PRESENT);
     let mut ledger = NonceLedger::new();
     assert_eq!(
@@ -50,7 +50,7 @@ fn accepts_touch_signature_over_issued_challenge() {
 fn rejects_untrusted_key() {
     let key = SoftSkKey::generate();
     let other = SoftSkKey::generate();
-    let issued = issue(&challenge(3));
+    let issued = issue(&challenge(3)).expect("issues");
     let sig = other.sign(issued.bytes(), PRESENT);
     let got = verify(
         &trusted(&key),
@@ -66,7 +66,7 @@ fn rejects_untrusted_key() {
 #[test]
 fn rejects_missing_user_presence() {
     let key = SoftSkKey::generate();
-    let issued = issue(&challenge(4));
+    let issued = issue(&challenge(4)).expect("issues");
     let sig = key.sign(issued.bytes(), 0x00);
     let got = verify(
         &trusted(&key),
@@ -83,8 +83,8 @@ fn rejects_missing_user_presence() {
 fn rejects_signature_over_other_bytes() {
     let key = SoftSkKey::generate();
     let c = challenge(5);
-    let issued = issue(&c);
-    let encoded = encode(&c);
+    let issued = issue(&c).expect("issues");
+    let encoded = encode(&c).expect("encodes");
     let without_first_byte = key.sign(&encoded[1..], PRESENT);
     let sshsig = key.sign(b"SSHSIG\0\0\0\x0eremote-approval", PRESENT);
     for sig in [without_first_byte, sshsig] {
@@ -103,7 +103,7 @@ fn rejects_signature_over_other_bytes() {
 #[test]
 fn rejects_replay_in_same_run() {
     let key = SoftSkKey::generate();
-    let issued = issue(&challenge(6));
+    let issued = issue(&challenge(6)).expect("issues");
     let sig = key.sign(issued.bytes(), PRESENT);
     let list = trusted(&key);
     let mut ledger = NonceLedger::new();
@@ -121,7 +121,7 @@ fn rejects_replay_in_same_run() {
 fn rejects_at_expiry_second() {
     let key = SoftSkKey::generate();
     let c = challenge(7);
-    let issued = issue(&c);
+    let issued = issue(&c).expect("issues");
     let sig = key.sign(issued.bytes(), PRESENT);
     let got = verify(
         &trusted(&key),
@@ -142,7 +142,7 @@ fn rejects_non_sk_signer() {
         kind: CredentialKind::SshSk,
         key: plain.clone(),
     }];
-    let issued = issue(&challenge(8));
+    let issued = issue(&challenge(8)).expect("issues");
     let sig = key.sign(issued.bytes(), PRESENT);
     let got = verify(&list, &issued, &mut NonceLedger::new(), NOW, &plain, &sig);
     assert_eq!(got, Err(VerifyError::WrongKeyType));

@@ -39,18 +39,18 @@ fn head_through_program(user: &[u8], program: &[u8]) -> Vec<u8> {
 #[test]
 fn roundtrip_preserves_every_field() {
     let c = sample();
-    assert_eq!(decode(&encode(&c)), Ok(c));
+    assert_eq!(decode(&encode(&c).expect("encodes")), Ok(c));
 }
 
 #[test]
 fn encoding_starts_with_prefix() {
-    assert!(encode(&sample()).starts_with(PREFIX));
+    assert!(encode(&sample()).expect("encodes").starts_with(PREFIX));
     assert_eq!(PREFIX[0], 0xFF);
 }
 
 #[test]
 fn rejects_trailing_byte() {
-    let bytes = [encode(&sample()), vec![0]].concat();
+    let bytes = [encode(&sample()).expect("encodes"), vec![0]].concat();
     assert_eq!(decode(&bytes), Err(DecodeError::TrailingBytes));
 }
 
@@ -61,7 +61,7 @@ fn rejects_missing_prefix() {
 
 #[test]
 fn rejects_truncation_at_every_length() {
-    let bytes = encode(&sample());
+    let bytes = encode(&sample()).expect("encodes");
     for len in 0..bytes.len() {
         let got = decode(&bytes[..len]);
         assert!(
@@ -83,12 +83,8 @@ fn rejects_oversized_list_without_allocating() {
 
 #[test]
 fn rejects_oversized_string() {
-    let mut c = sample();
-    c.program = "x".repeat(4097);
-    assert_eq!(
-        decode(&encode(&c)),
-        Err(DecodeError::TooLong { field: "program" })
-    );
+    let buf = head_through_program(b"ntw", "x".repeat(4097).as_bytes());
+    assert_eq!(decode(&buf), Err(DecodeError::TooLong { field: "program" }));
 }
 
 #[test]
@@ -97,5 +93,21 @@ fn rejects_invalid_utf8() {
     assert_eq!(
         decode(&buf),
         Err(DecodeError::InvalidUtf8 { field: "user" })
+    );
+}
+
+#[test]
+fn encode_rejects_fields_over_decode_limits() {
+    let mut c = sample();
+    c.argv = vec!["a".to_owned(); approval_msg::MAX_LIST + 1];
+    assert_eq!(
+        encode(&c),
+        Err(approval_msg::EncodeError::TooLong { field: "argv" })
+    );
+    let mut c = sample();
+    c.program = "x".repeat(approval_msg::MAX_STRING + 1);
+    assert_eq!(
+        encode(&c),
+        Err(approval_msg::EncodeError::TooLong { field: "program" })
     );
 }
