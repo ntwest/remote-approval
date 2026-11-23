@@ -1183,6 +1183,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "seat-locator"
+version = "0.1.0"
+dependencies = [
+ "seat-choice",
+ "socket-resolver",
+ "tempfile",
+]
+
+[[package]]
 name = "sec1"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

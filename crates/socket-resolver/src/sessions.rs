@@ -84,4 +84,11 @@ impl SeatAddresses for SeatFile {
             .find(|(n, _)| n == seat)
             .map_or_else(Vec::new, |(_, a)| a.clone())
     }
+
+    fn seat_for(&self, ip: IpAddr) -> Option<String> {
+        self.seats
+            .iter()
+            .find(|(_, addrs)| addrs.contains(&ip))
+            .map(|(n, _)| n.clone())
+    }
 }

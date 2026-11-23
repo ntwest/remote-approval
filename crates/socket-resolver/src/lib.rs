@@ -38,6 +38,11 @@ pub trait Sessions {
 /// The addresses a seat name stands for.
 pub trait SeatAddresses {
     fn addresses(&self, seat: &str) -> Vec<IpAddr>;
+
+    /// The seat an address belongs to. None by default: only the seats file knows.
+    fn seat_for(&self, _ip: IpAddr) -> Option<String> {
+        None
+    }
 }
 
 /// A checked, connected forwarded agent socket.

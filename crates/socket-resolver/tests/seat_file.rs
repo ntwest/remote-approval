@@ -12,3 +12,12 @@ fn seat_file_maps_names_and_skips_bad_lines() {
     );
     assert_eq!(f.addresses("nope"), Vec::<std::net::IpAddr>::new());
 }
+
+#[test]
+fn seat_for_maps_an_address_back_to_its_seat() {
+    let f = SeatFile::parse("main 100.64.0.9 fd7a::9\nasus 100.64.0.11\n");
+    let ip = |s: &str| s.parse::<std::net::IpAddr>().expect("ip");
+    assert_eq!(f.seat_for(ip("fd7a::9")), Some("main".to_owned()));
+    assert_eq!(f.seat_for(ip("100.64.0.11")), Some("asus".to_owned()));
+    assert_eq!(f.seat_for(ip("100.64.0.12")), None);
+}
