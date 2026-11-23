@@ -1,0 +1,10 @@
+// remote-approval: record each request for approve-pam. Decides nothing.
+polkit.addRule(function (action, subject) {
+    try {
+        polkit.spawn(["/usr/local/lib/remote-approval/approval-record",
+            action.id, String(subject.pid), String(subject.user),
+            action.lookup("program") || "", action.lookup("command_line") || ""]);
+    } catch (e) {
+        polkit.log("remote-approval: record failed: " + e);
+    }
+});

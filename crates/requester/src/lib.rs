@@ -1,0 +1,14 @@
+//! The polkit rule's request records, and the requester's reported process chain.
+//!
+//! The rule spawns `approval-record`, which writes one JSON file per request into a spool only
+//! root and `polkitd` can write. `approve-pam` finds the one record for its user. Two live
+//! records for the same user are ambiguous, and the caller steps aside rather than guess.
+
+mod chain;
+mod record;
+
+pub use chain::reported_chain;
+pub use record::{
+    Match, RECORD_WINDOW_SECS, Record, consume, find_for_user, find_for_user_at, start_time,
+    write_record,
+};
