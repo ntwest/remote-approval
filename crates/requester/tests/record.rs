@@ -84,13 +84,13 @@ fn record_whose_pid_was_reused_is_ignored() {
 }
 
 #[test]
-fn other_users_records_are_ignored() {
+fn other_users_record_alone_steps_aside() {
     let d = dirs();
     fake_proc(&d.proc_root, 42, "bash", 1, 777);
     write_record(&d.spool, &record(1001, 42, 777, NOW - 1)).expect("writes");
     assert_eq!(
         find_for_user_at(&d.spool, &d.proc_root, 1000, NOW),
-        Match::None
+        Match::Ambiguous
     );
 }
 
@@ -100,4 +100,30 @@ fn consume_removes_the_file() {
     let path = write_record(&d.spool, &record(1000, 42, 777, NOW)).expect("writes");
     consume(&path).expect("consumes");
     assert!(!path.exists());
+}
+
+#[test]
+fn live_record_of_another_user_makes_it_ambiguous() {
+    let d = dirs();
+    fake_proc(&d.proc_root, 42, "bash", 1, 777);
+    fake_proc(&d.proc_root, 43, "bash", 1, 778);
+    write_record(&d.spool, &record(1000, 42, 777, NOW - 1)).expect("writes");
+    write_record(&d.spool, &record(1001, 43, 778, NOW - 1)).expect("writes");
+    assert_eq!(
+        find_for_user_at(&d.spool, &d.proc_root, 1000, NOW),
+        Match::Ambiguous
+    );
+}
+
+#[test]
+fn prune_removes_old_records_and_caps_the_spool() {
+    let d = dirs();
+    write_record(&d.spool, &record(1000, 1, 1, NOW - 100)).expect("writes");
+    for pid in 2..300u32 {
+        write_record(&d.spool, &record(1000, pid, 1, NOW)).expect("writes");
+    }
+    requester::prune(&d.spool, NOW);
+    let left = std::fs::read_dir(&d.spool).expect("spool").count();
+    assert!(left <= requester::MAX_RECORDS, "{left}");
+    assert!(!d.spool.join("1000-1-1.json").exists());
 }

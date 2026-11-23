@@ -9,6 +9,6 @@ mod record;
 
 pub use chain::reported_chain;
 pub use record::{
-    Match, RECORD_WINDOW_SECS, Record, consume, find_for_user, find_for_user_at, start_time,
-    write_record,
+    MAX_RECORDS, Match, RECORD_WINDOW_SECS, Record, consume, find_for_user, find_for_user_at,
+    prune, start_time, write_record,
 };

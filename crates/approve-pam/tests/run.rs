@@ -251,3 +251,50 @@ fn silent_seat_returns_false_before_deadline() {
     assert!(!ok);
     assert!(start.elapsed() < Duration::from_millis(800), "{lines:?}");
 }
+
+fn seat_path(e: &Env) -> PathBuf {
+    e.cfg.runtime_dir.join("remote-approval/seat")
+}
+
+#[test]
+fn symlinked_seat_file_steps_aside() {
+    let (k, agent_k) = key_pair();
+    let e = env(&k, Some("laptop"), 1, Mode::Keys(vec![agent_k]), SEAT_IP);
+    let target = e.cfg.runtime_dir.join("secret");
+    std::fs::write(&target, "laptop\n").expect("target");
+    std::fs::remove_file(seat_path(&e)).expect("rm");
+    std::os::unix::fs::symlink(&target, seat_path(&e)).expect("symlink");
+    let (ok, lines) = go(&e);
+    assert!(!ok);
+    assert!(logged(&lines, "no seat chosen"), "{lines:?}");
+}
+
+#[test]
+fn oversized_or_odd_seat_name_steps_aside() {
+    let (k, agent_k) = key_pair();
+    let e = env(&k, Some("laptop"), 1, Mode::Keys(vec![agent_k]), SEAT_IP);
+    std::fs::write(seat_path(&e), "lap\x1btop\n").expect("write");
+    let (ok, lines) = go(&e);
+    assert!(!ok);
+    assert!(!lines.iter().any(|l| l.contains('\x1b')), "{lines:?}");
+    std::fs::write(seat_path(&e), "x".repeat(10_000)).expect("write");
+    assert!(!go(&e).0);
+}
+
+#[test]
+fn fifo_seat_file_does_not_hang() {
+    let (k, agent_k) = key_pair();
+    let e = env(&k, Some("laptop"), 1, Mode::Keys(vec![agent_k]), SEAT_IP);
+    std::fs::remove_file(seat_path(&e)).expect("rm");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        seat_path(&e),
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .expect("fifo");
+    let start = std::time::Instant::now();
+    assert!(!go(&e).0);
+    assert!(start.elapsed() < Duration::from_secs(1));
+}

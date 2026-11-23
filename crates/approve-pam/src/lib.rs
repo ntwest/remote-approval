@@ -67,11 +67,8 @@ fn approve(
     log: &mut dyn FnMut(&str),
     deadline: Instant,
 ) -> Result<(), String> {
-    let seat_name = fs::read_to_string(cfg.runtime_dir.join("remote-approval/seat"))
-        .ok()
-        .and_then(|s| s.lines().next().map(str::trim).map(str::to_owned))
-        .filter(|s| !s.is_empty())
-        .ok_or("no seat chosen")?;
+    let seat_name =
+        read_seat(&cfg.runtime_dir.join("remote-approval/seat"), uid).ok_or("no seat chosen")?;
     log(&format!("seat {seat_name}"));
 
     let now = unix_now();
@@ -144,4 +141,34 @@ fn nonce() -> Result<[u8; 32], String> {
         .and_then(|mut f| f.read_exact(&mut n))
         .map_err(|_| "no randomness")?;
     Ok(n)
+}
+
+/// Longest seat name accepted.
+const MAX_SEAT_NAME: usize = 64;
+
+/// Reads the user's seat choice. The file is the user's, read as root, so it must be a regular
+/// file owned by `uid`, opened without following a symlink and without blocking on a FIFO. Only
+/// its first line counts, and only a short name of letters, digits, `.`, `_` and `-`.
+fn read_seat(path: &std::path::Path, uid: u32) -> Option<String> {
+    use rustix::fs::{FileType, Mode, OFlags, fstat, open};
+    let fd = open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let st = fstat(&fd).ok()?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile || st.st_uid != uid {
+        return None;
+    }
+    let mut buf = [0u8; MAX_SEAT_NAME + 2];
+    let n = rustix::io::read(&fd, &mut buf).ok()?;
+    let text = std::str::from_utf8(&buf[..n]).ok()?;
+    let name = text.lines().next()?.trim();
+    let ok = !name.is_empty()
+        && name.len() <= MAX_SEAT_NAME
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    ok.then(|| name.to_owned())
 }

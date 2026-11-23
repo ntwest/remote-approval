@@ -1185,6 +1185,7 @@ dependencies = [
 name = "session-agent"
 version = "0.1.0"
 dependencies = [
+ "nix",
  "polkit-agent",
  "rustix",
 ]

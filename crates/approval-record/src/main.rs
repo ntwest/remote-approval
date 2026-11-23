@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nix::unistd::User;
-use requester::{Record, start_time, write_record};
+use requester::{Record, prune, start_time, write_record};
 
 const SPOOL: &str = "/run/remote-approval/requests";
 
@@ -29,5 +29,6 @@ fn record(args: Vec<String>) -> Option<()> {
         command_line,
         written_unix,
     };
+    prune(Path::new(SPOOL), written_unix);
     write_record(Path::new(SPOOL), &r).ok().map(|_| ())
 }

@@ -15,9 +15,10 @@ seat = { path = "../seat" }
 ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
 sha2 = "0.10"
 nix = { version = "0.32.0", features = ["user"] }
-rustix = { version = "1", features = ["process", "event"] }
+rustix = { version = "1", features = ["process", "event", "fs"] }
 
 [dev-dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
 tempfile = "3.27.0"
 trust = { path = "../trust", features = ["testkit"] }
 

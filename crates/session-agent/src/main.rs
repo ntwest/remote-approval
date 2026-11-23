@@ -40,8 +40,13 @@ fn main() {
         log("no polkit agent helper socket; not starting");
         return;
     }
-    let user = std::env::var("USER").unwrap_or_default();
+    // The name PAM runs as must be this process's own user, not whatever `$USER` says.
     let uid = rustix::process::getuid().as_raw();
+    let Some(user) = nix::unistd::User::from_uid(uid.into()).ok().flatten() else {
+        log("no passwd entry for this uid; not starting");
+        return;
+    };
+    let user = user.name;
     if let Err(e) = run_agent(&session_id, &user, uid, log) {
         log(&format!("stopped: {e}"));
     }

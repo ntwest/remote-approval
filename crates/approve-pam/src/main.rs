@@ -14,6 +14,12 @@ use socket_resolver::{Logind, SeatFile};
 const DEADLINE: Duration = Duration::from_secs(25);
 
 fn main() -> ExitCode {
+    // A panic message on stderr would reach PAM, which the frozen local card takes as the key
+    // cue. Log it and fail instead.
+    std::panic::set_hook(Box::new(|info| {
+        journal::send(&format!("step aside: internal error: {info}"));
+        std::process::exit(1);
+    }));
     // Whatever happens inside, the process ends by the deadline.
     std::thread::spawn(|| {
         std::thread::sleep(DEADLINE + Duration::from_secs(1));
