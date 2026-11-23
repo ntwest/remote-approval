@@ -1,10 +1,10 @@
 //! `seat-agent-proxy`: sits in front of the seat's dedicated `ssh-agent` on the socket SSH
 //! forwards. It passes identity listings through, records each connection's verified
 //! `session-bind`, and refuses every sign request except an `approval-msg` challenge. For a
-//! challenge it checks the seat is unlocked, takes the seat's turn, shows a card and passes the
-//! request to the dedicated agent only after the owner approves. One sign reaches the dedicated
-//! agent at a time, and the proxy always waits for its reply, so a late touch cannot sign a
-//! request that was given up on.
+//! challenge it checks the seat is unlocked, takes the seat's turn and shows a card. Once the plugin
+//! reports the card on screen it passes the request to the dedicated agent: the touch is the
+//! approval, and Escape or a lock refuses. One sign reaches the dedicated agent at a time, so a
+//! late touch cannot sign a request that was given up on.
 
 mod conn;
 mod lock;
@@ -23,18 +23,19 @@ pub use queue::{AuthTurn, SeatQueue, Turn};
 /// Caps that keep a flood of requests from burying the real card or holding the seat.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Requests waiting or showing a card across all connections.
+    /// Requests waiting or showing a card across all connections. One by default: a second
+    /// request is refused at once, so a flood cannot hold the seat's turn queue.
     pub total: usize,
     /// Seconds a card waits for an answer.
     pub card_secs: u64,
-    /// Seconds the dedicated agent may take to sign after approval (the touch).
+    /// Seconds the dedicated agent may take to sign (wait for the touch), never past the card.
     pub sign_secs: u64,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            total: 4,
+            total: 1,
             card_secs: 20,
             sign_secs: 30,
         }

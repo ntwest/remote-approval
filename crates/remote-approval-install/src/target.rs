@@ -154,33 +154,46 @@ fn restore_pam(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
         .ok()
         .map(|s| s.trim().to_owned());
     let current = sha256_file(&pam).ok();
+    let text = fs::read_to_string(&pam)?;
+    // The backup is restored only when nothing but our line changed since install; any other
+    // edit made since, such as another installer's, is kept.
+    let only_ours_changed =
+        || fs::read_to_string(&backup).is_ok_and(|b| without_our_line(&text) == lines(&b));
+    let mode =
+        fs::metadata(&pam).map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()))?;
     match (&recorded, backup.exists()) {
         (Some(r), _) if current.as_deref() == Some(r.as_str()) => {}
-        (Some(r), true) if sha256_file(&backup)? == *r => {
+        (Some(r), true) if sha256_file(&backup)? == *r && only_ours_changed() => {
             log(&format!("restore {} from its backup", pam.display()));
-            let mode = fs::metadata(&pam)
-                .map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()))?;
             let bytes = fs::read(&backup)?;
             put(&pam, &bytes, mode & 0o7777, log)?;
         }
         _ => {
-            // No trustworthy backup: take out only our line.
-            let text = fs::read_to_string(&pam)?;
+            // No trustworthy backup, or the file changed since: take out only our line.
             if text.lines().any(|l| l.trim() == PAM_LINE) {
                 log(&format!(
-                    "no usable backup; removing only the approve-pam line from {}",
+                    "the file changed since install or has no usable backup; removing only the \
+                     approve-pam line from {}",
                     pam.display()
                 ));
-                let out: String = text
-                    .lines()
-                    .filter(|l| l.trim() != PAM_LINE)
-                    .flat_map(|l| [l, "\n"])
-                    .collect();
-                put(&pam, out.as_bytes(), 0o644, log)?;
+                put(&pam, without_our_line(&text).as_bytes(), mode & 0o7777, log)?;
             }
         }
     }
     remove(&backup, log)
+}
+
+/// `text` with every line ending in a newline, as install writes it.
+fn lines(text: &str) -> String {
+    text.lines().flat_map(|l| [l, "\n"]).collect()
+}
+
+/// `text` without our PAM line, every line ending in a newline.
+fn without_our_line(text: &str) -> String {
+    text.lines()
+        .filter(|l| l.trim() != PAM_LINE)
+        .flat_map(|l| [l, "\n"])
+        .collect()
 }
 
 /// User part: `session-agent` and the `~/.ssh/rc` that starts it.

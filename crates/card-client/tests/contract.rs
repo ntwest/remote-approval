@@ -176,3 +176,14 @@ fn reply_path_is_0600_fifo_in_0700_dir() {
     );
     assert!(parent.ends_with("remote-approval/cards"));
 }
+
+#[test]
+fn shown_is_reported_once_then_the_answer() {
+    // One write carrying several lines, and a repeated SHOWN, as a re-summoned card sends.
+    let dir = tempfile::tempdir().expect("tmp");
+    let sh = shell(Some("SHOWN\nSHOWN\nCANCEL"));
+    let shown = open(&sh, dir.path(), &card()).expect("opens");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    assert_eq!(shown.wait(deadline, &|| true), Reply::Shown);
+    assert_eq!(shown.wait(deadline, &|| true), Reply::Cancel);
+}

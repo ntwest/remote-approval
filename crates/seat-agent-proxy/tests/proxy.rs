@@ -36,6 +36,8 @@ fn challenge(fp: &str) -> Vec<u8> {
 /// Answers each `show` by writing `answer` into its FIFO after `delay`; records payloads.
 struct FakeShell {
     answer: Mutex<Option<&'static str>>,
+    /// Whether the plugin reports the card as on screen.
+    ack: AtomicBool,
     delay: Duration,
     seen: Mutex<Vec<serde_json::Value>>,
 }
@@ -46,14 +48,23 @@ impl Shell for FakeShell {
         let answer = *self.answer.lock().expect("lock");
         if v["action"] == "show"
             && v["state"] == "touch"
-            && let (Some(answer), Some(reply)) = (answer, v["reply"].as_str())
+            && let Some(reply) = v["reply"].as_str()
         {
             let reply = reply.to_owned();
             let delay = self.delay;
+            let ack = self.ack.load(Ordering::SeqCst);
             std::thread::spawn(move || {
-                std::thread::sleep(delay);
-                if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(reply) {
-                    let _ = std::io::Write::write_all(&mut f, format!("{answer}\n").as_bytes());
+                let write = |line: &str| {
+                    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(&reply) {
+                        let _ = std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes());
+                    }
+                };
+                if ack {
+                    write("SHOWN");
+                }
+                if let Some(answer) = answer {
+                    std::thread::sleep(delay);
+                    write(answer);
                 }
             });
         }
@@ -116,7 +127,7 @@ fn fake_signer(s: &UnixStream, key: &SoftSkKey, signs: &AtomicUsize, touch_after
 }
 
 struct Rig {
-    _tmp: tempfile::TempDir,
+    tmp: tempfile::TempDir,
     proxy: PathBuf,
     shell: Arc<FakeShell>,
     lock: Arc<FakeLock>,
@@ -153,6 +164,7 @@ fn rig_touch(
     });
     let shell = Arc::new(FakeShell {
         answer: Mutex::new(answer),
+        ack: AtomicBool::new(true),
         delay: Duration::from_millis(delay_ms),
         seen: Mutex::default(),
     });
@@ -174,7 +186,7 @@ fn rig_touch(
     };
     std::thread::spawn(move || serve(&listener, deps, limits));
     Rig {
-        _tmp: tmp,
+        tmp,
         proxy,
         shell,
         lock,
@@ -379,4 +391,129 @@ fn expired_challenge_refused_without_card() {
         vec![5]
     );
     assert_eq!(shows(&r), 0);
+}
+
+fn put(out: &mut Vec<u8>, b: &[u8]) {
+    wire::put_string(out, b).expect("put");
+}
+
+fn host_blob(k: &ed25519_dalek::SigningKey) -> Vec<u8> {
+    let mut b = Vec::new();
+    put(&mut b, b"ssh-ed25519");
+    put(&mut b, k.verifying_key().as_bytes());
+    b
+}
+
+fn fingerprint(k: &ed25519_dalek::SigningKey) -> String {
+    ssh_key::PublicKey::from_bytes(&host_blob(k))
+        .expect("key")
+        .fingerprint(ssh_key::HashAlg::Sha256)
+        .to_string()
+}
+
+/// A valid session-bind for host `k`, as anyone who connects to that host can make.
+fn bind(k: &ed25519_dalek::SigningKey, sid: &[u8]) -> Vec<u8> {
+    use ed25519_dalek::Signer;
+    let mut sig = Vec::new();
+    put(&mut sig, b"ssh-ed25519");
+    put(&mut sig, &k.sign(sid).to_bytes());
+    let mut body = vec![27];
+    put(&mut body, b"session-bind@openssh.com");
+    put(&mut body, &host_blob(k));
+    put(&mut body, sid);
+    put(&mut body, &sig);
+    body.push(1);
+    body
+}
+
+fn send(s: &UnixStream, body: &[u8]) -> Vec<u8> {
+    let (t, p) = body.split_first().expect("type");
+    wire::exchange(s, *t, p, Instant::now() + Duration::from_secs(10)).expect("reply")
+}
+
+#[test]
+fn a_later_bind_cannot_make_a_claimed_host_trusted() {
+    let r = rig(Some("CANCEL"), 50, limits());
+    let first = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let evil = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+    let line = |name: &str, k: &ed25519_dalek::SigningKey| {
+        let key = ssh_key::PublicKey::from_bytes(&host_blob(k)).expect("key");
+        format!("{name} {}\n", key.to_openssh().expect("openssh"))
+    };
+    std::fs::write(
+        r.tmp.path().join("known_hosts"),
+        line("first-host", &first) + &line("evil-host", &evil),
+    )
+    .expect("known_hosts");
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    // The seat's own ssh binds first; something on B then binds to the host it wants shown.
+    assert_eq!(send(&s, &bind(&first, b"sid-1")), vec![6]);
+    let _ = send(&s, &bind(&evil, b"sid-2"));
+    let _ = send(&s, &sign_request(&r.key, &challenge(&fingerprint(&evil))));
+    let seen = r.shell.seen.lock().expect("lock");
+    let card = seen.iter().find(|v| v["action"] == "show").expect("card");
+    assert_ne!(card["rows"][0]["kind"], "trusted", "{card}");
+    assert!(
+        card["rows"][0]["value"]
+            .as_str()
+            .is_some_and(|v| v.contains("first-host")),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_card_never_reported_on_screen_never_asks_the_key() {
+    let r = rig(
+        None,
+        0,
+        Limits {
+            card_secs: 1,
+            ..limits()
+        },
+    );
+    r.shell.ack.store(false, Ordering::SeqCst);
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![5]
+    );
+    assert_eq!(r.signs.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_abandoned_sign_waiting_its_turn_never_reaches_the_key() {
+    // The first sign holds the key for 1.5 s. Both cards are cancelled after 50 ms.
+    let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(1500));
+    for _ in 0..2 {
+        assert_eq!(
+            ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+            vec![5]
+        );
+    }
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(r.signs.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_second_request_while_one_is_pending_is_refused_at_once() {
+    let r = Arc::new(rig_touch(
+        None,
+        0,
+        Limits::default(),
+        Duration::from_millis(1500),
+    ));
+    let rr = Arc::clone(&r);
+    let first =
+        std::thread::spawn(move || ask(&rr, &sign_request(&rr.key, &challenge("SHA256:x"))));
+    std::thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![5]
+    );
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "refused at once"
+    );
+    assert_eq!(first.join().expect("join")[0], 14);
+    assert_eq!(shows(&r), 1, "one card only");
 }

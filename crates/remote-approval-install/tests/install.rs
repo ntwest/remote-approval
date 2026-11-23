@@ -302,3 +302,22 @@ fn signer_unit_treats_agent_exit_2_as_success() {
     // ssh-agent -D exits 2 on SIGTERM; without this, every stop leaves the unit "failed".
     assert!(unit.lines().any(|l| l == "SuccessExitStatus=2"), "{unit}");
 }
+
+#[test]
+fn uninstall_keeps_a_later_edit_made_with_backup_present() {
+    let e = env();
+    target::install_root(&e.p, None, None, &mut quiet()).expect("root");
+    // Another installer changed the file after ours, with our backup still in place.
+    let pam = e.p.sys("/etc/pam.d/polkit-1");
+    let edited = fs::read_to_string(&pam)
+        .expect("pam")
+        .replace("auth-turn-pam", "auth-turn-pam-v2");
+    fs::write(&pam, &edited).expect("edit");
+    target::uninstall_root(&e.p, &mut quiet()).expect("uninstall");
+    let text = fs::read_to_string(&pam).expect("pam");
+    assert!(!text.contains(PAM_LINE), "{text}");
+    assert!(
+        text.contains("auth-turn-pam-v2"),
+        "the later edit survives: {text}"
+    );
+}

@@ -1,7 +1,7 @@
 //! One forwarded connection: read a message, answer it, repeat.
 
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_wire as wire;
@@ -27,7 +27,11 @@ pub fn handle(state: &Arc<State>, stream: &UnixStream) {
             Some((&wire::REQUEST_IDENTITIES, _)) => pass_through(state, &msg),
             Some((&wire::EXTENSION, payload)) => {
                 if let Some(b) = parse_session_bind(payload) {
-                    bound = Some(b);
+                    // Only the first bind comes from the seat's own ssh. A later one can be sent
+                    // by anything on B that reaches the socket, for any host it has connected
+                    // to, so it never replaces the first. It still succeeds, so an onward hop's
+                    // ssh keeps working.
+                    bound.get_or_insert(b);
                     vec![wire::SUCCESS]
                 } else {
                     vec![wire::FAILURE]
@@ -135,20 +139,21 @@ fn sign(
         return vec![wire::FAILURE];
     };
 
-    // The touch is the approval: ask the key now, on its own thread, while the card shows.
-    // One sign reaches the dedicated agent at a time; an abandoned one still holds that turn
-    // until the agent answers, so a late touch can never sign the next request.
-    let (tx, rx) = std::sync::mpsc::channel();
-    let signer_state = Arc::clone(state);
-    let request = msg.to_vec();
-    std::thread::spawn(move || {
-        let _one = signer_state.signing.lock();
-        let deadline = Instant::now() + Duration::from_secs(signer_state.limits.sign_secs);
-        let _ = tx.send(forward(&signer_state, &request, deadline));
-    });
+    // Ask the key only once the plugin says this card is the one on screen: a summon that
+    // succeeded does not prove it, and a touch must never sign a request the owner cannot see.
+    let lock = &state.deps.lock;
+    match shown.wait(deadline, &|| !lock.locked()) {
+        Reply::Shown => {}
+        reply => {
+            shown.close(shell);
+            log(&format!("refused before the card was shown: {reply:?}"));
+            return vec![wire::FAILURE];
+        }
+    }
+
+    let (rx, ended) = ask_key(state, msg, deadline);
     log("asking the key");
 
-    let lock = &state.deps.lock;
     let answer: std::cell::RefCell<Option<Vec<u8>>> = std::cell::RefCell::new(None);
     let reply = shown.wait(deadline, &|| {
         if lock.locked() {
@@ -162,6 +167,7 @@ fn sign(
             Err(_) => true,
         }
     });
+    ended.store(true, Ordering::SeqCst);
     shown.close(shell);
     let signed = answer
         .into_inner()
@@ -176,6 +182,33 @@ fn sign(
             vec![wire::FAILURE]
         }
     }
+}
+
+/// Sends the sign request to the dedicated agent on its own thread; the touch is the approval.
+/// One sign reaches the dedicated agent at a time; an abandoned one still holds that turn until
+/// the agent answers, so a late touch can never sign the next request. Setting the returned flag
+/// ends the request: if it is still waiting for that turn it is dropped and never reaches the
+/// key.
+fn ask_key(
+    state: &Arc<State>,
+    msg: &[u8],
+    deadline: Instant,
+) -> (std::sync::mpsc::Receiver<Vec<u8>>, Arc<AtomicBool>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let signer_state = Arc::clone(state);
+    let request = msg.to_vec();
+    let ended = Arc::new(AtomicBool::new(false));
+    let ended_there = Arc::clone(&ended);
+    std::thread::spawn(move || {
+        let _one = signer_state.signing.lock();
+        if ended_there.load(Ordering::SeqCst) {
+            return;
+        }
+        let sign_deadline =
+            deadline.min(Instant::now() + Duration::from_secs(signer_state.limits.sign_secs));
+        let _ = tx.send(forward(&signer_state, &request, sign_deadline));
+    });
+    (rx, ended)
 }
 
 fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> Vec<Row> {

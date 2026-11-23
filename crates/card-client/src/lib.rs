@@ -3,8 +3,10 @@
 //! The protocol lives in `/mnt/work/projects/auth-cards/protocol/card-v1.schema.json`; this
 //! crate's contract test compares its payloads with that repo's examples. A card is summoned
 //! through the Omarchy shell with a JSON payload naming a reply FIFO; the plugin writes one line
-//! into it: `APPROVE`, `CANCEL` or `CLOSED`.
+//! into it: `APPROVE`, `CANCEL` or `CLOSED`. Before that it writes `SHOWN` once the card is the
+//! one on screen; a caller must not act on a card it has not heard `SHOWN` for.
 
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -62,6 +64,8 @@ pub struct Card {
 /// How a shown card ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reply {
+    /// The card is now the one on screen. Reported once; later `SHOWN` lines are skipped.
+    Shown,
     Approve,
     Cancel,
     Closed,
@@ -164,6 +168,9 @@ pub struct Shown {
     reply_path: PathBuf,
     card: Card,
     reader: File,
+    /// Bytes read but not yet returned as a line.
+    pending: RefCell<Vec<u8>>,
+    announced: Cell<bool>,
     // Held open so the FIFO always has a writer and a poll never reports a hang-up early.
     _keepalive: File,
     closed: bool,
@@ -201,6 +208,8 @@ pub fn open(shell: &dyn Shell, runtime_dir: &Path, card: &Card) -> std::io::Resu
         reply_path,
         card: card.clone(),
         reader,
+        pending: RefCell::default(),
+        announced: Cell::new(false),
         _keepalive: keepalive,
         closed: false,
     };
@@ -221,8 +230,10 @@ impl Shown {
     /// second; when it returns `false` the wait ends with [`Reply::Stopped`].
     pub fn wait(&self, deadline: Instant, keep_going: &dyn Fn() -> bool) -> Reply {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
-        let mut line = Vec::new();
         loop {
+            if let Some(reply) = self.next_line() {
+                return reply;
+            }
             if !keep_going() {
                 return Reply::Stopped;
             }
@@ -241,21 +252,29 @@ impl Shown {
             }
             let mut buf = [0u8; 64];
             match (&self.reader).read(&mut buf) {
-                Ok(n) if n > 0 => {
-                    line.extend_from_slice(&buf[..n]);
-                    if let Some(end) = line.iter().position(|&b| b == b'\n') {
-                        return match &line[..end] {
-                            b"APPROVE" => Reply::Approve,
-                            b"CANCEL" => Reply::Cancel,
-                            _ => Reply::Closed,
-                        };
-                    }
-                    if line.len() > 64 {
-                        return Reply::Closed;
-                    }
-                }
+                Ok(n) if n > 0 => self.pending.borrow_mut().extend_from_slice(&buf[..n]),
                 _ => std::thread::sleep(Duration::from_millis(20)),
             }
+        }
+    }
+
+    /// Takes the next complete line from what was read, skipping repeated `SHOWN` lines.
+    fn next_line(&self) -> Option<Reply> {
+        let mut pending = self.pending.borrow_mut();
+        loop {
+            let Some(end) = pending.iter().position(|&b| b == b'\n') else {
+                // A line longer than any reply is garbage.
+                return (pending.len() > 64).then_some(Reply::Closed);
+            };
+            let line: Vec<u8> = pending.drain(..=end).collect();
+            let reply = match &line[..end] {
+                b"SHOWN" if self.announced.replace(true) => continue,
+                b"SHOWN" => Reply::Shown,
+                b"APPROVE" => Reply::Approve,
+                b"CANCEL" => Reply::Cancel,
+                _ => Reply::Closed,
+            };
+            return Some(reply);
         }
     }
 
