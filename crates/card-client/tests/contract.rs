@@ -1,0 +1,178 @@
+//! The payloads `card-client` builds must equal auth-cards' contract examples.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use card_client::{Card, CardState, Reply, Row, RowKind, Shell, close_payload, open, payload};
+
+fn examples() -> PathBuf {
+    std::env::var_os("AUTH_CARDS_PROTOCOL").map_or_else(
+        || PathBuf::from("/mnt/work/projects/auth-cards/protocol/examples"),
+        PathBuf::from,
+    )
+}
+
+fn example(name: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(examples().join(name)).expect("example exists");
+    serde_json::from_str(&text).expect("example is JSON")
+}
+
+fn row(label: &str, value: &str, kind: RowKind) -> Row {
+    Row {
+        label: label.to_owned(),
+        value: value.to_owned(),
+        kind,
+    }
+}
+
+#[test]
+fn payload_matches_contract_examples() {
+    let card = Card {
+        title: "Approve root on omarchy-legion-laptop".to_owned(),
+        state: CardState::Waiting,
+        rows: vec![
+            row(
+                "Host",
+                "omarchy-legion-laptop (SHA256:Zx3abc)",
+                RowKind::Trusted,
+            ),
+            row("User", "ntw (uid 1000)", RowKind::Trusted),
+            row("Action", "org.freedesktop.policykit.exec", RowKind::Trusted),
+            row("Program", "/usr/bin/true", RowKind::Trusted),
+            row("Command", "/usr/bin/true APPROVE-1", RowKind::Trusted),
+            row("Asked by", "bash ← codex ← herdr", RowKind::Reported),
+            row("Via", "ssh to omarchy-legion-laptop", RowKind::Observed),
+        ],
+        deadline_unix: 1_800_000_020,
+    };
+    let reply = "/run/user/1000/remote-approval/cards/r.a1b2c3d4e5f6";
+    let got: serde_json::Value =
+        serde_json::from_str(&payload(&card, "a1b2c3d4e5f6", reply)).expect("json");
+    assert_eq!(got, example("approval.json"));
+
+    let mut touch = card.clone();
+    touch.state = CardState::Touch;
+    touch.rows = vec![row("Command", "/usr/bin/true", RowKind::Trusted)];
+    let got: serde_json::Value = serde_json::from_str(&payload(
+        &touch,
+        "t1t2t3t4t5t6",
+        "/run/user/1000/remote-approval/cards/r.t1t2t3t4t5t6",
+    ))
+    .expect("json");
+    assert_eq!(got, example("touch.json"));
+
+    let got: serde_json::Value =
+        serde_json::from_str(&close_payload("a1b2c3d4e5f6")).expect("json");
+    assert_eq!(got, example("close.json"));
+}
+
+/// A fake shell: records payloads, and answers a `show` by writing `answer` into the reply FIFO.
+struct FakeShell {
+    answer: Option<&'static str>,
+    seen: std::sync::Mutex<Vec<serde_json::Value>>,
+}
+
+impl Shell for FakeShell {
+    fn summon(&self, payload: &str) -> bool {
+        let v: serde_json::Value = serde_json::from_str(payload).expect("json");
+        if v["action"] == "show"
+            && let (Some(answer), Some(reply)) = (self.answer, v["reply"].as_str())
+        {
+            {
+                let reply = reply.to_owned();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let mut f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .open(reply)
+                        .expect("fifo");
+                    std::io::Write::write_all(&mut f, format!("{answer}\n").as_bytes())
+                        .expect("write");
+                });
+            }
+        }
+        self.seen.lock().expect("lock").push(v);
+        true
+    }
+}
+
+fn card() -> Card {
+    Card {
+        title: "t".to_owned(),
+        state: CardState::Waiting,
+        rows: vec![],
+        deadline_unix: 0,
+    }
+}
+
+fn shell(answer: Option<&'static str>) -> FakeShell {
+    FakeShell {
+        answer,
+        seen: std::sync::Mutex::default(),
+    }
+}
+
+#[test]
+fn show_returns_approve_on_reply() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let sh = shell(Some("APPROVE"));
+    let shown = open(&sh, dir.path(), &card()).expect("opens");
+    let reply = shown.wait(Instant::now() + Duration::from_secs(2), &|| true);
+    assert_eq!(reply, Reply::Approve);
+}
+
+#[test]
+fn show_returns_deadline_and_closes() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let sh = shell(None);
+    let shown = open(&sh, dir.path(), &card()).expect("opens");
+    let start = Instant::now();
+    let reply = shown.wait(start + Duration::from_millis(300), &|| true);
+    assert_eq!(reply, Reply::Deadline);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    shown.close(&sh);
+    let seen = sh.seen.lock().expect("lock");
+    assert_eq!(seen.last().expect("close")["action"], "close");
+}
+
+#[test]
+fn wait_stops_when_condition_fails() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let sh = shell(None);
+    let shown = open(&sh, dir.path(), &card()).expect("opens");
+    let start = Instant::now();
+    let reply = shown.wait(start + Duration::from_secs(5), &|| false);
+    assert_eq!(reply, Reply::Stopped);
+    assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn fifo_is_removed_after_close() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let sh = shell(Some("CANCEL"));
+    let shown = open(&sh, dir.path(), &card()).expect("opens");
+    let path = shown.reply_path().to_owned();
+    assert_eq!(
+        shown.wait(Instant::now() + Duration::from_secs(2), &|| true),
+        Reply::Cancel
+    );
+    shown.close(&sh);
+    assert!(!path.exists());
+}
+
+#[test]
+fn reply_path_is_0600_fifo_in_0700_dir() {
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    let dir = tempfile::tempdir().expect("tmp");
+    let sh = shell(None);
+    let shown = open(&sh, dir.path(), &card()).expect("opens");
+    let meta = std::fs::metadata(shown.reply_path()).expect("meta");
+    assert!(meta.file_type().is_fifo());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let parent = shown.reply_path().parent().expect("parent");
+    assert_eq!(
+        std::fs::metadata(parent).expect("dir").permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(parent.ends_with("remote-approval/cards"));
+}

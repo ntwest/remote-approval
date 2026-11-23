@@ -1,0 +1,292 @@
+//! Show an `auth-cards` card (protocol v1) and wait for its reply.
+//!
+//! The protocol lives in `/mnt/work/projects/auth-cards/protocol/card-v1.schema.json`; this
+//! crate's contract test compares its payloads with that repo's examples. A card is summoned
+//! through the Omarchy shell with a JSON payload naming a reply FIFO; the plugin writes one line
+//! into it: `APPROVE`, `CANCEL` or `CLOSED`.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+/// The plugin's id.
+pub const PLUGIN: &str = "ntw.auth-cards";
+
+/// How a row is to be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RowKind {
+    Trusted,
+    Reported,
+    Observed,
+    Warning,
+}
+
+/// One labelled line on a card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Row {
+    pub label: String,
+    pub value: String,
+    pub kind: RowKind,
+}
+
+/// The card's state line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardState {
+    Queued,
+    Waiting,
+    Touch,
+    Error,
+    Cancelled,
+}
+
+/// What a card shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub title: String,
+    pub state: CardState,
+    pub rows: Vec<Row>,
+    pub deadline_unix: u64,
+}
+
+/// How a shown card ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    Approve,
+    Cancel,
+    Closed,
+    Deadline,
+    /// The caller's condition failed while waiting, such as the seat locking.
+    Stopped,
+}
+
+/// Delivers a payload to the shell.
+pub trait Shell {
+    fn summon(&self, payload: &str) -> bool;
+}
+
+/// The real shell: `omarchy-shell shell summon ntw.auth-cards <payload>`.
+pub struct OmarchyShell;
+
+impl Shell for OmarchyShell {
+    fn summon(&self, payload: &str) -> bool {
+        let Ok(mut child) = Command::new("omarchy-shell")
+            .args(["shell", "summon", PLUGIN, payload])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShowPayload<'a> {
+    version: u8,
+    action: &'static str,
+    request_key: &'a str,
+    title: &'a str,
+    state: CardState,
+    rows: &'a [Row],
+    deadline_unix: u64,
+    reply: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosePayload<'a> {
+    version: u8,
+    action: &'static str,
+    request_key: &'a str,
+}
+
+/// The `show` payload for `card`.
+#[must_use]
+pub fn payload(card: &Card, request_key: &str, reply: &str) -> String {
+    serde_json::to_string(&ShowPayload {
+        version: 1,
+        action: "show",
+        request_key,
+        title: &card.title,
+        state: card.state,
+        rows: &card.rows,
+        deadline_unix: card.deadline_unix,
+        reply,
+    })
+    .unwrap_or_default()
+}
+
+/// The `close` payload for a request key.
+#[must_use]
+pub fn close_payload(request_key: &str) -> String {
+    serde_json::to_string(&ClosePayload {
+        version: 1,
+        action: "close",
+        request_key,
+    })
+    .unwrap_or_default()
+}
+
+/// A card on screen. Closing it, or dropping it, closes the card and removes its FIFO.
+pub struct Shown {
+    request_key: String,
+    reply_path: PathBuf,
+    card: Card,
+    reader: File,
+    // Held open so the FIFO always has a writer and a poll never reports a hang-up early.
+    _keepalive: File,
+    closed: bool,
+}
+
+/// Makes the reply FIFO under `<runtime_dir>/remote-approval/cards/` and summons `card`.
+///
+/// # Errors
+///
+/// Any error creating the directory or FIFO, reading randomness, or a shell that refuses.
+pub fn open(shell: &dyn Shell, runtime_dir: &Path, card: &Card) -> std::io::Result<Shown> {
+    let dir = runtime_dir.join("remote-approval/cards");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)?;
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+    let request_key = random_key()?;
+    let reply_path = dir.join(format!("r.{request_key}"));
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &reply_path,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )?;
+    let reader = OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+        .open(&reply_path)?;
+    let keepalive = OpenOptions::new().write(true).open(&reply_path)?;
+    let reply = reply_path.to_string_lossy().into_owned();
+    let shown = Shown {
+        request_key,
+        reply_path,
+        card: card.clone(),
+        reader,
+        _keepalive: keepalive,
+        closed: false,
+    };
+    if !shell.summon(&payload(card, &shown.request_key, &reply)) {
+        return Err(std::io::Error::other("shell refused the card"));
+    }
+    Ok(shown)
+}
+
+impl Shown {
+    /// The FIFO the plugin answers on.
+    #[must_use]
+    pub fn reply_path(&self) -> &Path {
+        &self.reply_path
+    }
+
+    /// Waits for the plugin's answer until `deadline`, checking `keep_going` about once a
+    /// second; when it returns `false` the wait ends with [`Reply::Stopped`].
+    pub fn wait(&self, deadline: Instant, keep_going: &dyn Fn() -> bool) -> Reply {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let mut line = Vec::new();
+        loop {
+            if !keep_going() {
+                return Reply::Stopped;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Reply::Deadline;
+            }
+            let step = left.min(Duration::from_secs(1));
+            let ts = Timespec {
+                tv_sec: i64::try_from(step.as_secs()).unwrap_or(1),
+                tv_nsec: i64::from(step.subsec_nanos()),
+            };
+            let mut fds = [PollFd::new(&self.reader, PollFlags::IN)];
+            if poll(&mut fds, Some(&ts)).unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut buf = [0u8; 64];
+            match (&self.reader).read(&mut buf) {
+                Ok(n) if n > 0 => {
+                    line.extend_from_slice(&buf[..n]);
+                    if let Some(end) = line.iter().position(|&b| b == b'\n') {
+                        return match &line[..end] {
+                            b"APPROVE" => Reply::Approve,
+                            b"CANCEL" => Reply::Cancel,
+                            _ => Reply::Closed,
+                        };
+                    }
+                    if line.len() > 64 {
+                        return Reply::Closed;
+                    }
+                }
+                _ => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+
+    /// Changes the shown card's state, such as to [`CardState::Touch`] after approval.
+    pub fn set_state(&mut self, shell: &dyn Shell, state: CardState) -> bool {
+        self.card.state = state;
+        let reply = self.reply_path.to_string_lossy().into_owned();
+        shell.summon(&payload(&self.card, &self.request_key, &reply))
+    }
+
+    /// Closes the card and removes the FIFO.
+    pub fn close(mut self, shell: &dyn Shell) {
+        self.finish(shell);
+    }
+
+    fn finish(&mut self, shell: &dyn Shell) {
+        if !self.closed {
+            self.closed = true;
+            shell.summon(&close_payload(&self.request_key));
+            let _ = fs::remove_file(&self.reply_path);
+        }
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        if !self.closed {
+            // No shell to hand here: remove the FIFO; the plugin's own deadline closes the card.
+            let _ = fs::remove_file(&self.reply_path);
+        }
+    }
+}
+
+fn random_key() -> std::io::Result<String> {
+    let mut b = [0u8; 8];
+    File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(b.iter().fold(String::with_capacity(16), |mut s, x| {
+        use std::fmt::Write;
+        let _ = write!(s, "{x:02x}");
+        s
+    }))
+}

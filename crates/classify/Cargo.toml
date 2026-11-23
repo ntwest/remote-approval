@@ -1,0 +1,19 @@
+[package]
+name = "classify"
+description = "Sort forwarded sign requests: approval challenges, and everything else refused."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+approval-msg = { version = "0.1.0", path = "../approval-msg" }
+card-client = { version = "0.1.0", path = "../card-client" }
+ed25519-dalek = "3"
+ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+trust = { path = "../trust", features = ["testkit"] }
