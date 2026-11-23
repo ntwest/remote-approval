@@ -1,6 +1,6 @@
-//! The real [`Sessions`] and [`SeatAddresses`]: logind over D-Bus, and the system resolver.
+//! The real [`Sessions`] and [`SeatAddresses`]: logind over D-Bus, and the seats file.
 
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::IpAddr;
 
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::OwnedObjectPath;
@@ -51,13 +51,37 @@ fn list(uid: u32) -> zbus::Result<Vec<SshSession>> {
     Ok(out)
 }
 
-/// Seat names resolved through the system resolver (Tailscale `MagicDNS` names work).
-pub struct Resolve;
+/// Seat names from a root-owned file: one seat per line, `<name> <address> [<address>...]`,
+/// `#` comments and blank lines skipped. polkit's helper has no network, so names cannot be
+/// looked up through DNS there.
+pub struct SeatFile {
+    seats: Vec<(String, Vec<IpAddr>)>,
+}
 
-impl SeatAddresses for Resolve {
+impl SeatFile {
+    /// Parses the file's text. Lines with an unparsable address are skipped whole.
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        let seats = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| {
+                let mut parts = l.split_whitespace();
+                let name = parts.next()?.to_owned();
+                let addrs: Option<Vec<IpAddr>> = parts.map(|a| a.parse().ok()).collect();
+                addrs.filter(|a| !a.is_empty()).map(|a| (name, a))
+            })
+            .collect();
+        Self { seats }
+    }
+}
+
+impl SeatAddresses for SeatFile {
     fn addresses(&self, seat: &str) -> Vec<IpAddr> {
-        (seat, 22)
-            .to_socket_addrs()
-            .map_or_else(|_| Vec::new(), |it| it.map(|a| a.ip()).collect())
+        self.seats
+            .iter()
+            .find(|(n, _)| n == seat)
+            .map_or_else(Vec::new, |(_, a)| a.clone())
     }
 }

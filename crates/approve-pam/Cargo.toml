@@ -1,0 +1,25 @@
+[package]
+name = "approve-pam"
+description = "Run from pam_exec: approve a polkit request through a seat's touch."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+approval-msg = { path = "../approval-msg" }
+trust = { path = "../trust" }
+requester = { path = "../requester" }
+socket-resolver = { path = "../socket-resolver" }
+seat = { path = "../seat" }
+ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
+sha2 = "0.10"
+nix = { version = "0.32.0", features = ["user"] }
+rustix = { version = "1", features = ["process", "event"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+trust = { path = "../trust", features = ["testkit"] }
+
+[lints]
+workspace = true

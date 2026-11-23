@@ -10,6 +10,7 @@ use ssh_key::public::{Ed25519PublicKey, KeyData, SkEd25519};
 use crate::sk;
 
 /// A software ed25519 key that signs like a security key.
+#[derive(Clone)]
 pub struct SoftSkKey {
     signing: SigningKey,
     application: String,

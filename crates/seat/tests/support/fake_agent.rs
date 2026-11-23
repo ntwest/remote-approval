@@ -1,4 +1,8 @@
 //! A fake ssh-agent on one end of a socket pair, signing with testkit keys.
+#![allow(
+    dead_code,
+    reason = "shared with approve-pam tests, which use other variants"
+)]
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -15,6 +19,8 @@ pub enum Mode {
     Silent,
     /// Answer with a 16 MiB length field.
     Oversized,
+    /// Like `Keys`, but every signature lacks the user-presence flag.
+    KeysNoTouch(Vec<SoftSkKey>),
 }
 
 fn put_string(out: &mut Vec<u8>, b: &[u8]) {
@@ -48,46 +54,48 @@ fn take_string<'a>(b: &mut &'a [u8]) -> &'a [u8] {
 }
 
 pub fn spawn(mode: Mode) -> (UnixStream, JoinHandle<()>) {
-    let (client, mut server) = UnixStream::pair().expect("pair");
-    let handle = std::thread::spawn(move || {
-        while let Some(msg) = read_msg(&mut server) {
-            match &mode {
-                Mode::Silent => {}
-                Mode::Failure => send(&mut server, &[5]),
-                Mode::Oversized => {
-                    let _ = server.write_all(&(16u32 << 20).to_be_bytes());
-                }
-                Mode::Keys(keys) => match msg[0] {
-                    11 => {
-                        let mut out = vec![12];
-                        out.extend_from_slice(
-                            &u32::try_from(keys.len()).expect("fits").to_be_bytes(),
-                        );
-                        for k in keys {
-                            put_string(&mut out, &k.public().to_bytes().expect("encodes"));
-                            put_string(&mut out, b"test");
-                        }
-                        send(&mut server, &out);
-                    }
-                    13 => {
-                        let mut rest = &msg[1..];
-                        let blob = take_string(&mut rest).to_vec();
-                        let data = take_string(&mut rest).to_vec();
-                        let key = keys
-                            .iter()
-                            .find(|k| k.public().to_bytes().expect("encodes") == blob);
-                        if let Some(k) = key {
-                            let mut out = vec![14];
-                            put_string(&mut out, &k.sign(&data, 0x01));
-                            send(&mut server, &out);
-                        } else {
-                            send(&mut server, &[5]);
-                        }
-                    }
-                    _ => send(&mut server, &[5]),
-                },
-            }
-        }
-    });
+    let (client, server) = UnixStream::pair().expect("pair");
+    let handle = std::thread::spawn(move || serve(server, &mode));
     (client, handle)
+}
+
+/// Answers requests on `server` until it closes.
+pub fn serve(mut server: UnixStream, mode: &Mode) {
+    while let Some(msg) = read_msg(&mut server) {
+        match &mode {
+            Mode::Silent => {}
+            Mode::Failure => send(&mut server, &[5]),
+            Mode::Oversized => {
+                let _ = server.write_all(&(16u32 << 20).to_be_bytes());
+            }
+            Mode::Keys(keys) | Mode::KeysNoTouch(keys) => match msg[0] {
+                11 => {
+                    let mut out = vec![12];
+                    out.extend_from_slice(&u32::try_from(keys.len()).expect("fits").to_be_bytes());
+                    for k in keys {
+                        put_string(&mut out, &k.public().to_bytes().expect("encodes"));
+                        put_string(&mut out, b"test");
+                    }
+                    send(&mut server, &out);
+                }
+                13 => {
+                    let mut rest = &msg[1..];
+                    let blob = take_string(&mut rest).to_vec();
+                    let data = take_string(&mut rest).to_vec();
+                    let key = keys
+                        .iter()
+                        .find(|k| k.public().to_bytes().expect("encodes") == blob);
+                    if let Some(k) = key {
+                        let mut out = vec![14];
+                        let flags = u8::from(!matches!(mode, Mode::KeysNoTouch(_)));
+                        put_string(&mut out, &k.sign(&data, flags));
+                        send(&mut server, &out);
+                    } else {
+                        send(&mut server, &[5]);
+                    }
+                }
+                _ => send(&mut server, &[5]),
+            },
+        }
+    }
 }

@@ -20,7 +20,7 @@ use std::time::SystemTime;
 
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
-pub use sessions::{Logind, Resolve};
+pub use sessions::{Logind, SeatFile};
 
 /// One SSH session of a user, as logind records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
