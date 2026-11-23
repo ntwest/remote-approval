@@ -29,6 +29,8 @@ fn row(label: &str, value: &str, kind: RowKind) -> Row {
 fn payload_matches_contract_examples() {
     let card = Card {
         title: "Approve root on omarchy-legion-laptop".to_owned(),
+        subtitle: "ntw on omarchy-legion-laptop".to_owned(),
+        command: "/usr/bin/true APPROVE-1".to_owned(),
         state: CardState::Waiting,
         rows: vec![
             row(
@@ -99,6 +101,8 @@ impl Shell for FakeShell {
 fn card() -> Card {
     Card {
         title: "t".to_owned(),
+        subtitle: String::new(),
+        command: String::new(),
         state: CardState::Waiting,
         rows: vec![],
         deadline_unix: 0,

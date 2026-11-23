@@ -50,6 +50,10 @@ pub enum CardState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Card {
     pub title: String,
+    /// Who and where, under the title.
+    pub subtitle: String,
+    /// The command, in the card's command box.
+    pub command: String,
     pub state: CardState,
     pub rows: Vec<Row>,
     pub deadline_unix: u64,
@@ -109,6 +113,8 @@ struct ShowPayload<'a> {
     action: &'static str,
     request_key: &'a str,
     title: &'a str,
+    subtitle: &'a str,
+    command: &'a str,
     state: CardState,
     rows: &'a [Row],
     deadline_unix: u64,
@@ -131,6 +137,8 @@ pub fn payload(card: &Card, request_key: &str, reply: &str) -> String {
         action: "show",
         request_key,
         title: &card.title,
+        subtitle: &card.subtitle,
+        command: &card.command,
         state: card.state,
         rows: &card.rows,
         deadline_unix: card.deadline_unix,

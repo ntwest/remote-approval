@@ -107,8 +107,17 @@ fn sign(state: &State, msg: &[u8], payload: &[u8], bound: Option<&Bound>, via: &
         return vec![wire::FAILURE];
     };
 
+    let host = host_rows(&challenge, bound)
+        .into_iter()
+        .next()
+        .map_or_else(String::new, |r| r.value);
     let card = Card {
-        title: format!("Approve root for {}", challenge.user),
+        title: format!(
+            "Approve root for {} (uid {})",
+            challenge.user, challenge.uid
+        ),
+        subtitle: host,
+        command: challenge.argv.join(" "),
         state: CardState::Waiting,
         rows: rows(&challenge, bound, via),
         deadline_unix: unix_now() + deadline.saturating_duration_since(Instant::now()).as_secs(),
