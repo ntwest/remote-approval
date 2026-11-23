@@ -155,6 +155,7 @@ fn rig(answer: Option<&'static str>, delay_ms: u64, limits: Limits) -> Rig {
     let deps = Deps {
         signer,
         runtime_dir: tmp.path().to_owned(),
+        known_hosts: tmp.path().join("known_hosts"),
         shell: shell.clone(),
         queue: queue.clone(),
         lock: lock.clone(),
@@ -306,7 +307,7 @@ fn turn_released_on_every_path() {
 }
 
 #[test]
-fn card_rows_include_unverified_host_warning() {
+fn card_rows_warn_about_unverified_unknown_host() {
     let r = rig(Some("CANCEL"), 50, limits());
     let _ = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
     let seen = r.shell.seen.lock().expect("lock");

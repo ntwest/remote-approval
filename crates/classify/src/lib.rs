@@ -42,33 +42,88 @@ fn looks_like_userauth(data: &[u8]) -> bool {
     (16..=64).contains(&len) && rest.get(len) == Some(&50)
 }
 
-/// The host rows of a card: a trusted host row when the connection's verified session-bind
-/// host key is the host the challenge names, a warning otherwise.
+/// Host key fingerprints to the names this seat connects with, from `~/.ssh/known_hosts`.
+#[derive(Debug, Clone, Default)]
+pub struct KnownHosts {
+    by_fingerprint: std::collections::HashMap<String, String>,
+}
+
+impl KnownHosts {
+    /// Parses `known_hosts` text. Hashed names, markers and unparsable lines are skipped. For
+    /// each key the first name that is not an IP address wins, else the first address.
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        let mut by_fingerprint = std::collections::HashMap::new();
+        for line in text.lines().map(str::trim) {
+            if line.is_empty()
+                || line.starts_with('#')
+                || line.starts_with('@')
+                || line.starts_with('|')
+            {
+                continue;
+            }
+            let Some((hosts, key)) = line.split_once(char::is_whitespace) else {
+                continue;
+            };
+            let Ok(key) = ssh_key::PublicKey::from_openssh(key.trim()) else {
+                continue;
+            };
+            let names: Vec<&str> = hosts.split(',').collect();
+            let pick = names
+                .iter()
+                .find(|n| n.parse::<std::net::IpAddr>().is_err() && !n.starts_with('['))
+                .or_else(|| names.first());
+            let Some(name) = pick else { continue };
+            let fp = key.fingerprint(ssh_key::HashAlg::Sha256).to_string();
+            by_fingerprint
+                .entry(fp)
+                .or_insert_with(|| (*name).to_owned());
+        }
+        Self { by_fingerprint }
+    }
+
+    /// The name for a `SHA256:` fingerprint, if this seat knows the key.
+    #[must_use]
+    pub fn name(&self, fingerprint: &str) -> Option<String> {
+        self.by_fingerprint.get(fingerprint).cloned()
+    }
+}
+
+/// The host row of a card, in names a person can check: the host that asked, and when the
+/// connection's verified destination is a different host, the host it came through (normal
+/// for more than one hop). A host this seat does not know, or no verified destination, is a
+/// warning.
 #[must_use]
-pub fn host_rows(challenge: &Challenge, bound: Option<&Bound>) -> Vec<Row> {
+pub fn host_rows(challenge: &Challenge, bound: Option<&Bound>, known: &KnownHosts) -> Vec<Row> {
     let asked = &challenge.host_key_fingerprint;
-    let row = match bound {
+    let asked_name = known.name(asked);
+    let (value, kind) = match bound {
         Some(b) => {
             let seen = b.host_key.fingerprint(ssh_key::HashAlg::Sha256).to_string();
-            if &seen == asked {
-                Row {
-                    label: "Host".to_owned(),
-                    value: format!("{seen} (this connection's destination)"),
-                    kind: RowKind::Trusted,
-                }
-            } else {
-                Row {
-                    label: "Host".to_owned(),
-                    value: format!("Asked for {asked}, but this connection goes to {seen}"),
-                    kind: RowKind::Warning,
-                }
+            let seen_name = known
+                .name(&seen)
+                .unwrap_or_else(|| "a host this seat does not know".to_owned());
+            match (&seen == asked, asked_name) {
+                (true, Some(n)) => (n, RowKind::Trusted),
+                (true, None) => (seen_name, RowKind::Warning),
+                (false, Some(n)) => (format!("{n}, through {seen_name}"), RowKind::Observed),
+                (false, None) => (
+                    format!("a host this seat does not know, through {seen_name}"),
+                    RowKind::Warning,
+                ),
             }
         }
-        None => Row {
-            label: "Host".to_owned(),
-            value: format!("{asked}: destination not verified"),
-            kind: RowKind::Warning,
-        },
+        None => (
+            format!(
+                "{} (destination not verified)",
+                asked_name.unwrap_or_else(|| "a host this seat does not know".to_owned())
+            ),
+            RowKind::Warning,
+        ),
     };
-    vec![row]
+    vec![Row {
+        label: "Host".to_owned(),
+        value,
+        kind,
+    }]
 }

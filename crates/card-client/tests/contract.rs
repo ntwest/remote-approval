@@ -29,15 +29,11 @@ fn row(label: &str, value: &str, kind: RowKind) -> Row {
 fn payload_matches_contract_examples() {
     let card = Card {
         title: "Approve root on omarchy-legion-laptop".to_owned(),
-        subtitle: "ntw on omarchy-legion-laptop".to_owned(),
+        subtitle: "as ntw (uid 1000)".to_owned(),
         command: "/usr/bin/true APPROVE-1".to_owned(),
         state: CardState::Waiting,
         rows: vec![
-            row(
-                "Host",
-                "omarchy-legion-laptop (SHA256:Zx3abc)",
-                RowKind::Trusted,
-            ),
+            row("Host", "omarchy-legion-laptop", RowKind::Trusted),
             row("User", "ntw (uid 1000)", RowKind::Trusted),
             row("Action", "org.freedesktop.policykit.exec", RowKind::Trusted),
             row("Program", "/usr/bin/true", RowKind::Trusted),

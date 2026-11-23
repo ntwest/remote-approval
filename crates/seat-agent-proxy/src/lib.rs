@@ -46,6 +46,8 @@ impl Default for Limits {
 pub struct Deps {
     pub signer: PathBuf,
     pub runtime_dir: PathBuf,
+    /// The seat user's `~/.ssh/known_hosts`, read for each card to name hosts.
+    pub known_hosts: PathBuf,
     pub shell: Arc<dyn Shell + Send + Sync>,
     pub queue: Arc<dyn SeatQueue>,
     pub lock: Arc<dyn LockState>,

@@ -16,6 +16,7 @@ fn main() -> ExitCode {
         log("no XDG_RUNTIME_DIR");
         return ExitCode::FAILURE;
     };
+    let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
     let dir = runtime.join("remote-approval");
     let socket = dir.join("seat.sock");
     let _ = std::fs::create_dir_all(&dir);
@@ -28,10 +29,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
     let deps = Deps {
         signer: dir.join("signer.sock"),
         runtime_dir: runtime,
+        known_hosts: home.join(".ssh/known_hosts"),
         shell: Arc::new(OmarchyShell),
         queue: Arc::new(AuthTurn {
             tool: home.join(".local/bin/auth-turn"),

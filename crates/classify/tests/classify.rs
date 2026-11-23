@@ -1,7 +1,8 @@
 use approval_msg::{Challenge, encode};
 use card_client::RowKind;
-use classify::{Bound, Kind, classify, host_rows, parse_session_bind};
+use classify::{Bound, Kind, KnownHosts, classify, host_rows, parse_session_bind};
 use ed25519_dalek::{Signer, SigningKey};
+use std::fmt::Write as _;
 
 fn challenge(fp: &str) -> Challenge {
     Challenge {
@@ -106,27 +107,80 @@ fn session_bind_bad_signature_is_none() {
     assert!(parse_session_bind(&session_bind(&k, b"sid-1", b"other")).is_none());
 }
 
-#[test]
-fn host_rows_match() {
-    let k = host_key();
-    let b = parse_session_bind(&session_bind(&k, b"s", b"s")).expect("verifies");
-    let rows = host_rows(&challenge(&fingerprint(&k)), Some(&b));
-    assert_eq!(rows[0].kind, RowKind::Trusted);
-    assert!(rows[0].value.contains(&fingerprint(&k)));
+fn other_host_key() -> SigningKey {
+    SigningKey::from_bytes(&[9; 32])
+}
+
+fn known_hosts(entries: &[(&str, &SigningKey)]) -> KnownHosts {
+    let mut text = String::new();
+    for (name, k) in entries {
+        let line = ssh_key::PublicKey::from_bytes(&host_blob(k))
+            .expect("key")
+            .to_openssh()
+            .expect("line");
+        let _ = writeln!(text, "{name} {line}");
+    }
+    KnownHosts::parse(&format!("# comment\n100.64.0.7 garbage\n{text}"))
 }
 
 #[test]
-fn host_rows_mismatch_warns() {
+fn known_hosts_prefers_a_name_over_an_address() {
     let k = host_key();
+    let kh = known_hosts(&[("100.64.0.7,omarchy-legion-laptop", &k)]);
+    assert_eq!(
+        kh.name(&fingerprint(&k)).as_deref(),
+        Some("omarchy-legion-laptop")
+    );
+    assert_eq!(kh.name("SHA256:nobody"), None);
+}
+
+#[test]
+fn host_rows_match_names_the_host() {
+    let k = host_key();
+    let kh = known_hosts(&[("omarchy-legion-laptop", &k)]);
     let b = parse_session_bind(&session_bind(&k, b"s", b"s")).expect("verifies");
-    let rows = host_rows(&challenge("SHA256:someoneelse"), Some(&b));
+    let rows = host_rows(&challenge(&fingerprint(&k)), Some(&b), &kh);
+    assert_eq!(rows[0].kind, RowKind::Trusted);
+    assert_eq!(rows[0].value, "omarchy-legion-laptop");
+}
+
+#[test]
+fn host_rows_two_known_hops_is_not_a_warning() {
+    let (legion, basement) = (host_key(), other_host_key());
+    let kh = known_hosts(&[
+        ("omarchy-legion-laptop", &legion),
+        ("omarchy-basement", &basement),
+    ]);
+    let b = parse_session_bind(&session_bind(&legion, b"s", b"s")).expect("verifies");
+    let rows = host_rows(&challenge(&fingerprint(&basement)), Some(&b), &kh);
+    assert_eq!(rows[0].kind, RowKind::Observed);
+    assert_eq!(
+        rows[0].value,
+        "omarchy-basement, through omarchy-legion-laptop"
+    );
+}
+
+#[test]
+fn host_rows_unknown_asker_warns_in_words() {
+    let k = host_key();
+    let kh = known_hosts(&[("omarchy-legion-laptop", &k)]);
+    let b = parse_session_bind(&session_bind(&k, b"s", b"s")).expect("verifies");
+    let rows = host_rows(&challenge("SHA256:someoneelse"), Some(&b), &kh);
     assert_eq!(rows[0].kind, RowKind::Warning);
-    assert!(rows[0].value.contains("SHA256:someoneelse"));
+    assert_eq!(
+        rows[0].value,
+        "a host this seat does not know, through omarchy-legion-laptop"
+    );
 }
 
 #[test]
 fn host_rows_unbound_warns() {
-    let rows = host_rows(&challenge("SHA256:x"), None::<&Bound>);
+    let k = host_key();
+    let kh = known_hosts(&[("omarchy-legion-laptop", &k)]);
+    let rows = host_rows(&challenge(&fingerprint(&k)), None::<&Bound>, &kh);
     assert_eq!(rows[0].kind, RowKind::Warning);
-    assert!(rows[0].value.contains("not verified"));
+    assert_eq!(
+        rows[0].value,
+        "omarchy-legion-laptop (destination not verified)"
+    );
 }

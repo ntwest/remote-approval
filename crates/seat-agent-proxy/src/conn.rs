@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use agent_wire as wire;
 use approval_msg::Challenge;
 use card_client::{Card, CardState, Reply, Row, RowKind};
-use classify::{Bound, Kind, classify, host_rows, parse_session_bind};
+use classify::{Bound, Kind, KnownHosts, classify, host_rows, parse_session_bind};
 
 use crate::State;
 
@@ -107,7 +107,9 @@ fn sign(state: &State, msg: &[u8], payload: &[u8], bound: Option<&Bound>, via: &
         return vec![wire::FAILURE];
     };
 
-    let host = host_rows(&challenge, bound)
+    let known =
+        KnownHosts::parse(&std::fs::read_to_string(&state.deps.known_hosts).unwrap_or_default());
+    let host = host_rows(&challenge, bound, &known)
         .into_iter()
         .next()
         .map_or_else(String::new, |r| r.value);
@@ -119,7 +121,7 @@ fn sign(state: &State, msg: &[u8], payload: &[u8], bound: Option<&Bound>, via: &
         subtitle: host,
         command: challenge.argv.join(" "),
         state: CardState::Waiting,
-        rows: rows(&challenge, bound, via),
+        rows: rows(&challenge, bound, &known, via),
         deadline_unix: unix_now() + deadline.saturating_duration_since(Instant::now()).as_secs(),
     };
     let shell = state.deps.shell.as_ref();
@@ -153,13 +155,18 @@ fn sign(state: &State, msg: &[u8], payload: &[u8], bound: Option<&Bound>, via: &
     answer
 }
 
-fn rows(c: &Challenge, bound: Option<&Bound>, via: &str) -> Vec<Row> {
+fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> Vec<Row> {
     let row = |label: &str, value: String, kind| Row {
         label: label.to_owned(),
         value,
         kind,
     };
-    let mut rows = host_rows(c, bound);
+    let mut rows = host_rows(c, bound, known);
+    rows.push(row(
+        "Host key",
+        c.host_key_fingerprint.clone(),
+        RowKind::Trusted,
+    ));
     rows.push(row(
         "User",
         format!("{} (uid {})", c.user, c.uid),
