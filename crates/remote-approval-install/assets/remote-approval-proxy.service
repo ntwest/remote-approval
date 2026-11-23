@@ -1,0 +1,13 @@
+[Unit]
+Description=remote-approval: seat proxy (card and touch for approval challenges)
+Requires=remote-approval-signer.service
+After=remote-approval-signer.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/lib/remote-approval/seat-agent-proxy
+UnsetEnvironment=SSH_ASKPASS SSH_ASKPASS_REQUIRE
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

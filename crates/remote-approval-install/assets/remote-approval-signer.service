@@ -1,0 +1,14 @@
+[Unit]
+Description=remote-approval: dedicated ssh-agent holding only the approval keys
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/mkdir -p %t/remote-approval
+ExecStartPre=/usr/bin/rm -f %t/remote-approval/signer.sock
+ExecStart=/usr/bin/ssh-agent -D -a %t/remote-approval/signer.sock
+# Load the approval key handles (no key contact). Never -c or -h: either makes the agent refuse.
+ExecStartPost=/bin/sh -c 'sleep 1; SSH_AUTH_SOCK=%t/remote-approval/signer.sock xargs -r -d "\\n" -a %h/.config/remote-approval/keys ssh-add'
+UnsetEnvironment=SSH_ASKPASS SSH_ASKPASS_REQUIRE
+
+[Install]
+WantedBy=default.target

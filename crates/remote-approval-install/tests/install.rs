@@ -1,0 +1,250 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use remote_approval_install::seat::{self, BLOCK_BEGIN, SeatOptions};
+use remote_approval_install::target::{self, PAM_LINE, RC_MARK};
+use remote_approval_install::{Paths, doctor};
+
+const PAM: &str = "auth      [success=1 default=ignore]  pam_exec.so quiet quiet_log /usr/local/lib/omarchy-auth-prompts/bin/auth-turn-pam\nauth      sufficient pam_u2f.so cue authfile=/etc/fido2/fido2\nauth      required pam_unix.so\n\naccount   required pam_unix.so\n";
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    p: Paths,
+}
+
+fn env() -> Env {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let root = tmp.path().join("root");
+    let home = tmp.path().join("home");
+    let bins = tmp.path().join("bins");
+    for d in [&root, &home, &bins] {
+        fs::create_dir_all(d).expect("dir");
+    }
+    fs::create_dir_all(root.join("etc/pam.d")).expect("pam dir");
+    fs::write(root.join("etc/pam.d/polkit-1"), PAM).expect("pam");
+    for b in [
+        "approve-pam",
+        "approval-record",
+        "session-agent",
+        "seat-agent-proxy",
+    ] {
+        fs::write(bins.join(b), format!("#!{b}")).expect("bin");
+    }
+    Env {
+        p: Paths {
+            root,
+            home,
+            bin_dir: bins,
+        },
+        _tmp: tmp,
+    }
+}
+
+fn quiet() -> impl FnMut(&str) {
+    |_| {}
+}
+
+fn sha(path: &Path) -> String {
+    use sha2::Digest;
+    let d = sha2::Sha256::digest(fs::read(path).expect("read"));
+    d.iter().fold(String::new(), |mut s, b| {
+        use std::fmt::Write;
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                out.extend(files(&path));
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn target_install_writes_every_file() {
+    let e = env();
+    target::install_root(
+        &e.p,
+        Some("ssh-sk x\n"),
+        Some("main 100.1.2.3\n"),
+        &mut quiet(),
+    )
+    .expect("root");
+    target::install_user(&e.p, &mut quiet()).expect("user");
+    let checks = doctor::target(&e.p);
+    assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    assert!(e.p.sys("/etc/tmpfiles.d/remote-approval.conf").is_file());
+    assert!(
+        e.p.sys("/etc/systemd/system/polkit-agent-helper@.service.d/50-remote-approval.conf")
+            .is_file()
+    );
+}
+
+#[test]
+fn pam_line_is_first_auth_line() {
+    let e = env();
+    target::install_root(&e.p, None, None, &mut quiet()).expect("root");
+    let text = fs::read_to_string(e.p.sys("/etc/pam.d/polkit-1")).expect("pam");
+    assert_eq!(text.lines().next(), Some(PAM_LINE));
+    assert_eq!(text.lines().filter(|l| l.trim() == PAM_LINE).count(), 1);
+}
+
+#[test]
+fn target_install_is_idempotent() {
+    let e = env();
+    target::install_root(&e.p, Some("a\n"), Some("b\n"), &mut quiet()).expect("root");
+    let pam_after_first = fs::read(e.p.sys("/etc/pam.d/polkit-1")).expect("pam");
+    let mut changes = Vec::new();
+    target::install_root(&e.p, Some("a\n"), Some("b\n"), &mut |l| {
+        changes.push(l.to_owned());
+    })
+    .expect("again");
+    assert_eq!(
+        fs::read(e.p.sys("/etc/pam.d/polkit-1")).expect("pam"),
+        pam_after_first
+    );
+    assert!(changes.is_empty(), "{changes:?}");
+}
+
+#[test]
+fn uninstall_restores_pam_checksum() {
+    let e = env();
+    let pam = e.p.sys("/etc/pam.d/polkit-1");
+    let before = sha(&pam);
+    target::install_root(&e.p, Some("a\n"), Some("b\n"), &mut quiet()).expect("root");
+    target::install_user(&e.p, &mut quiet()).expect("user");
+    target::uninstall_root(&e.p, &mut quiet()).expect("uninstall root");
+    target::uninstall_user(&e.p, &mut quiet()).expect("uninstall user");
+    assert_eq!(sha(&pam), before);
+    let left: Vec<PathBuf> = files(&e.p.root).into_iter().filter(|f| f != &pam).collect();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(files(&e.p.home).is_empty(), "{:?}", files(&e.p.home));
+}
+
+#[test]
+fn uninstall_after_partial_install_restores_and_cleans() {
+    let e = env();
+    let pam = e.p.sys("/etc/pam.d/polkit-1");
+    let before = sha(&pam);
+    // A first install that stopped right after the PAM edit: no binaries, rule or config.
+    target::install_root(&e.p, None, None, &mut quiet()).expect("root");
+    fs::remove_dir_all(e.p.sys("/usr/local/lib/remote-approval")).expect("rm");
+    fs::remove_file(e.p.sys("/etc/polkit-1/rules.d/90-remote-approval.rules")).expect("rm");
+    target::uninstall_root(&e.p, &mut quiet()).expect("uninstall");
+    assert_eq!(sha(&pam), before);
+}
+
+#[test]
+fn uninstall_without_backup_removes_only_our_line() {
+    let e = env();
+    target::install_root(&e.p, None, None, &mut quiet()).expect("root");
+    fs::remove_file(e.p.sys("/etc/pam.d/polkit-1.remote-approval-backup")).expect("rm");
+    // Someone else also edited the file since.
+    let pam = e.p.sys("/etc/pam.d/polkit-1");
+    let edited = fs::read_to_string(&pam).expect("pam") + "session   optional pam_echo.so\n";
+    fs::write(&pam, &edited).expect("edit");
+    target::uninstall_root(&e.p, &mut quiet()).expect("uninstall");
+    let text = fs::read_to_string(&pam).expect("pam");
+    assert!(!text.contains(PAM_LINE));
+    assert!(text.contains("pam_echo.so"));
+}
+
+#[test]
+fn refuses_foreign_ssh_rc() {
+    let e = env();
+    fs::create_dir_all(e.p.user(".ssh")).expect("dir");
+    fs::write(e.p.user(".ssh/rc"), "xauth stuff\n").expect("rc");
+    let err = target::install_user(&e.p, &mut quiet()).expect_err("refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        fs::read_to_string(e.p.user(".ssh/rc")).expect("rc"),
+        "xauth stuff\n"
+    );
+}
+
+#[test]
+fn ssh_rc_is_ours_and_starts_session_agent() {
+    let e = env();
+    target::install_user(&e.p, &mut quiet()).expect("user");
+    let rc = fs::read_to_string(e.p.user(".ssh/rc")).expect("rc");
+    assert!(rc.starts_with(RC_MARK));
+    assert!(rc.contains(".local/lib/remote-approval/session-agent"));
+}
+
+fn seat_env() -> (Env, SeatOptions) {
+    let e = env();
+    fs::create_dir_all(e.p.user(".ssh")).expect("dir");
+    fs::write(e.p.user(".ssh/config"), "Host laptop\n    User ntw\n").expect("config");
+    fs::create_dir_all(e.p.user(".config/omarchy")).expect("dir");
+    fs::write(
+        e.p.user(".config/omarchy/shell.json"),
+        "{\"plugins\": [{\"id\": \"ntw.polkit\"}], \"other\": 1}\n",
+    )
+    .expect("json");
+    let key = e.p.user(".ssh/id_test_sk");
+    fs::write(&key, "handle").expect("key");
+    let plugin = e.p.user("auth-cards/plugin");
+    fs::create_dir_all(&plugin).expect("plugin");
+    let o = SeatOptions {
+        hosts: vec!["laptop".to_owned(), "omarchy-legion-laptop".to_owned()],
+        keys: vec![key.to_string_lossy().into_owned()],
+        cards_plugin: Some(plugin),
+    };
+    (e, o)
+}
+
+#[test]
+fn seat_install_writes_units_and_ssh_block() {
+    let (e, o) = seat_env();
+    seat::install(&e.p, &o, &mut quiet()).expect("seat");
+    let checks = doctor::seat(&e.p);
+    assert!(checks.iter().all(|c| c.ok), "{checks:?}");
+    let config = fs::read_to_string(e.p.user(".ssh/config")).expect("config");
+    assert!(config.starts_with(BLOCK_BEGIN), "{config}");
+    assert!(config.contains("Host laptop omarchy-legion-laptop\n"));
+    assert!(config.contains("ForwardAgent ${XDG_RUNTIME_DIR}/remote-approval/seat.sock"));
+    assert!(config.ends_with("Host laptop\n    User ntw\n"));
+    let json = fs::read_to_string(e.p.user(".config/omarchy/shell.json")).expect("json");
+    assert!(json.contains("ntw.auth-cards") && json.contains("\"other\": 1"));
+    // Again: no duplicate block or plugin entry.
+    seat::install(&e.p, &o, &mut quiet()).expect("again");
+    let config = fs::read_to_string(e.p.user(".ssh/config")).expect("config");
+    assert_eq!(config.matches(BLOCK_BEGIN).count(), 1);
+    let json = fs::read_to_string(e.p.user(".config/omarchy/shell.json")).expect("json");
+    assert_eq!(json.matches("ntw.auth-cards").count(), 1);
+}
+
+#[test]
+fn ssh_block_removed_cleanly() {
+    let (e, o) = seat_env();
+    seat::install(&e.p, &o, &mut quiet()).expect("seat");
+    seat::uninstall(&e.p, &mut quiet()).expect("uninstall");
+    assert_eq!(
+        fs::read_to_string(e.p.user(".ssh/config")).expect("config"),
+        "Host laptop\n    User ntw\n"
+    );
+    let json = fs::read_to_string(e.p.user(".config/omarchy/shell.json")).expect("json");
+    assert!(!json.contains("ntw.auth-cards"));
+    assert!(!e.p.user(".config/omarchy/plugins/ntw.auth-cards").exists());
+    assert!(
+        !e.p.user(".config/systemd/user/remote-approval-proxy.service")
+            .exists()
+    );
+}
+
+#[test]
+fn seat_refuses_missing_key_handle() {
+    let (e, mut o) = seat_env();
+    o.keys = vec!["/nonexistent/handle".to_owned()];
+    assert!(seat::install(&e.p, &o, &mut quiet()).is_err());
+}
