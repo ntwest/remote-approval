@@ -67,6 +67,8 @@ pub struct Deps {
     pub reset_signer: Arc<dyn Fn() + Send + Sync>,
     /// Shows a desktop notification: title, body.
     pub notify: Arc<Notify>,
+    /// Closes that notification, if it is still up.
+    pub clear_notice: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// Shared between connections.

@@ -183,7 +183,8 @@ fn sign(
     // succeeded does not prove it, and a touch must never sign a request the owner cannot see.
     let lock = &state.deps.lock;
     match shown.wait(deadline, &|| !lock.locked()) {
-        Reply::Shown => {}
+        // This card now says whatever the "still waiting" notification said.
+        Reply::Shown => (state.deps.clear_notice)(),
         reply => {
             shown.close(shell);
             log(&format!("refused before the card was shown: {reply:?}"));
@@ -269,10 +270,11 @@ fn finish(
                  ~30 s"
             ),
         );
-    } else if signed.is_some()
-        && let Ok(mut h) = state.key_held.lock()
-    {
-        *h = None;
+    } else if signed.is_some() {
+        if let Ok(mut h) = state.key_held.lock() {
+            *h = None;
+        }
+        (state.deps.clear_notice)();
     }
     match (reply, signed) {
         (Reply::Stopped, Some(a)) => {

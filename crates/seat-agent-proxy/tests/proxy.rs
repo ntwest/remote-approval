@@ -157,6 +157,8 @@ struct Rig {
     fails_left: Arc<AtomicUsize>,
     /// Desktop notifications: title and body.
     notes: Arc<Mutex<Vec<(String, String)>>>,
+    /// Times the notification was closed.
+    cleared: Arc<AtomicUsize>,
 }
 
 fn rig(answer: Option<&'static str>, delay_ms: u64, limits: Limits) -> Rig {
@@ -194,6 +196,8 @@ fn rig_touch(
     let reset_count = Arc::clone(&resets);
     let notes: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let note_list = Arc::clone(&notes);
+    let cleared = Arc::new(AtomicUsize::new(0));
+    let clear_count = Arc::clone(&cleared);
     let shell = Arc::new(FakeShell {
         answer: Mutex::new(answer),
         ack: AtomicBool::new(true),
@@ -224,6 +228,9 @@ fn rig_touch(
                 .expect("notes")
                 .push((title.to_owned(), body.to_owned()));
         }),
+        clear_notice: Arc::new(move || {
+            clear_count.fetch_add(1, Ordering::SeqCst);
+        }),
     };
     std::thread::spawn(move || serve(&listener, deps, limits));
     Rig {
@@ -237,6 +244,7 @@ fn rig_touch(
         resets,
         fails_left,
         notes,
+        cleared,
     }
 }
 
@@ -746,4 +754,8 @@ fn a_card_while_the_key_is_held_says_so_then_asks_for_the_touch() {
     assert_eq!(states, ["busy", "touch"], "{seen:?}");
     let first = seen.iter().find(|v| v["action"] == "show").expect("card");
     assert_eq!(first["heldBy"], "/usr/bin/true APPROVE-1");
+    assert!(
+        r.cleared.load(Ordering::SeqCst) >= 1,
+        "the busy card replaces the notification"
+    );
 }

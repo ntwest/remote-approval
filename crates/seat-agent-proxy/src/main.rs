@@ -41,6 +41,7 @@ fn main() -> ExitCode {
         log,
         reset_signer: Arc::new(reset_signer),
         notify: Arc::new(notify),
+        clear_notice: Arc::new(clear_notice),
     };
     log(&format!("listening on {}", socket.display()));
     serve(&listener, deps, Limits::default());
@@ -64,13 +65,55 @@ fn reset_signer() {
     });
 }
 
-/// A desktop notification that goes away by itself once the key's wait is over.
+/// The id of the "still waiting" notification on screen, if any.
+static NOTICE: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
+
+/// A desktop notification that goes away by itself once the key's wait is over, replacing the
+/// previous one.
 fn notify(title: &str, body: &str) {
     let (title, body) = (title.to_owned(), body.to_owned());
     std::thread::spawn(move || {
-        let _ = std::process::Command::new("notify-send")
-            .args(["--app-name=Remote approval", "--expire-time=30000", "--"])
-            .args([&title, &body])
+        let mut cmd = std::process::Command::new("notify-send");
+        cmd.args([
+            "--app-name=Remote approval",
+            "--expire-time=30000",
+            "--print-id",
+        ]);
+        if let Some(id) = NOTICE.lock().ok().and_then(|n| *n) {
+            cmd.arg(format!("--replace-id={id}"));
+        }
+        let out = cmd
+            .args(["--", &title, &body])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output();
+        let id = out.ok().and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u32>()
+                .ok()
+        });
+        if let Ok(mut n) = NOTICE.lock() {
+            *n = id;
+        }
+    });
+}
+
+/// Closes the "still waiting" notification if it is up.
+fn clear_notice() {
+    let Some(id) = NOTICE.lock().ok().and_then(|mut n| n.take()) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest=org.freedesktop.Notifications",
+                "--object-path=/org/freedesktop/Notifications",
+                "--method=org.freedesktop.Notifications.CloseNotification",
+                &id.to_string(),
+            ])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
