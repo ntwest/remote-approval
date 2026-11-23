@@ -99,9 +99,17 @@ impl SeatQueue for FakeQueue {
     }
 }
 
-/// The dedicated agent: lists `key`, signs with touch, and counts sign requests.
-fn fake_signer(s: &UnixStream, key: &SoftSkKey, signs: &AtomicUsize, touch_after: Duration) {
+/// The dedicated agent: lists `key`, signs with touch, and counts sign requests. Like
+/// `ssh-agent` with a security key, it answers nothing else while a sign waits for the touch.
+fn fake_signer(
+    s: &UnixStream,
+    key: &SoftSkKey,
+    signs: &AtomicUsize,
+    touch_after: Duration,
+    busy: &Mutex<()>,
+) {
     while let Ok(msg) = wire::read_message(s, Instant::now() + Duration::from_secs(30)) {
+        let _busy = busy.lock().expect("busy");
         let reply = match msg.split_first() {
             Some((&11, _)) => {
                 let mut out = vec![12, 0, 0, 0, 1];
@@ -134,6 +142,7 @@ struct Rig {
     queue: Arc<FakeQueue>,
     key: SoftSkKey,
     signs: Arc<AtomicUsize>,
+    resets: Arc<AtomicUsize>,
 }
 
 fn rig(answer: Option<&'static str>, delay_ms: u64, limits: Limits) -> Rig {
@@ -155,13 +164,17 @@ fn rig_touch(
     let signs = Arc::new(AtomicUsize::new(0));
     let agent_key = key.clone();
     let counter = Arc::clone(&signs);
+    let busy = Arc::new(Mutex::new(()));
     std::thread::spawn(move || {
         for s in signer_listener.incoming().flatten() {
             let k = agent_key.clone();
             let c = Arc::clone(&counter);
-            std::thread::spawn(move || fake_signer(&s, &k, &c, touch_after));
+            let b = Arc::clone(&busy);
+            std::thread::spawn(move || fake_signer(&s, &k, &c, touch_after, &b));
         }
     });
+    let resets = Arc::new(AtomicUsize::new(0));
+    let reset_count = Arc::clone(&resets);
     let shell = Arc::new(FakeShell {
         answer: Mutex::new(answer),
         ack: AtomicBool::new(true),
@@ -183,6 +196,9 @@ fn rig_touch(
         queue: queue.clone(),
         lock: lock.clone(),
         log: |_| {},
+        reset_signer: Arc::new(move || {
+            reset_count.fetch_add(1, Ordering::SeqCst);
+        }),
     };
     std::thread::spawn(move || serve(&listener, deps, limits));
     Rig {
@@ -193,6 +209,7 @@ fn rig_touch(
         queue,
         key,
         signs,
+        resets,
     }
 }
 
@@ -264,6 +281,11 @@ fn touch_alone_approves_without_any_key_press() {
     let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
     assert_eq!(reply[0], 14);
     assert_eq!(r.signs.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        r.resets.load(Ordering::SeqCst),
+        0,
+        "a signed request leaves the agent alone"
+    );
     let seen = r.shell.seen.lock().expect("lock");
     let first = seen.iter().find(|v| v["action"] == "show").expect("card");
     assert_eq!(
@@ -478,6 +500,11 @@ fn a_card_never_reported_on_screen_never_asks_the_key() {
         vec![5]
     );
     assert_eq!(r.signs.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        r.resets.load(Ordering::SeqCst),
+        0,
+        "the key was never asked"
+    );
 }
 
 #[test]
@@ -575,4 +602,48 @@ fn connections_past_the_cap_are_closed_at_once() {
         send(&again, &[wire::REQUEST_IDENTITIES])[0],
         wire::IDENTITIES_ANSWER
     );
+}
+
+#[test]
+fn a_cancelled_sign_at_the_key_resets_the_agent() {
+    // The key would sign after 1.5 s; Escape comes after 50 ms, while the sign is at the key.
+    let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(1500));
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![5]
+    );
+    assert_eq!(r.resets.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_key_listing_is_answered_while_a_sign_waits_at_the_key() {
+    let r = Arc::new(rig_touch(None, 0, limits(), Duration::from_millis(2500)));
+    let first = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(
+        send(&first, &[wire::REQUEST_IDENTITIES])[0],
+        wire::IDENTITIES_ANSWER
+    );
+
+    let signing = Arc::clone(&r);
+    let sign = std::thread::spawn(move || {
+        ask(
+            &signing,
+            &sign_request(&signing.key, &challenge("SHA256:x")),
+        )
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(r.signs.load(Ordering::SeqCst), 1, "the sign is at the key");
+
+    let start = Instant::now();
+    let other = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(
+        send(&other, &[wire::REQUEST_IDENTITIES])[0],
+        wire::IDENTITIES_ANSWER
+    );
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "listing waited {:?}",
+        start.elapsed()
+    );
+    let _ = sign.join();
 }

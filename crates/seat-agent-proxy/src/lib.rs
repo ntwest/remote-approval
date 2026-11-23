@@ -4,7 +4,10 @@
 //! challenge it checks the seat is unlocked, takes the seat's turn and shows a card. Once the plugin
 //! reports the card on screen it passes the request to the dedicated agent: the touch is the
 //! approval, and Escape or a lock refuses. One sign reaches the dedicated agent at a time, so a
-//! late touch cannot sign a request that was given up on.
+//! late touch cannot sign a request that was given up on. A request that ends while its sign is
+//! still at the key restarts the dedicated agent, which ends that sign: the key stops blinking and
+//! the agent is free for the next request. Key listings are answered from the last good listing
+//! while the agent is busy at the key, since `ssh-agent` answers nothing else then.
 
 mod conn;
 mod lock;
@@ -57,6 +60,8 @@ pub struct Deps {
     pub queue: Arc<dyn SeatQueue>,
     pub lock: Arc<dyn LockState>,
     pub log: fn(&str),
+    /// Restarts the dedicated agent, which ends a sign still waiting at the key.
+    pub reset_signer: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// Shared between connections.
@@ -65,6 +70,8 @@ pub(crate) struct State {
     pub limits: Limits,
     pub pending: AtomicUsize,
     pub signing: Mutex<()>,
+    /// The dedicated agent's last key listing, answered while it is busy at the key.
+    pub identities: Mutex<Option<Vec<u8>>>,
 }
 
 /// Serves forwarded connections on `listener` until it fails, one thread per connection, at most
@@ -75,6 +82,7 @@ pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
         limits,
         pending: AtomicUsize::new(0),
         signing: Mutex::new(()),
+        identities: Mutex::new(None),
     });
     let live = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {

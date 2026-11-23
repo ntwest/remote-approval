@@ -24,7 +24,7 @@ pub fn handle(state: &Arc<State>, stream: &UnixStream) {
             return;
         };
         let reply = match msg.split_first() {
-            Some((&wire::REQUEST_IDENTITIES, _)) => pass_through(state, &msg),
+            Some((&wire::REQUEST_IDENTITIES, _)) => list_keys(state, &msg),
             Some((&wire::EXTENSION, payload)) => {
                 if let Some(b) = parse_session_bind(payload) {
                     // Only the first bind comes from the seat's own ssh. A later one can be sent
@@ -57,8 +57,24 @@ fn forward(state: &State, msg: &[u8], deadline: Instant) -> Vec<u8> {
     wire::exchange(&signer, *msg_type, payload, deadline).unwrap_or_else(|_| vec![wire::FAILURE])
 }
 
-fn pass_through(state: &State, msg: &[u8]) -> Vec<u8> {
-    forward(state, msg, Instant::now() + Duration::from_secs(5))
+/// The dedicated agent's key listing. While a sign holds the agent at the key it answers nothing
+/// else, so the last good listing is answered instead; the agent's keys only change on restart.
+fn list_keys(state: &State, msg: &[u8]) -> Vec<u8> {
+    let cached = state.identities.lock().ok().and_then(|c| c.clone());
+    if let Some(c) = &cached
+        && state.signing.try_lock().is_err()
+    {
+        return c.clone();
+    }
+    let reply = forward(state, msg, Instant::now() + Duration::from_secs(5));
+    if reply.first() == Some(&wire::IDENTITIES_ANSWER) {
+        if let Ok(mut c) = state.identities.lock() {
+            *c = Some(reply.clone());
+        }
+        return reply;
+    }
+    (state.deps.log)("the dedicated agent did not answer a key listing");
+    cached.unwrap_or(reply)
 }
 
 /// Counts a request as pending for as long as it lives.
@@ -151,7 +167,8 @@ fn sign(
         }
     }
 
-    let (rx, ended) = ask_key(state, msg, deadline);
+    let asked = ask_key(state, msg, deadline);
+    let rx = &asked.answer;
     log("asking the key");
 
     let answer: std::cell::RefCell<Option<Vec<u8>>> = std::cell::RefCell::new(None);
@@ -167,11 +184,20 @@ fn sign(
             Err(_) => true,
         }
     });
-    ended.store(true, Ordering::SeqCst);
+    asked.ended.store(true, Ordering::SeqCst);
     shown.close(shell);
-    let signed = answer
-        .into_inner()
-        .filter(|a| a.first() == Some(&wire::SIGN_RESPONSE));
+    finish(state, &asked, answer.into_inner(), reply)
+}
+
+/// The answer for a request whose card has closed: the signature only when the agent signed and
+/// the card stopped for it. A refused request whose sign is still at the key resets the agent.
+fn finish(state: &State, asked: &KeyAsk, answer: Option<Vec<u8>>, reply: Reply) -> Vec<u8> {
+    let log = state.deps.log;
+    let signed = answer.filter(|a| a.first() == Some(&wire::SIGN_RESPONSE));
+    if signed.is_none() && asked.at_key.load(Ordering::SeqCst) {
+        log("ending the sign still at the key");
+        (state.deps.reset_signer)();
+    }
     match (reply, signed) {
         (Reply::Stopped, Some(a)) => {
             log("signed");
@@ -184,31 +210,46 @@ fn sign(
     }
 }
 
+/// A sign request handed to the dedicated agent.
+struct KeyAsk {
+    /// The agent's reply, once it comes.
+    answer: std::sync::mpsc::Receiver<Vec<u8>>,
+    /// Set when the request ends; a sign still waiting for its turn is then dropped.
+    ended: Arc<AtomicBool>,
+    /// True while the sign is with the agent, which means at the key.
+    at_key: Arc<AtomicBool>,
+}
+
 /// Sends the sign request to the dedicated agent on its own thread; the touch is the approval.
 /// One sign reaches the dedicated agent at a time; an abandoned one still holds that turn until
-/// the agent answers, so a late touch can never sign the next request. Setting the returned flag
-/// ends the request: if it is still waiting for that turn it is dropped and never reaches the
-/// key.
-fn ask_key(
-    state: &Arc<State>,
-    msg: &[u8],
-    deadline: Instant,
-) -> (std::sync::mpsc::Receiver<Vec<u8>>, Arc<AtomicBool>) {
-    let (tx, rx) = std::sync::mpsc::channel();
+/// the agent answers, so a late touch can never sign the next request. Setting `ended` ends the
+/// request: if it is still waiting for that turn it is dropped and never reaches the key.
+fn ask_key(state: &Arc<State>, msg: &[u8], deadline: Instant) -> KeyAsk {
+    let (tx, answer) = std::sync::mpsc::channel();
     let signer_state = Arc::clone(state);
     let request = msg.to_vec();
     let ended = Arc::new(AtomicBool::new(false));
-    let ended_there = Arc::clone(&ended);
+    let at_key = Arc::new(AtomicBool::new(false));
+    let (ended_there, at_key_there) = (Arc::clone(&ended), Arc::clone(&at_key));
     std::thread::spawn(move || {
         let _one = signer_state.signing.lock();
+        // Marked before the check, so a request that ends after the check sees it at the key.
+        at_key_there.store(true, Ordering::SeqCst);
         if ended_there.load(Ordering::SeqCst) {
+            at_key_there.store(false, Ordering::SeqCst);
             return;
         }
         let sign_deadline =
             deadline.min(Instant::now() + Duration::from_secs(signer_state.limits.sign_secs));
-        let _ = tx.send(forward(&signer_state, &request, sign_deadline));
+        let reply = forward(&signer_state, &request, sign_deadline);
+        at_key_there.store(false, Ordering::SeqCst);
+        let _ = tx.send(reply);
     });
-    (rx, ended)
+    KeyAsk {
+        answer,
+        ended,
+        at_key,
+    }
 }
 
 fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> Vec<Row> {

@@ -39,10 +39,28 @@ fn main() -> ExitCode {
         }),
         lock: Arc::new(CommandLock::omarchy()),
         log,
+        reset_signer: Arc::new(reset_signer),
     };
     log(&format!("listening on {}", socket.display()));
     serve(&listener, deps, Limits::default());
     ExitCode::FAILURE
+}
+
+/// Restarts the dedicated agent's unit, which kills a sign still waiting at the key. Loading the
+/// key handles again needs no key contact. Runs in the background so the refusal goes out at once.
+fn reset_signer() {
+    std::thread::spawn(|| {
+        let ok = std::process::Command::new("systemctl")
+            .args(["--user", "restart", "remote-approval-signer.service"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            log("could not restart the dedicated agent");
+        }
+    });
 }
 
 /// One line to the system log, identifier `remote-approval-seat`.
