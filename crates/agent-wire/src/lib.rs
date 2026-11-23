@@ -12,6 +12,10 @@ pub const SIGN_REQUEST: u8 = 13;
 pub const SIGN_RESPONSE: u8 = 14;
 pub const SUCCESS: u8 = 6;
 pub const EXTENSION: u8 = 27;
+/// The seat's answer to a sign request when its owner said no (`SSH_AGENT_EXTENSION_FAILURE` in
+/// the agent protocol draft, a failure to any ordinary client). Only `approve-pam` reads it apart
+/// from [`FAILURE`], which means the seat could not answer.
+pub const REFUSED_BY_OWNER: u8 = 28;
 
 /// Largest message accepted, in bytes.
 pub const MAX_REPLY: usize = 64 * 1024;

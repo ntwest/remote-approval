@@ -19,8 +19,8 @@ pub enum Outcome {
     },
     /// The seat could not answer; the reason is for the log.
     CannotAnswer(&'static str),
-    /// The seat answered and said no: the owner cancelled, the seat was locked, or the seat's
-    /// proxy refused the request.
+    /// The seat's owner said no (Escape on the card). A locked seat, a timeout or any other
+    /// refusal is [`Outcome::CannotAnswer`].
     Refused,
 }
 
@@ -68,7 +68,8 @@ fn try_ask(
             },
             _ => Outcome::CannotAnswer("malformed sign response"),
         },
-        Some((&wire::FAILURE, _)) => Outcome::Refused,
+        Some((&wire::REFUSED_BY_OWNER, _)) => Outcome::Refused,
+        Some((&wire::FAILURE, _)) => Outcome::CannotAnswer("agent refused"),
         _ => Outcome::CannotAnswer("unexpected reply"),
     })
 }

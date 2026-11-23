@@ -15,8 +15,11 @@ pub enum Mode {
     Keys(Vec<SoftSkKey>),
     /// Answer every request with `SSH_AGENT_FAILURE`.
     Failure,
-    /// Offer these keys, and refuse every sign request, as the seat does when the owner cancels.
+    /// Offer these keys, and answer every sign request with the owner's no, as the seat does
+    /// when the owner presses Escape.
     RefuseSign(Vec<SoftSkKey>),
+    /// Offer these keys, and fail every sign request, as the seat does when locked.
+    FailSign(Vec<SoftSkKey>),
     /// Read requests and never answer.
     Silent,
     /// Answer with a 16 MiB length field.
@@ -71,7 +74,8 @@ pub fn serve(mut server: UnixStream, mode: &Mode) {
         match &mode {
             Mode::Silent => {}
             Mode::Failure => send(&mut server, &[5]),
-            Mode::RefuseSign(_) if msg[0] == 13 => send(&mut server, &[5]),
+            Mode::RefuseSign(_) if msg[0] == 13 => send(&mut server, &[28]),
+            Mode::FailSign(_) if msg[0] == 13 => send(&mut server, &[5]),
             Mode::Oversized => {
                 let _ = server.write_all(&(16u32 << 20).to_be_bytes());
             }
@@ -92,7 +96,8 @@ pub fn serve(mut server: UnixStream, mode: &Mode) {
             Mode::Keys(keys)
             | Mode::KeysNoTouch(keys)
             | Mode::GarbageFirst(keys)
-            | Mode::RefuseSign(keys) => match msg[0] {
+            | Mode::RefuseSign(keys)
+            | Mode::FailSign(keys) => match msg[0] {
                 11 => {
                     let mut out = vec![12];
                     out.extend_from_slice(&u32::try_from(keys.len()).expect("fits").to_be_bytes());

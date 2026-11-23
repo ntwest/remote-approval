@@ -325,3 +325,16 @@ fn a_seat_that_cannot_answer_steps_aside() {
     let e = env(&k, None, 1, Mode::Failure, SEAT_IP);
     assert_eq!(go_verdict(&e).0, Verdict::StepAside);
 }
+
+#[test]
+fn a_seat_that_fails_the_sign_steps_aside() {
+    let (k, agent_k) = key_pair();
+    let e = env(
+        &k,
+        Some("laptop"),
+        1,
+        Mode::FailSign(vec![agent_k]),
+        SEAT_IP,
+    );
+    assert_eq!(go_verdict(&e).0, Verdict::StepAside);
+}

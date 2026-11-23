@@ -3,7 +3,8 @@
 //! The protocol lives in `/mnt/work/projects/auth-cards/protocol/card-v1.schema.json`; this
 //! crate's contract test compares its payloads with that repo's examples. A card is summoned
 //! through the Omarchy shell with a JSON payload naming a reply FIFO; the plugin writes one line
-//! into it: `APPROVE`, `CANCEL` or `CLOSED`. Before that it writes `SHOWN` once the card is the
+//! into it: `APPROVE`, `CANCEL` (the owner said no), `EXPIRED` (the card's deadline passed) or
+//! `CLOSED`. Before that it writes `SHOWN` once the card is the
 //! one on screen; a caller must not act on a card it has not heard `SHOWN` for.
 
 use std::cell::{Cell, RefCell};
@@ -279,6 +280,8 @@ impl Shown {
                 b"SHOWN" => Reply::Shown,
                 b"APPROVE" => Reply::Approve,
                 b"CANCEL" => Reply::Cancel,
+                // The card ran out of time: nobody answered, which is not a no.
+                b"EXPIRED" => Reply::Deadline,
                 _ => Reply::Closed,
             };
             return Some(reply);

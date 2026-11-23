@@ -148,3 +148,14 @@ fn agent_refusing_the_sign_is_a_refusal() {
         Outcome::Refused
     ));
 }
+
+#[test]
+fn agent_failing_the_sign_cannot_answer() {
+    let k = SoftSkKey::generate();
+    let list = trusted(&k);
+    let (stream, _h) = spawn(Mode::FailSign(vec![k]));
+    assert!(matches!(
+        ask(&stream, &list, issued().bytes(), soon()),
+        Outcome::CannotAnswer(_)
+    ));
+}

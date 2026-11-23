@@ -348,7 +348,7 @@ fn cancel_before_touch_refuses_and_discards_a_late_signature() {
     let start = Instant::now();
     assert_eq!(
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
-        vec![5]
+        vec![wire::REFUSED_BY_OWNER]
     );
     assert!(
         start.elapsed() < Duration::from_millis(1000),
@@ -560,7 +560,7 @@ fn an_abandoned_sign_waiting_its_turn_never_reaches_the_key() {
     for _ in 0..2 {
         assert_eq!(
             ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
-            vec![5]
+            vec![wire::REFUSED_BY_OWNER]
         );
     }
     std::thread::sleep(Duration::from_millis(2500));
@@ -656,7 +656,7 @@ fn a_cancelled_sign_at_the_key_resets_the_agent() {
     let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(1500));
     assert_eq!(
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
-        vec![5]
+        vec![wire::REFUSED_BY_OWNER]
     );
     assert_eq!(r.resets.load(Ordering::SeqCst), 1);
 }
@@ -709,7 +709,7 @@ fn a_retried_sign_stops_when_the_card_is_cancelled() {
     r.fails_left.store(usize::MAX, Ordering::SeqCst);
     assert_eq!(
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
-        vec![5]
+        vec![wire::REFUSED_BY_OWNER]
     );
     let after = r.signs.load(Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(1200));
@@ -725,7 +725,7 @@ fn a_cancel_at_the_key_says_the_key_is_still_waiting() {
     let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(1500));
     assert_eq!(
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
-        vec![5]
+        vec![wire::REFUSED_BY_OWNER]
     );
     let notes = r.notes.lock().expect("notes");
     assert_eq!(notes.len(), 1, "{notes:?}");
@@ -748,7 +748,7 @@ fn a_card_while_the_key_is_held_says_so_then_asks_for_the_touch() {
     let r = rig_touch(Some("CANCEL"), 50, long, Duration::from_millis(2500));
     assert_eq!(
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
-        vec![5]
+        vec![wire::REFUSED_BY_OWNER]
     );
     // The key refuses twice at once while it waits out the cancelled touch, then asks again.
     *r.shell.answer.lock().expect("lock") = None;
@@ -780,4 +780,47 @@ fn an_empty_listing_after_a_restart_answers_the_last_good_one() {
     r.empty.store(true, Ordering::SeqCst);
     let s = UnixStream::connect(&r.proxy).expect("connect");
     assert_eq!(send(&s, &[wire::REQUEST_IDENTITIES]), good);
+}
+
+#[test]
+fn escape_is_the_owners_no() {
+    let r = rig(Some("CANCEL"), 50, limits());
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![wire::REFUSED_BY_OWNER]
+    );
+}
+
+#[test]
+fn a_timeout_is_not_the_owners_no() {
+    // The card's own deadline (the plugin answers EXPIRED) and the proxy's are both a plain
+    // failure: nobody answered.
+    let r = rig(Some("EXPIRED"), 50, limits());
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![5]
+    );
+    let short = Limits {
+        card_secs: 1,
+        ..limits()
+    };
+    let r = rig_touch(None, 0, short, Duration::from_millis(3000));
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![5]
+    );
+}
+
+#[test]
+fn a_lock_during_the_card_is_not_the_owners_no() {
+    let r = rig_touch(None, 0, limits(), Duration::from_millis(2000));
+    let lock = Arc::clone(&r.lock);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        lock.0.store(true, Ordering::SeqCst);
+    });
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![5]
+    );
 }

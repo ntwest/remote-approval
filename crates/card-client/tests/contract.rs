@@ -200,3 +200,12 @@ fn shown_is_reported_once_then_the_answer() {
     assert_eq!(shown.wait(deadline, &|| true), Reply::Shown);
     assert_eq!(shown.wait(deadline, &|| true), Reply::Cancel);
 }
+
+#[test]
+fn expired_is_a_timeout_not_a_cancel() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let sh = shell(Some("EXPIRED"));
+    let shown = open(&sh, tmp.path(), &card()).expect("open");
+    let got = shown.wait(Instant::now() + Duration::from_secs(5), &|| true);
+    assert_eq!(got, Reply::Deadline);
+}

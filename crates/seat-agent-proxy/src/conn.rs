@@ -285,6 +285,12 @@ fn finish(
             log("signed");
             a
         }
+        // Escape on the card: the owner's no, which ends the request on B too.
+        (Reply::Cancel, _) => {
+            log("refused: Cancel");
+            vec![wire::REFUSED_BY_OWNER]
+        }
+        // A lock, a timeout or a closed card: nobody said no, so B carries on without us.
         (reply, _) => {
             log(&format!("refused: {reply:?}"));
             vec![wire::FAILURE]
