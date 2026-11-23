@@ -2,7 +2,7 @@ use std::net::IpAddr;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
-use socket_resolver::{SeatAddresses, Sessions, SshSession, resolve};
+use socket_resolver::{SeatAddresses, Sessions, SshSession, resolve, resolve_from};
 
 const UID: u32 = 4242;
 const SEAT_IP: &str = "100.64.0.7";
@@ -157,4 +157,45 @@ fn ssh_agent_own_socket_is_ignored() {
     let _l = UnixListener::bind(&path).expect("bind");
     let s = sessions_for(parent(), SEAT_IP);
     assert!(resolve("laptop", real_uid(), home.path(), &s, &FakeAddrs).is_none());
+}
+
+#[test]
+fn a_named_leader_only_takes_its_own_sessions_socket() {
+    let home = tempfile::tempdir().expect("home");
+    let (_l, path) = bind(home.path(), me(), "a");
+    // Two sessions from the same seat: ours, with a working socket, and another with none.
+    let other = 999_999;
+    let s = FakeSessions(vec![
+        SshSession {
+            uid: real_uid(),
+            ..session(parent(), SEAT_IP)
+        },
+        SshSession {
+            uid: real_uid(),
+            ..session(other, SEAT_IP)
+        },
+    ]);
+    let ours = resolve_from(
+        "laptop",
+        Some(parent()),
+        real_uid(),
+        home.path(),
+        &s,
+        &FakeAddrs,
+    )
+    .expect("our session's socket");
+    assert_eq!(ours.socket, path);
+    assert!(
+        resolve_from(
+            "laptop",
+            Some(other),
+            real_uid(),
+            home.path(),
+            &s,
+            &FakeAddrs
+        )
+        .is_none(),
+        "the other session has no socket, and ours must not stand in for it"
+    );
+    assert!(resolve_from("laptop", None, real_uid(), home.path(), &s, &FakeAddrs).is_some());
 }

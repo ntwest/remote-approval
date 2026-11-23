@@ -67,6 +67,20 @@ pub fn resolve(
     sessions: &dyn Sessions,
     addrs: &dyn SeatAddresses,
 ) -> Option<Resolved> {
+    resolve_from(seat, None, uid, home, sessions, addrs)
+}
+
+/// As [`resolve`], but with `Some(leader)` only that SSH session's socket qualifies: the one the
+/// request came through.
+#[must_use]
+pub fn resolve_from(
+    seat: &str,
+    leader: Option<u32>,
+    uid: u32,
+    home: &Path,
+    sessions: &dyn Sessions,
+    addrs: &dyn SeatAddresses,
+) -> Option<Resolved> {
     let seat_addrs = addrs.addresses(seat);
     if seat_addrs.is_empty() {
         return None;
@@ -81,6 +95,7 @@ pub fn resolve(
                 .is_ok_and(|ip| seat_addrs.contains(&ip))
         })
         .map(|s| s.leader_pid)
+        .filter(|l| leader.is_none_or(|want| want == *l))
         .collect();
     let mut candidates: Vec<(SystemTime, PathBuf, u32, u32)> =
         fs::read_dir(home.join(".ssh/agent"))
