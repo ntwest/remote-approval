@@ -147,3 +147,22 @@ fn rejects_non_sk_signer() {
     let got = verify(&list, &issued, &mut NonceLedger::new(), NOW, &plain, &sig);
     assert_eq!(got, Err(VerifyError::WrongKeyType));
 }
+
+#[test]
+fn presence_flag_variants() {
+    // 0x04 is user-verified without presence: refused. 0x05 is present and verified: accepted.
+    for (flags, want) in [(0x04, Err(VerifyError::NoUserPresence)), (0x05, Ok(()))] {
+        let key = SoftSkKey::generate();
+        let issued = issue(&challenge(9)).expect("issues");
+        let sig = key.sign(issued.bytes(), flags);
+        let got = verify(
+            &trusted(&key),
+            &issued,
+            &mut NonceLedger::new(),
+            NOW,
+            &key.public(),
+            &sig,
+        );
+        assert_eq!(got, want, "flags {flags:#x}");
+    }
+}

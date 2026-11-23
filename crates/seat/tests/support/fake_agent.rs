@@ -21,6 +21,10 @@ pub enum Mode {
     Oversized,
     /// Like `Keys`, but every signature lacks the user-presence flag.
     KeysNoTouch(Vec<SoftSkKey>),
+    /// Answer with a length field of `u32::MAX`.
+    Huge,
+    /// Offer a garbage identity with a non-UTF-8 comment before these keys.
+    GarbageFirst(Vec<SoftSkKey>),
 }
 
 fn put_string(out: &mut Vec<u8>, b: &[u8]) {
@@ -68,7 +72,21 @@ pub fn serve(mut server: UnixStream, mode: &Mode) {
             Mode::Oversized => {
                 let _ = server.write_all(&(16u32 << 20).to_be_bytes());
             }
-            Mode::Keys(keys) | Mode::KeysNoTouch(keys) => match msg[0] {
+            Mode::Huge => {
+                let _ = server.write_all(&u32::MAX.to_be_bytes());
+            }
+            Mode::GarbageFirst(keys) if msg[0] == 11 => {
+                let mut out = vec![12];
+                out.extend_from_slice(&u32::try_from(keys.len() + 1).expect("fits").to_be_bytes());
+                put_string(&mut out, b"not a key");
+                put_string(&mut out, &[0xff, 0xfe]);
+                for k in keys {
+                    put_string(&mut out, &k.public().to_bytes().expect("encodes"));
+                    put_string(&mut out, b"test");
+                }
+                send(&mut server, &out);
+            }
+            Mode::Keys(keys) | Mode::KeysNoTouch(keys) | Mode::GarbageFirst(keys) => match msg[0] {
                 11 => {
                     let mut out = vec![12];
                     out.extend_from_slice(&u32::try_from(keys.len()).expect("fits").to_be_bytes());

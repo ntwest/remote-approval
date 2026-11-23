@@ -149,3 +149,12 @@ fn newest_socket_wins_within_session() {
     .expect("resolves");
     assert_eq!(got.socket, new);
 }
+
+#[test]
+fn ssh_agent_own_socket_is_ignored() {
+    let home = tempfile::tempdir().expect("home");
+    let path = agent_dir(home.path()).join(format!("s.h.agent.{}.xa", me()));
+    let _l = UnixListener::bind(&path).expect("bind");
+    let s = sessions_for(parent(), SEAT_IP);
+    assert!(resolve("laptop", real_uid(), home.path(), &s, &FakeAddrs).is_none());
+}

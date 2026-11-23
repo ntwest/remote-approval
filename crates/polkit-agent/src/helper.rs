@@ -5,10 +5,16 @@
 //! and a newline, then the cookie polkitd gave it in `BeginAuthentication` and a newline. The
 //! helper then sends one line per PAM event:
 //!
-//! - `PAM_PROMPT_ECHO_OFF <text>` or `PAM_PROMPT_ECHO_ON <text>`: the agent answers with one
-//!   line. This agent always answers with an empty line; it never collects a secret.
+//! - `PAM_PROMPT_ECHO_OFF <text>` or `PAM_PROMPT_ECHO_ON <text>`: the agent would answer with
+//!   one line. This agent never collects a secret, and an empty answer would count as a failed
+//!   password on a `pam_faillock` stack, so it hangs up instead: the request has failed.
 //! - `PAM_ERROR_MSG <text>` and `PAM_TEXT_INFO <text>`: informational, no answer.
-//! - `SUCCESS` or `FAILURE`: the end. On success the helper itself has already told polkitd.
+//! - `SUCCESS` or `FAILURE`: the end. `SUCCESS` is sent only after polkitd accepted the
+//!   helper's response, so it proves the approval landed.
+//! - Any other line is a protocol error and ends in failure, as in polkit's own agent.
+//!
+//! Text after a tag is `GLib` C-escaped by the helper; this agent never shows it, so it does not
+//! unescape. Cookies are bearer secrets for the agent's uid and are never logged.
 //!
 //! The helper identifies the agent by the socket's peer credentials, so the agent must run as
 //! the authenticating user (polkit issue #686: a setuid-root agent is never matched).
@@ -30,8 +36,8 @@ pub enum HelperOutcome {
 /// Longest helper line accepted, in bytes.
 const MAX_LINE: usize = 8 * 1024;
 
-/// Runs one authentication through the helper at `socket`, answering every prompt with an
-/// empty line, until the helper ends it or `deadline` passes.
+/// Runs one authentication through the helper at `socket` until the helper ends it, a prompt
+/// arrives (failure, never answered), or `deadline` passes.
 ///
 /// # Errors
 ///
@@ -61,7 +67,7 @@ pub fn authenticate_on(
     if user.contains('\n') || cookie.contains('\n') {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let mut writer = stream.try_clone()?;
+    let mut writer = &stream;
     set_deadline(&stream, deadline)?;
     writer.write_all(format!("{user}\n{cookie}\n").as_bytes())?;
     let mut reader = BufReader::new(stream);
@@ -82,14 +88,14 @@ pub fn authenticate_on(
             ));
         }
         let line = line.trim_end_matches('\n');
-        if line.starts_with("PAM_PROMPT_ECHO_OFF") || line.starts_with("PAM_PROMPT_ECHO_ON") {
-            writer.write_all(b"\n")?;
-        } else if line.starts_with("SUCCESS") {
+        if line == "SUCCESS" {
             return Ok(HelperOutcome::Success);
-        } else if line.starts_with("FAILURE") {
-            return Ok(HelperOutcome::Failure);
         }
-        // PAM_ERROR_MSG, PAM_TEXT_INFO and anything unknown: no answer.
+        if line.starts_with("PAM_ERROR_MSG") || line.starts_with("PAM_TEXT_INFO") {
+            continue;
+        }
+        // FAILURE, a prompt, or anything unknown: hang up. Dropping the stream closes it.
+        return Ok(HelperOutcome::Failure);
     }
 }
 

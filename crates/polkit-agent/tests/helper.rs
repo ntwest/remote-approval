@@ -73,13 +73,24 @@ fn failure_line_returns_failure() {
 }
 
 #[test]
-fn prompts_get_an_empty_answer() {
-    let (_d, path, rx) = fake_helper(vec!["PAM_PROMPT_ECHO_OFF Password: ", "FAILURE"]);
+fn prompt_ends_in_failure_without_an_answer() {
+    // An empty answer would be a failed password attempt on a faillock stack; hang up instead.
+    let (_d, path, rx) = fake_helper(vec!["PAM_PROMPT_ECHO_OFF Password: "]);
     assert_eq!(
         authenticate(&path, "ntw", "c", soon()).expect("runs"),
         HelperOutcome::Failure
     );
-    assert_eq!(rx.recv().expect("got")[2], "\n");
+    let got = rx.recv_timeout(Duration::from_secs(2)).expect("got");
+    assert_eq!(got.get(2).map(String::as_str), Some(""), "{got:?}");
+}
+
+#[test]
+fn unknown_line_ends_in_failure() {
+    let (_d, path, _rx) = fake_helper(vec!["SOMETHING_ELSE x"]);
+    assert_eq!(
+        authenticate(&path, "ntw", "c", soon()).expect("runs"),
+        HelperOutcome::Failure
+    );
 }
 
 #[test]

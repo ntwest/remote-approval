@@ -42,11 +42,23 @@ impl std::error::Error for AgentError {}
 
 type Identity = (String, HashMap<String, OwnedValue>);
 
+/// The errors polkitd understands from an agent: `Cancelled` means dismissed.
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.freedesktop.PolicyKit1.Error")]
+enum PolkitError {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    Failed(String),
+    Cancelled(String),
+}
+
 struct Agent {
     user: String,
     uid: u32,
     /// Open helper connections by cookie, so a cancel can close one.
     live: Arc<Mutex<HashMap<String, UnixStream>>>,
+    /// Cookies cancelled while their authentication ran.
+    cancelled: Arc<Mutex<std::collections::HashSet<String>>>,
     log: fn(&str),
 }
 
@@ -60,7 +72,7 @@ impl Agent {
         details: HashMap<String, String>,
         cookie: String,
         identities: Vec<Identity>,
-    ) -> zbus::fdo::Result<()> {
+    ) -> Result<(), PolkitError> {
         let log = self.log;
         if !identities.iter().any(|(kind, fields)| {
             kind == "unix-user"
@@ -90,6 +102,10 @@ impl Agent {
         if let Ok(mut live) = self.live.lock() {
             live.remove(&cookie);
         }
+        if self.cancelled.lock().is_ok_and(|mut c| c.remove(&cookie)) {
+            log(&format!("{action_id}: cancelled"));
+            return Err(PolkitError::Cancelled("cancelled".to_owned()));
+        }
         match outcome {
             Ok(HelperOutcome::Success) => {
                 log(&format!("{action_id}: success"));
@@ -109,13 +125,16 @@ impl Agent {
     fn cancel_authentication(&self, cookie: &str) {
         (self.log)("cancel");
         if let Some(s) = self.live.lock().ok().and_then(|mut l| l.remove(cookie)) {
+            if let Ok(mut c) = self.cancelled.lock() {
+                c.insert(cookie.to_owned());
+            }
             let _ = s.shutdown(Shutdown::Both);
         }
     }
 }
 
-fn failed(why: &str) -> zbus::fdo::Error {
-    zbus::fdo::Error::Failed(why.to_owned())
+fn failed(why: &str) -> PolkitError {
+    PolkitError::Failed(why.to_owned())
 }
 
 /// Registers this process as the polkit agent for login session `session_id` and serves
@@ -129,6 +148,7 @@ pub fn run_agent(session_id: &str, user: &str, uid: u32, log: fn(&str)) -> Resul
         user: user.to_owned(),
         uid,
         live: Arc::default(),
+        cancelled: Arc::default(),
         log,
     };
     let conn = zbus::blocking::connection::Builder::system()?
@@ -146,10 +166,17 @@ pub fn run_agent(session_id: &str, user: &str, uid: u32, log: fn(&str)) -> Resul
     );
     let options: HashMap<&str, Value> = HashMap::new();
     let locale = std::env::var("LANG").unwrap_or_else(|_| "C".to_owned());
-    authority.call_method(
+    if let Err(e) = authority.call_method(
         "RegisterAuthenticationAgentWithOptions",
         &(&subject, locale.as_str(), OBJECT_PATH, &options),
-    )?;
+    ) {
+        // polkitd allows one agent per session; another one already serves this session.
+        if e.to_string().contains("already exists") {
+            log(&format!("session {session_id} already has an agent"));
+            return Ok(());
+        }
+        return Err(e.into());
+    }
     log(&format!("registered for session {session_id}"));
 
     let manager = Proxy::new(

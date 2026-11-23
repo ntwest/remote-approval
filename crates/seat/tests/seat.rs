@@ -116,3 +116,24 @@ fn oversized_reply_cannot_answer() {
         Outcome::CannotAnswer(_)
     ));
 }
+
+#[test]
+fn four_gib_reply_length_cannot_answer() {
+    let list = trusted(&SoftSkKey::generate());
+    let (stream, _h) = spawn(Mode::Huge);
+    assert!(matches!(
+        ask(&stream, &list, issued().bytes(), soon()),
+        Outcome::CannotAnswer(_)
+    ));
+}
+
+#[test]
+fn garbage_identity_is_skipped() {
+    let key = SoftSkKey::generate();
+    let list = trusted(&key);
+    let (stream, _h) = spawn(Mode::GarbageFirst(vec![key]));
+    assert!(matches!(
+        ask(&stream, &list, issued().bytes(), soon()),
+        Outcome::Signed { .. }
+    ));
+}
