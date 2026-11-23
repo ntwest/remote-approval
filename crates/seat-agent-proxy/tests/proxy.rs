@@ -108,10 +108,13 @@ fn fake_signer(
     touch_after: Duration,
     busy: &Mutex<()>,
     fails_left: &AtomicUsize,
+    empty: &AtomicBool,
 ) {
     while let Ok(msg) = wire::read_message(s, Instant::now() + Duration::from_secs(30)) {
         let _busy = busy.lock().expect("busy");
         let reply = match msg.split_first() {
+            // Just restarted, before its key handles are loaded again.
+            Some((&11, _)) if empty.load(Ordering::SeqCst) => vec![12, 0, 0, 0, 0],
             Some((&11, _)) => {
                 let mut out = vec![12, 0, 0, 0, 1];
                 wire::put_string(&mut out, &key.public().to_bytes().expect("blob")).expect("put");
@@ -155,6 +158,8 @@ struct Rig {
     resets: Arc<AtomicUsize>,
     /// Sign requests the fake agent refuses at once before it signs again.
     fails_left: Arc<AtomicUsize>,
+    /// The fake agent lists no keys, as right after a restart.
+    empty: Arc<AtomicBool>,
     /// Desktop notifications: title and body.
     notes: Arc<Mutex<Vec<(String, String)>>>,
     /// Times the notification was closed.
@@ -183,13 +188,18 @@ fn rig_touch(
     let busy = Arc::new(Mutex::new(()));
     let fails_left = Arc::new(AtomicUsize::new(0));
     let fails = Arc::clone(&fails_left);
+    let empty = Arc::new(AtomicBool::new(false));
+    let empty_there = Arc::clone(&empty);
     std::thread::spawn(move || {
-        for s in signer_listener.incoming().flatten() {
-            let k = agent_key.clone();
-            let c = Arc::clone(&counter);
-            let b = Arc::clone(&busy);
-            let f = Arc::clone(&fails);
-            std::thread::spawn(move || fake_signer(&s, &k, &c, touch_after, &b, &f));
+        for stream in signer_listener.incoming().flatten() {
+            let key = agent_key.clone();
+            let signs = Arc::clone(&counter);
+            let busy = Arc::clone(&busy);
+            let fails = Arc::clone(&fails);
+            let empty = Arc::clone(&empty_there);
+            std::thread::spawn(move || {
+                fake_signer(&stream, &key, &signs, touch_after, &busy, &fails, &empty);
+            });
         }
     });
     let resets = Arc::new(AtomicUsize::new(0));
@@ -243,6 +253,7 @@ fn rig_touch(
         signs,
         resets,
         fails_left,
+        empty,
         notes,
         cleared,
     }
@@ -758,4 +769,15 @@ fn a_card_while_the_key_is_held_says_so_then_asks_for_the_touch() {
         r.cleared.load(Ordering::SeqCst) >= 1,
         "the busy card replaces the notification"
     );
+}
+
+#[test]
+fn an_empty_listing_after_a_restart_answers_the_last_good_one() {
+    let r = rig(None, 0, limits());
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    let good = send(&s, &[wire::REQUEST_IDENTITIES]);
+    assert_eq!(&good[..5], [12, 0, 0, 0, 1]);
+    r.empty.store(true, Ordering::SeqCst);
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(send(&s, &[wire::REQUEST_IDENTITIES]), good);
 }

@@ -79,13 +79,17 @@ fn list_keys(state: &State, msg: &[u8]) -> Vec<u8> {
         return c.clone();
     }
     let reply = forward(state, msg, Instant::now() + Duration::from_secs(5));
-    if reply.first() == Some(&wire::IDENTITIES_ANSWER) {
+    // An agent just restarted lists no keys until it has loaded them again; that is never the
+    // real list, so the last good one stands.
+    let has_keys = reply.first() == Some(&wire::IDENTITIES_ANSWER)
+        && reply.get(1..5).is_some_and(|n| n != [0, 0, 0, 0]);
+    if has_keys {
         if let Ok(mut c) = state.identities.lock() {
             *c = Some(reply.clone());
         }
         return reply;
     }
-    (state.deps.log)("the dedicated agent did not answer a key listing");
+    (state.deps.log)("the dedicated agent gave no keys; answering the last good listing");
     cached.unwrap_or(reply)
 }
 
