@@ -234,7 +234,7 @@ impl Shown {
         &self.reply_path
     }
 
-    /// Waits for the plugin's answer until `deadline`, checking `keep_going` about once a
+    /// Waits for the plugin's answer until `deadline`, checking `keep_going` about five times a
     /// second; when it returns `false` the wait ends with [`Reply::Stopped`].
     pub fn wait(&self, deadline: Instant, keep_going: &dyn Fn() -> bool) -> Reply {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -249,7 +249,7 @@ impl Shown {
             if left.is_zero() {
                 return Reply::Deadline;
             }
-            let step = left.min(Duration::from_secs(1));
+            let step = left.min(Duration::from_millis(200));
             let ts = Timespec {
                 tv_sec: i64::try_from(step.as_secs()).unwrap_or(1),
                 tv_nsec: i64::from(step.subsec_nanos()),
@@ -290,7 +290,13 @@ impl Shown {
 
     /// Changes the shown card's state, such as to [`CardState::Touch`] after approval.
     pub fn set_state(&mut self, shell: &dyn Shell, state: CardState) -> bool {
+        self.update(shell, state, self.card.held_by.clone())
+    }
+
+    /// Changes the shown card's state and, for [`CardState::Busy`], the cancelled request named.
+    pub fn update(&mut self, shell: &dyn Shell, state: CardState, held_by: Option<String>) -> bool {
         self.card.state = state;
+        self.card.held_by = held_by;
         let reply = self.reply_path.to_string_lossy().into_owned();
         shell.summon(&payload(&self.card, &self.request_key, &reply))
     }

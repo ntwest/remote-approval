@@ -22,8 +22,16 @@ const QUICK_REFUSAL: Duration = Duration::from_secs(2);
 /// Pause before trying such a sign again.
 const RETRY_AFTER: Duration = Duration::from_millis(500);
 
-/// A sign with the agent this long is waiting for the touch, not refused by a busy key.
-const AT_KEY_AFTER: Duration = Duration::from_secs(1);
+/// A sign with the agent this long is waiting for the touch, not refused by a busy key (those
+/// refusals take about 120 ms).
+const AT_KEY_AFTER: Duration = Duration::from_millis(300);
+
+/// A `CANCEL` this close to the card's deadline may be an older plugin's timeout, which is
+/// nobody answering, not the owner's no.
+const CANCEL_IS_TIMEOUT_WITHIN: Duration = Duration::from_millis(1500);
+
+/// How long after the proxy's own reset an empty key listing means "still loading".
+const RELOAD_GRACE: Duration = Duration::from_secs(10);
 
 /// How long a key waits for a touch nobody is listening for any more, with some margin.
 const KEY_WAIT: Duration = Duration::from_secs(35);
@@ -31,10 +39,13 @@ const KEY_WAIT: Duration = Duration::from_secs(35);
 pub fn handle(state: &Arc<State>, stream: &UnixStream) {
     let via = peer_description(stream);
     let mut bound: Option<Bound> = None;
+    // Anything on B can open the socket; one that never speaks must not hold a place for long.
+    let mut wait = Duration::from_secs(state.limits.hello_secs);
     loop {
-        let Ok(msg) = wire::read_message(stream, Instant::now() + IDLE) else {
+        let Ok(msg) = wire::read_message(stream, Instant::now() + wait) else {
             return;
         };
+        wait = IDLE;
         let reply = match msg.split_first() {
             Some((&wire::REQUEST_IDENTITIES, _)) => list_keys(state, &msg),
             Some((&wire::EXTENSION, payload)) => {
@@ -79,8 +90,6 @@ fn list_keys(state: &State, msg: &[u8]) -> Vec<u8> {
         return c.clone();
     }
     let reply = forward(state, msg, Instant::now() + Duration::from_secs(5));
-    // An agent just restarted lists no keys until it has loaded them again; that is never the
-    // real list, so the last good one stands.
     let has_keys = reply.first() == Some(&wire::IDENTITIES_ANSWER)
         && reply.get(1..5).is_some_and(|n| n != [0, 0, 0, 0]);
     if has_keys {
@@ -89,8 +98,23 @@ fn list_keys(state: &State, msg: &[u8]) -> Vec<u8> {
         }
         return reply;
     }
-    (state.deps.log)("the dedicated agent gave no keys; answering the last good listing");
-    cached.unwrap_or(reply)
+    // Right after the proxy's own reset the agent lists no keys until its unit has loaded them
+    // again; only then does the last good listing stand. Otherwise an empty agent was emptied
+    // on purpose, and says so.
+    let reloading = state.resetting.load(Ordering::SeqCst)
+        || state
+            .reloading_until
+            .lock()
+            .ok()
+            .and_then(|u| *u)
+            .is_some_and(|u| Instant::now() < u);
+    match cached {
+        Some(c) if reloading => {
+            (state.deps.log)("the dedicated agent is reloading; answering the last good listing");
+            c
+        }
+        _ => reply,
+    }
 }
 
 /// Counts a request as pending for as long as it lives.
@@ -157,25 +181,20 @@ fn sign(
         .into_iter()
         .next()
         .map_or_else(String::new, |r| r.value);
-    let held = state
-        .key_held
-        .lock()
-        .ok()
-        .and_then(|h| h.clone())
-        .filter(|(_, until)| Instant::now() < *until)
-        .map(|(command, _)| command);
+    // Every card opens asking for the touch. It says the key is busy only once the key has
+    // refused this request's sign, so it never calls a touch harmless while that sign may be
+    // waiting at the key.
     let card = Card {
         title: format!("Approve root on {host}"),
         subtitle: format!("as {} (uid {})", challenge.user, challenge.uid),
         command: challenge.argv.join(" "),
-        state: if held.is_some() {
-            CardState::Busy
-        } else {
-            CardState::Touch
-        },
+        state: CardState::Touch,
         rows: rows(&challenge, bound, &known, via),
-        deadline_unix: unix_now() + deadline.saturating_duration_since(Instant::now()).as_secs(),
-        held_by: held,
+        // Rounded up, so the plugin's own deadline never comes before the proxy's.
+        deadline_unix: unix_now()
+            + deadline.saturating_duration_since(Instant::now()).as_secs()
+            + 1,
+        held_by: None,
     };
     let shell = state.deps.shell.as_ref();
     let Ok(mut shown) = card_client::open(shell, &state.deps.runtime_dir, &card) else {
@@ -198,28 +217,49 @@ fn sign(
 
     let asked = ask_key(state, msg, deadline);
     log("asking the key");
-    let (reply, answer) = wait_for_key(state, &mut shown, &asked, card.state, deadline);
+    let (reply, answer) = wait_for_key(state, &mut shown, &asked, deadline);
     asked.ended.store(true, Ordering::SeqCst);
     shown.close(shell);
+    let reply = match reply {
+        Reply::Cancel
+            if deadline.saturating_duration_since(Instant::now()) < CANCEL_IS_TIMEOUT_WITHIN =>
+        {
+            Reply::Deadline
+        }
+        r => r,
+    };
     finish(state, &asked, answer, reply, &card.command)
 }
 
-/// Waits for the card's answer, the agent's, or a lock. A card that opened as busy turns into the
-/// touch card once the sign has been with the agent long enough to be waiting for the touch.
+/// The lock check runs a program, so the waits below ask it about once a second.
+fn lock_watch(state: &State) -> impl Fn() -> bool + '_ {
+    let last = std::cell::Cell::new(Instant::now());
+    let locked = std::cell::Cell::new(false);
+    move || {
+        if last.get().elapsed() >= Duration::from_secs(1) {
+            last.set(Instant::now());
+            locked.set(state.deps.lock.locked());
+        }
+        locked.get()
+    }
+}
+
+/// Waits for the card's answer, the agent's, or a lock. The card says the key is busy while the
+/// key refuses this request's sign because it is still waiting out a cancelled touch, and asks
+/// for the touch again as soon as a sign has been with the key long enough to be waiting for it.
 fn wait_for_key(
     state: &State,
     shown: &mut card_client::Shown,
     asked: &KeyAsk,
-    mut showing: CardState,
     deadline: Instant,
 ) -> (Reply, Option<Vec<u8>>) {
-    let lock = &state.deps.lock;
+    let locked = lock_watch(state);
     let answer = std::cell::RefCell::new(None);
+    let mut showing = CardState::Touch;
     loop {
-        let switch = std::cell::Cell::new(false);
-        let busy = showing == CardState::Busy;
+        let switch = std::cell::Cell::new(None);
         let reply = shown.wait(deadline, &|| {
-            if lock.locked() {
+            if locked() {
                 return false;
             }
             if let Ok(a) = asked.answer.try_recv() {
@@ -232,20 +272,35 @@ fn wait_for_key(
                 .ok()
                 .and_then(|t| *t)
                 .is_some_and(|t| t.elapsed() >= AT_KEY_AFTER);
-            if busy && waiting {
-                switch.set(true);
-                return false;
-            }
-            true
+            let next = match showing {
+                CardState::Busy if waiting => Some(CardState::Touch),
+                CardState::Touch if !waiting && asked.key_busy.load(Ordering::SeqCst) => {
+                    Some(CardState::Busy)
+                }
+                _ => None,
+            };
+            switch.set(next);
+            next.is_none()
         });
-        if !switch.get() {
+        let Some(next) = switch.get() else {
             return (reply, answer.into_inner());
-        }
-        showing = CardState::Touch;
-        shown.set_state(state.deps.shell.as_ref(), showing);
-        if let Ok(mut h) = state.key_held.lock() {
-            *h = None;
-        }
+        };
+        showing = next;
+        let held_by = if next == CardState::Busy {
+            state
+                .key_held
+                .lock()
+                .ok()
+                .and_then(|h| h.clone())
+                .map(|(c, _)| c)
+        } else {
+            asked.key_busy.store(false, Ordering::SeqCst);
+            if let Ok(mut h) = state.key_held.lock() {
+                *h = None;
+            }
+            None
+        };
+        shown.update(state.deps.shell.as_ref(), next, held_by);
     }
 }
 
@@ -253,7 +308,7 @@ fn wait_for_key(
 /// the card stopped for it. A refused request whose sign is still at the key resets the agent;
 /// the key itself keeps waiting for that touch, so the owner is told and later cards say so.
 fn finish(
-    state: &State,
+    state: &Arc<State>,
     asked: &KeyAsk,
     answer: Option<Vec<u8>>,
     reply: Reply,
@@ -263,16 +318,23 @@ fn finish(
     let signed = answer.filter(|a| a.first() == Some(&wire::SIGN_RESPONSE));
     if signed.is_none() && asked.at_key.load(Ordering::SeqCst) {
         log("ending the sign still at the key");
-        (state.deps.reset_signer)();
+        // No sign goes to the agent until the restart is done, so the restart can never kill
+        // the next request's sign.
+        state.resetting.store(true, Ordering::SeqCst);
+        let s = Arc::clone(state);
+        std::thread::spawn(move || {
+            (s.deps.reset_signer)();
+            if let Ok(mut u) = s.reloading_until.lock() {
+                *u = Some(Instant::now() + RELOAD_GRACE);
+            }
+            s.resetting.store(false, Ordering::SeqCst);
+        });
         if let Ok(mut h) = state.key_held.lock() {
             *h = Some((command.to_owned(), Instant::now() + KEY_WAIT));
         }
         (state.deps.notify)(
             "Security key still waiting",
-            &format!(
-                "Touch to release it (the cancelled request '{command}' will not run), or wait \
-                 ~30 s"
-            ),
+            &crate::still_waiting_body(command),
         );
     } else if signed.is_some() {
         if let Ok(mut h) = state.key_held.lock() {
@@ -308,6 +370,8 @@ struct KeyAsk {
     at_key: Arc<AtomicBool>,
     /// When the current try reached the agent, while it is there.
     attempt_started: Arc<Mutex<Option<Instant>>>,
+    /// The key refused this request's sign at once: it is still waiting out a cancelled touch.
+    key_busy: Arc<AtomicBool>,
 }
 
 /// Sends the sign request to the dedicated agent on its own thread; the touch is the approval.
@@ -323,48 +387,57 @@ fn ask_key(state: &Arc<State>, msg: &[u8], deadline: Instant) -> KeyAsk {
     let (ended_there, at_key_there) = (Arc::clone(&ended), Arc::clone(&at_key));
     let attempt_started = Arc::new(Mutex::new(None));
     let started_there = Arc::clone(&attempt_started);
+    let key_busy = Arc::new(AtomicBool::new(false));
+    let busy_there = Arc::clone(&key_busy);
     std::thread::spawn(move || {
         let _one = signer_state.signing.lock();
-        // Marked before the check, so a request that ends after the check sees it at the key.
-        at_key_there.store(true, Ordering::SeqCst);
-        if ended_there.load(Ordering::SeqCst) {
-            at_key_there.store(false, Ordering::SeqCst);
-            return;
-        }
         let sign_deadline =
             deadline.min(Instant::now() + Duration::from_secs(signer_state.limits.sign_secs));
         // A key still waiting out an abandoned sign refuses a new one at once, without asking
         // for a touch. Such a quick refusal is tried again while the card is up.
-        let reply = loop {
+        let mut last = vec![wire::FAILURE];
+        loop {
+            // Never while the proxy restarts the agent.
+            while signer_state.resetting.load(Ordering::SeqCst)
+                && !ended_there.load(Ordering::SeqCst)
+                && Instant::now() < sign_deadline
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // Marked before the check, so a request that ends after the check sees it at the
+            // key, and only while a sign is really with the agent.
+            at_key_there.store(true, Ordering::SeqCst);
+            if ended_there.load(Ordering::SeqCst) || Instant::now() >= sign_deadline {
+                at_key_there.store(false, Ordering::SeqCst);
+                break;
+            }
             let started = Instant::now();
             if let Ok(mut t) = started_there.lock() {
                 *t = Some(started);
             }
-            let reply = forward(&signer_state, &request, sign_deadline);
+            last = forward(&signer_state, &request, sign_deadline);
             if let Ok(mut t) = started_there.lock() {
                 *t = None;
             }
+            at_key_there.store(false, Ordering::SeqCst);
             let quick = started.elapsed() < QUICK_REFUSAL;
-            if reply.first() == Some(&wire::SIGN_RESPONSE)
+            if last.first() == Some(&wire::SIGN_RESPONSE)
                 || !quick
-                || ended_there.load(Ordering::SeqCst)
                 || Instant::now() + RETRY_AFTER >= sign_deadline
             {
-                break reply;
+                break;
             }
+            busy_there.store(true, Ordering::SeqCst);
             std::thread::sleep(RETRY_AFTER);
-            if ended_there.load(Ordering::SeqCst) {
-                break reply;
-            }
-        };
-        at_key_there.store(false, Ordering::SeqCst);
-        let _ = tx.send(reply);
+        }
+        let _ = tx.send(last);
     });
     KeyAsk {
         answer,
         ended,
         at_key,
         attempt_started,
+        key_busy,
     }
 }
 

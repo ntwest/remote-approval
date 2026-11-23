@@ -36,6 +36,8 @@ pub struct Limits {
     /// Forwarded connections served at once. Past this a new connection is closed at once, so
     /// anything on B that reaches the socket cannot start threads without limit.
     pub connections: usize,
+    /// Seconds a new connection may take to send its first message.
+    pub hello_secs: u64,
 }
 
 impl Default for Limits {
@@ -45,6 +47,7 @@ impl Default for Limits {
             card_secs: 20,
             sign_secs: 30,
             connections: 16,
+            hello_secs: 30,
         }
     }
 }
@@ -81,6 +84,20 @@ pub(crate) struct State {
     pub identities: Mutex<Option<Vec<u8>>>,
     /// A cancelled request whose touch the key is still waiting out, and until about when.
     pub key_held: Mutex<Option<(String, std::time::Instant)>>,
+    /// True while the proxy is restarting the dedicated agent; no sign is sent meanwhile.
+    pub resetting: std::sync::atomic::AtomicBool,
+    /// Until when an empty key listing is taken as an agent still loading its keys after the
+    /// proxy's own reset. Outside that, an empty listing is the truth.
+    pub reloading_until: Mutex<Option<std::time::Instant>>,
+}
+
+/// One served connection; frees its place when the thread ends, even by a panic.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Serves forwarded connections on `listener` until it fails, one thread per connection, at most
@@ -93,6 +110,8 @@ pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
         signing: Mutex::new(()),
         identities: Mutex::new(None),
         key_held: Mutex::new(None),
+        resetting: std::sync::atomic::AtomicBool::new(false),
+        reloading_until: Mutex::new(None),
     });
     let live = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
@@ -103,10 +122,39 @@ pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
             continue;
         }
         let s = Arc::clone(&state);
-        let count = Arc::clone(&live);
+        let slot = Slot(Arc::clone(&live));
         std::thread::spawn(move || {
+            let _slot = slot;
             conn::handle(&s, &stream);
-            count.fetch_sub(1, Ordering::SeqCst);
         });
     }
+}
+
+/// The "still waiting" notification's body. The command comes from B, so it is cleaned the way
+/// the card plugin cleans text (control characters and bidirectional marks escaped, 512
+/// characters) and escaped for the notification daemon's markup.
+#[must_use]
+pub fn still_waiting_body(command: &str) -> String {
+    use std::fmt::Write;
+    let mut shown = String::new();
+    for c in command.chars().take(512) {
+        let code = u32::from(c);
+        match c {
+            '&' => shown.push_str("&amp;"),
+            '<' => shown.push_str("&lt;"),
+            '>' => shown.push_str("&gt;"),
+            _ if code < 0x20 || code == 0x7f => {
+                let _ = write!(shown, "\\x{code:02x}");
+            }
+            '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{061c}' => {
+                let _ = write!(shown, "\\u{code:x}");
+            }
+            _ => shown.push(c),
+        }
+    }
+    format!("Touch to release it (the cancelled request '{shown}' will not run), or wait ~30 s")
 }

@@ -49,20 +49,19 @@ fn main() -> ExitCode {
 }
 
 /// Restarts the dedicated agent's unit, which kills a sign still waiting at the key. Loading the
-/// key handles again needs no key contact. Runs in the background so the refusal goes out at once.
+/// key handles again needs no key contact. The proxy calls it on a thread of its own and sends no
+/// sign until it returns.
 fn reset_signer() {
-    std::thread::spawn(|| {
-        let ok = std::process::Command::new("systemctl")
-            .args(["--user", "restart", "remote-approval-signer.service"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if !ok {
-            log("could not restart the dedicated agent");
-        }
-    });
+    let ok = std::process::Command::new("systemctl")
+        .args(["--user", "restart", "remote-approval-signer.service"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        log("could not restart the dedicated agent");
+    }
 }
 
 /// The id of the "still waiting" notification on screen, if any.

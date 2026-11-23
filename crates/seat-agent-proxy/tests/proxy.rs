@@ -99,17 +99,24 @@ impl SeatQueue for FakeQueue {
     }
 }
 
+/// What the fake dedicated agent shares with the test.
+struct FakeAgent {
+    signs: Arc<AtomicUsize>,
+    /// Held while answering, like `ssh-agent` with a security key.
+    busy: Mutex<()>,
+    /// Sign requests refused at once before it signs again.
+    fails_left: Arc<AtomicUsize>,
+    /// Lists no keys, as right after a restart.
+    empty: Arc<AtomicBool>,
+    /// When each sign request arrived.
+    starts: Arc<Mutex<Vec<Instant>>>,
+}
+
 /// The dedicated agent: lists `key`, signs with touch, and counts sign requests. Like
 /// `ssh-agent` with a security key, it answers nothing else while a sign waits for the touch.
-fn fake_signer(
-    s: &UnixStream,
-    key: &SoftSkKey,
-    signs: &AtomicUsize,
-    touch_after: Duration,
-    busy: &Mutex<()>,
-    fails_left: &AtomicUsize,
-    empty: &AtomicBool,
-) {
+fn fake_signer(s: &UnixStream, key: &SoftSkKey, touch_after: Duration, agent: &FakeAgent) {
+    let (signs, busy, fails_left, empty) =
+        (&agent.signs, &agent.busy, &agent.fails_left, &agent.empty);
     while let Ok(msg) = wire::read_message(s, Instant::now() + Duration::from_secs(30)) {
         let _busy = busy.lock().expect("busy");
         let reply = match msg.split_first() {
@@ -120,6 +127,14 @@ fn fake_signer(
                 wire::put_string(&mut out, &key.public().to_bytes().expect("blob")).expect("put");
                 wire::put_string(&mut out, b"test").expect("put");
                 out
+            }
+            Some((&13, _))
+                if {
+                    agent.starts.lock().expect("starts").push(Instant::now());
+                    false
+                } =>
+            {
+                unreachable!()
             }
             Some((&13, _))
                 if fails_left
@@ -160,6 +175,11 @@ struct Rig {
     fails_left: Arc<AtomicUsize>,
     /// The fake agent lists no keys, as right after a restart.
     empty: Arc<AtomicBool>,
+    /// When each sign request reached the fake agent.
+    starts: Arc<Mutex<Vec<Instant>>>,
+    /// How long the fake agent reset takes, and when the last one finished.
+    reset_ms: Arc<std::sync::atomic::AtomicU64>,
+    reset_done: Arc<Mutex<Option<Instant>>>,
     /// Desktop notifications: title and body.
     notes: Arc<Mutex<Vec<(String, String)>>>,
     /// Times the notification was closed.
@@ -182,28 +202,32 @@ fn rig_touch(
     // The dedicated agent, counting sign requests it receives.
     let signer = tmp.path().join("signer.sock");
     let signer_listener = UnixListener::bind(&signer).expect("bind signer");
-    let signs = Arc::new(AtomicUsize::new(0));
+    let agent = Arc::new(FakeAgent {
+        signs: Arc::default(),
+        busy: Mutex::new(()),
+        fails_left: Arc::default(),
+        empty: Arc::default(),
+        starts: Arc::default(),
+    });
+    let (signs, fails_left, empty, starts) = (
+        Arc::clone(&agent.signs),
+        Arc::clone(&agent.fails_left),
+        Arc::clone(&agent.empty),
+        Arc::clone(&agent.starts),
+    );
     let agent_key = key.clone();
-    let counter = Arc::clone(&signs);
-    let busy = Arc::new(Mutex::new(()));
-    let fails_left = Arc::new(AtomicUsize::new(0));
-    let fails = Arc::clone(&fails_left);
-    let empty = Arc::new(AtomicBool::new(false));
-    let empty_there = Arc::clone(&empty);
     std::thread::spawn(move || {
         for stream in signer_listener.incoming().flatten() {
             let key = agent_key.clone();
-            let signs = Arc::clone(&counter);
-            let busy = Arc::clone(&busy);
-            let fails = Arc::clone(&fails);
-            let empty = Arc::clone(&empty_there);
-            std::thread::spawn(move || {
-                fake_signer(&stream, &key, &signs, touch_after, &busy, &fails, &empty);
-            });
+            let agent = Arc::clone(&agent);
+            std::thread::spawn(move || fake_signer(&stream, &key, touch_after, &agent));
         }
     });
     let resets = Arc::new(AtomicUsize::new(0));
     let reset_count = Arc::clone(&resets);
+    let reset_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let reset_done: Arc<Mutex<Option<Instant>>> = Arc::default();
+    let (reset_takes, reset_finished) = (Arc::clone(&reset_ms), Arc::clone(&reset_done));
     let notes: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let note_list = Arc::clone(&notes);
     let cleared = Arc::new(AtomicUsize::new(0));
@@ -231,6 +255,8 @@ fn rig_touch(
         log: |_| {},
         reset_signer: Arc::new(move || {
             reset_count.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(reset_takes.load(Ordering::SeqCst)));
+            *reset_finished.lock().expect("reset") = Some(Instant::now());
         }),
         notify: Arc::new(move |title: &str, body: &str| {
             note_list
@@ -254,6 +280,9 @@ fn rig_touch(
         resets,
         fails_left,
         empty,
+        starts,
+        reset_ms,
+        reset_done,
         notes,
         cleared,
     }
@@ -265,6 +294,7 @@ fn limits() -> Limits {
         card_secs: 3,
         sign_secs: 3,
         connections: 16,
+        hello_secs: 30,
     }
 }
 
@@ -381,11 +411,12 @@ fn lock_during_card_closes_and_refuses() {
 
 #[test]
 fn fifth_concurrent_request_refused() {
+    // No touch comes while the four wait, so all four stay pending.
     let r = Arc::new(rig_touch(
         Some("CANCEL"),
         1500,
         limits(),
-        Duration::from_millis(100),
+        Duration::from_secs(5),
     ));
     let mut handles = Vec::new();
     for _ in 0..4 {
@@ -658,6 +689,11 @@ fn a_cancelled_sign_at_the_key_resets_the_agent() {
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
         vec![wire::REFUSED_BY_OWNER]
     );
+    // The reset runs on a thread of its own.
+    let start = Instant::now();
+    while r.resets.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(r.resets.load(Ordering::SeqCst), 1);
 }
 
@@ -762,9 +798,14 @@ fn a_card_while_the_key_is_held_says_so_then_asks_for_the_touch() {
         .filter(|v| v["action"] == "show")
         .filter_map(|v| v["state"].as_str())
         .collect();
-    assert_eq!(states, ["busy", "touch"], "{seen:?}");
-    let first = seen.iter().find(|v| v["action"] == "show").expect("card");
-    assert_eq!(first["heldBy"], "/usr/bin/true APPROVE-1");
+    // Every card opens asking for the touch; it says busy only once the key has refused this
+    // request, and asks for the touch again once the key is asking.
+    assert_eq!(states, ["touch", "busy", "touch"], "{seen:?}");
+    let busy = seen
+        .iter()
+        .find(|v| v["state"] == "busy")
+        .expect("busy card");
+    assert_eq!(busy["heldBy"], "/usr/bin/true APPROVE-1");
     assert!(
         r.cleared.load(Ordering::SeqCst) >= 1,
         "the busy card replaces the notification"
@@ -773,10 +814,14 @@ fn a_card_while_the_key_is_held_says_so_then_asks_for_the_touch() {
 
 #[test]
 fn an_empty_listing_after_a_restart_answers_the_last_good_one() {
-    let r = rig(None, 0, limits());
+    let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(1500));
     let s = UnixStream::connect(&r.proxy).expect("connect");
     let good = send(&s, &[wire::REQUEST_IDENTITIES]);
     assert_eq!(&good[..5], [12, 0, 0, 0, 1]);
+    // A cancel with the sign at the key: the proxy resets the agent.
+    let _ = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    std::thread::sleep(Duration::from_millis(1600));
+    assert_eq!(r.resets.load(Ordering::SeqCst), 1);
     r.empty.store(true, Ordering::SeqCst);
     let s = UnixStream::connect(&r.proxy).expect("connect");
     assert_eq!(send(&s, &[wire::REQUEST_IDENTITIES]), good);
@@ -822,5 +867,96 @@ fn a_lock_during_the_card_is_not_the_owners_no() {
     assert_eq!(
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
         vec![5]
+    );
+}
+
+#[test]
+fn an_agent_emptied_on_purpose_lists_no_keys() {
+    let r = rig(None, 0, limits());
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(
+        &send(&s, &[wire::REQUEST_IDENTITIES])[..5],
+        [12, 0, 0, 0, 1]
+    );
+    r.empty.store(true, Ordering::SeqCst);
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(send(&s, &[wire::REQUEST_IDENTITIES]), [12, 0, 0, 0, 0]);
+}
+
+#[test]
+fn a_card_after_a_cancel_never_says_busy_while_the_key_has_not_refused() {
+    let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(1500));
+    let _ = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    *r.shell.answer.lock().expect("lock") = None;
+    r.shell.seen.lock().expect("lock").clear();
+    let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert_eq!(reply[0], 14);
+    let seen = r.shell.seen.lock().expect("lock");
+    assert!(
+        seen.iter().all(|v| v["state"] != "busy"),
+        "the key never refused, so no card may call a touch harmless: {seen:?}"
+    );
+}
+
+#[test]
+fn a_cancel_just_before_the_deadline_counts_as_a_timeout() {
+    // An older plugin answers CANCEL at the deadline; that is nobody answering, not a no.
+    let r = rig_touch(Some("CANCEL"), 2000, limits(), Duration::from_secs(5));
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![5]
+    );
+}
+
+#[test]
+fn no_sign_reaches_the_agent_while_it_is_being_reset() {
+    // The cancelled sign comes back on its own at 300 ms; the reset takes until about 850 ms.
+    let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(300));
+    r.reset_ms.store(800, Ordering::SeqCst);
+    let _ = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    *r.shell.answer.lock().expect("lock") = None;
+    let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert_eq!(reply[0], 14);
+    let done = r.reset_done.lock().expect("reset").expect("a reset ran");
+    let starts = r.starts.lock().expect("starts");
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(
+        starts[1] >= done,
+        "the next sign started before the reset finished"
+    );
+}
+
+#[test]
+fn connections_that_never_speak_are_closed() {
+    let r = rig(
+        None,
+        0,
+        Limits {
+            connections: 2,
+            hello_secs: 1,
+            ..limits()
+        },
+    );
+    let _silent: Vec<UnixStream> = (0..2)
+        .map(|_| UnixStream::connect(&r.proxy).expect("connect"))
+        .collect();
+    std::thread::sleep(Duration::from_millis(1500));
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(
+        send(&s, &[wire::REQUEST_IDENTITIES])[0],
+        wire::IDENTITIES_ANSWER
+    );
+}
+
+#[test]
+fn the_still_waiting_notice_cannot_be_rewritten_by_the_command() {
+    let body = seat_agent_proxy::still_waiting_body("<b>x</b> & \u{202e}evil\u{1b}[2J");
+    assert!(
+        !body.contains('<') && !body.contains('\u{202e}') && !body.contains('\u{1b}'),
+        "{body}"
+    );
+    assert!(
+        body.contains("&lt;b&gt;x&lt;/b&gt; &amp; \\u202eevil\\x1b[2J"),
+        "{body}"
     );
 }
