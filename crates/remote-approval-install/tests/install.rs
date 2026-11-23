@@ -321,3 +321,34 @@ fn uninstall_keeps_a_later_edit_made_with_backup_present() {
         "the later edit survives: {text}"
     );
 }
+
+#[test]
+fn seat_install_and_uninstall_keep_a_symlinked_ssh_config() {
+    let (e, o) = seat_env();
+    let config = e.p.user(".ssh/config");
+    let real = e.p.user("dotfiles/ssh-config");
+    fs::create_dir_all(real.parent().expect("parent")).expect("dir");
+    fs::rename(&config, &real).expect("move");
+    std::os::unix::fs::symlink(&real, &config).expect("link");
+
+    seat::install(&e.p, &o, &mut quiet()).expect("seat");
+    assert!(
+        fs::symlink_metadata(&config).expect("meta").is_symlink(),
+        "install replaced the link"
+    );
+    assert!(
+        fs::read_to_string(&real)
+            .expect("real")
+            .starts_with(BLOCK_BEGIN)
+    );
+
+    seat::uninstall(&e.p, &mut quiet()).expect("uninstall");
+    assert!(
+        fs::symlink_metadata(&config).expect("meta").is_symlink(),
+        "uninstall replaced the link"
+    );
+    assert_eq!(
+        fs::read_to_string(&real).expect("real"),
+        "Host laptop\n    User ntw\n"
+    );
+}

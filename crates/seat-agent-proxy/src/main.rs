@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use card_client::OmarchyShell;
-use seat_agent_proxy::{AuthTurn, Deps, Limits, OmarchyLock, serve};
+use seat_agent_proxy::{AuthTurn, CommandLock, Deps, Limits, serve};
 
 fn main() -> ExitCode {
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
@@ -37,7 +37,7 @@ fn main() -> ExitCode {
         queue: Arc::new(AuthTurn {
             tool: home.join(".local/bin/auth-turn"),
         }),
-        lock: Arc::new(OmarchyLock),
+        lock: Arc::new(CommandLock::omarchy()),
         log,
     };
     log(&format!("listening on {}", socket.display()));

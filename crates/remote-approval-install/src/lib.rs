@@ -45,13 +45,21 @@ impl Paths {
     }
 }
 
-/// Writes `contents` to `path` with `mode`, creating parent directories, if it differs.
+/// Writes `contents` to `path` with `mode`, creating parent directories, if it differs. A symlink
+/// is written through: the file it points to changes and the link stays.
 pub(crate) fn put(
     path: &Path,
     contents: &[u8],
     mode: u32,
     log: &mut dyn FnMut(&str),
 ) -> io::Result<()> {
+    let resolved;
+    let path = if fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
+        resolved = fs::canonicalize(path)?;
+        resolved.as_path()
+    } else {
+        path
+    };
     if fs::read(path).ok().as_deref() == Some(contents) {
         fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
         return Ok(());

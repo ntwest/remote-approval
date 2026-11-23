@@ -12,12 +12,12 @@ mod queue;
 
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use card_client::Shell;
 
-pub use lock::{LockState, OmarchyLock};
+pub use lock::{CommandLock, LockState};
 pub use queue::{AuthTurn, SeatQueue, Turn};
 
 /// Caps that keep a flood of requests from burying the real card or holding the seat.
@@ -30,6 +30,9 @@ pub struct Limits {
     pub card_secs: u64,
     /// Seconds the dedicated agent may take to sign (wait for the touch), never past the card.
     pub sign_secs: u64,
+    /// Forwarded connections served at once. Past this a new connection is closed at once, so
+    /// anything on B that reaches the socket cannot start threads without limit.
+    pub connections: usize,
 }
 
 impl Default for Limits {
@@ -38,6 +41,7 @@ impl Default for Limits {
             total: 1,
             card_secs: 20,
             sign_secs: 30,
+            connections: 16,
         }
     }
 }
@@ -63,7 +67,8 @@ pub(crate) struct State {
     pub signing: Mutex<()>,
 }
 
-/// Serves forwarded connections on `listener` until it fails, one thread per connection.
+/// Serves forwarded connections on `listener` until it fails, one thread per connection, at most
+/// `limits.connections` at once.
 pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
     let state = Arc::new(State {
         deps,
@@ -71,9 +76,19 @@ pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
         pending: AtomicUsize::new(0),
         signing: Mutex::new(()),
     });
+    let live = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
+        if live.fetch_add(1, Ordering::SeqCst) >= state.limits.connections {
+            live.fetch_sub(1, Ordering::SeqCst);
+            (state.deps.log)("refused: too many connections");
+            continue;
+        }
         let s = Arc::clone(&state);
-        std::thread::spawn(move || conn::handle(&s, &stream));
+        let count = Arc::clone(&live);
+        std::thread::spawn(move || {
+            conn::handle(&s, &stream);
+            count.fetch_sub(1, Ordering::SeqCst);
+        });
     }
 }

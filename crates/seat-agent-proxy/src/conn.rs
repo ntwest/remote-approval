@@ -218,11 +218,9 @@ fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> 
         kind,
     };
     let mut rows = host_rows(c, bound, known);
-    rows.push(row(
-        "Host key",
-        c.host_key_fingerprint.clone(),
-        RowKind::Trusted,
-    ));
+    // The fingerprint is only as good as the host row's check of it.
+    let host_kind = rows.first().map_or(RowKind::Warning, |r| r.kind);
+    rows.push(row("Host key", c.host_key_fingerprint.clone(), host_kind));
     rows.push(row(
         "User",
         format!("{} (uid {})", c.user, c.uid),

@@ -201,6 +201,7 @@ fn limits() -> Limits {
         total: 4,
         card_secs: 3,
         sign_secs: 3,
+        connections: 16,
     }
 }
 
@@ -516,4 +517,62 @@ fn a_second_request_while_one_is_pending_is_refused_at_once() {
     );
     assert_eq!(first.join().expect("join")[0], 14);
     assert_eq!(shows(&r), 1, "one card only");
+}
+
+#[test]
+fn host_key_row_is_not_trusted_for_an_unknown_host() {
+    let r = rig(Some("CANCEL"), 50, limits());
+    let _ = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    let seen = r.shell.seen.lock().expect("lock");
+    let card = seen.iter().find(|v| v["action"] == "show").expect("card");
+    let row = card["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["label"] == "Host key")
+        .expect("host key row");
+    assert_eq!(row["kind"], "warning", "{row}");
+}
+
+#[test]
+fn connections_past_the_cap_are_closed_at_once() {
+    let r = rig(
+        Some("CANCEL"),
+        50,
+        Limits {
+            connections: 2,
+            ..limits()
+        },
+    );
+    let held: Vec<UnixStream> = (0..2)
+        .map(|_| {
+            let s = UnixStream::connect(&r.proxy).expect("connect");
+            assert_eq!(
+                send(&s, &[wire::REQUEST_IDENTITIES])[0],
+                wire::IDENTITIES_ANSWER
+            );
+            s
+        })
+        .collect();
+    let extra = UnixStream::connect(&r.proxy).expect("connect");
+    extra
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    assert!(
+        wire::exchange(
+            &extra,
+            wire::REQUEST_IDENTITIES,
+            &[],
+            Instant::now() + Duration::from_secs(2)
+        )
+        .is_err(),
+        "a third connection was served"
+    );
+    drop(held);
+    std::thread::sleep(Duration::from_millis(200));
+    let again = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(
+        send(&again, &[wire::REQUEST_IDENTITIES])[0],
+        wire::IDENTITIES_ANSWER
+    );
 }
