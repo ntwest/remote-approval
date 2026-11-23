@@ -45,7 +45,7 @@ impl Shell for FakeShell {
         let v: serde_json::Value = serde_json::from_str(payload).expect("json");
         let answer = *self.answer.lock().expect("lock");
         if v["action"] == "show"
-            && v["state"] == "waiting"
+            && v["state"] == "touch"
             && let (Some(answer), Some(reply)) = (answer, v["reply"].as_str())
         {
             let reply = reply.to_owned();
@@ -89,7 +89,7 @@ impl SeatQueue for FakeQueue {
 }
 
 /// The dedicated agent: lists `key`, signs with touch, and counts sign requests.
-fn fake_signer(s: &UnixStream, key: &SoftSkKey, signs: &AtomicUsize) {
+fn fake_signer(s: &UnixStream, key: &SoftSkKey, signs: &AtomicUsize, touch_after: Duration) {
     while let Ok(msg) = wire::read_message(s, Instant::now() + Duration::from_secs(30)) {
         let reply = match msg.split_first() {
             Some((&11, _)) => {
@@ -100,6 +100,7 @@ fn fake_signer(s: &UnixStream, key: &SoftSkKey, signs: &AtomicUsize) {
             }
             Some((&13, mut rest)) => {
                 signs.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(touch_after);
                 let _blob = wire::take_string(&mut rest).expect("blob");
                 let data = wire::take_string(&mut rest).expect("data");
                 let mut out = vec![14];
@@ -125,6 +126,16 @@ struct Rig {
 }
 
 fn rig(answer: Option<&'static str>, delay_ms: u64, limits: Limits) -> Rig {
+    rig_touch(answer, delay_ms, limits, Duration::from_millis(100))
+}
+
+/// `touch_after`: how long the dedicated agent takes to sign, as if waiting for a touch.
+fn rig_touch(
+    answer: Option<&'static str>,
+    delay_ms: u64,
+    limits: Limits,
+    touch_after: Duration,
+) -> Rig {
     let tmp = tempfile::tempdir().expect("tmp");
     let key = SoftSkKey::generate();
     // The dedicated agent, counting sign requests it receives.
@@ -137,7 +148,7 @@ fn rig(answer: Option<&'static str>, delay_ms: u64, limits: Limits) -> Rig {
         for s in signer_listener.incoming().flatten() {
             let k = agent_key.clone();
             let c = Arc::clone(&counter);
-            std::thread::spawn(move || fake_signer(&s, &k, &c));
+            std::thread::spawn(move || fake_signer(&s, &k, &c, touch_after));
         }
     });
     let shell = Arc::new(FakeShell {
@@ -201,7 +212,7 @@ fn shows(r: &Rig) -> usize {
         .lock()
         .expect("lock")
         .iter()
-        .filter(|v| v["action"] == "show" && v["state"] == "waiting")
+        .filter(|v| v["action"] == "show")
         .count()
 }
 
@@ -234,29 +245,43 @@ fn locked_seat_refuses_without_card() {
 }
 
 #[test]
-fn approve_forwards_and_returns_signature() {
-    let r = rig(Some("APPROVE"), 50, limits());
+fn touch_alone_approves_without_any_key_press() {
+    // No answer from the card at all: the touch on the key is the approval.
+    let r = rig(None, 0, limits());
     let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
     assert_eq!(reply[0], 14);
     assert_eq!(r.signs.load(Ordering::SeqCst), 1);
     let seen = r.shell.seen.lock().expect("lock");
-    assert!(seen.iter().any(|v| v["state"] == "touch"), "{seen:?}");
+    let first = seen.iter().find(|v| v["action"] == "show").expect("card");
+    assert_eq!(
+        first["state"], "touch",
+        "the card asks for the touch at once"
+    );
     assert_eq!(seen.last().expect("close")["action"], "close");
 }
 
 #[test]
-fn cancel_refuses_and_never_signs() {
-    let r = rig(Some("CANCEL"), 50, limits());
+fn cancel_before_touch_refuses_and_discards_a_late_signature() {
+    // The key would sign after 1.5 s; Escape comes after 50 ms.
+    let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(1500));
+    let start = Instant::now();
     assert_eq!(
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
         vec![5]
     );
-    assert_eq!(r.signs.load(Ordering::SeqCst), 0);
+    assert!(
+        start.elapsed() < Duration::from_millis(1000),
+        "cancel answers at once"
+    );
+    // The next request waits for the abandoned sign to finish, then works.
+    *r.shell.answer.lock().expect("lock") = None;
+    let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert_eq!(reply[0], 14);
 }
 
 #[test]
 fn lock_during_card_closes_and_refuses() {
-    let r = rig(None, 0, limits());
+    let r = rig_touch(None, 0, limits(), Duration::from_millis(2000));
     let lock = Arc::clone(&r.lock);
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(300));
@@ -267,13 +292,20 @@ fn lock_during_card_closes_and_refuses() {
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
         vec![5]
     );
-    assert!(start.elapsed() < Duration::from_millis(2500));
-    assert_eq!(r.signs.load(Ordering::SeqCst), 0);
+    assert!(
+        start.elapsed() < Duration::from_millis(1800),
+        "refused before the touch"
+    );
 }
 
 #[test]
 fn fifth_concurrent_request_refused() {
-    let r = Arc::new(rig(None, 0, limits()));
+    let r = Arc::new(rig_touch(
+        Some("CANCEL"),
+        1500,
+        limits(),
+        Duration::from_millis(100),
+    ));
     let mut handles = Vec::new();
     for _ in 0..4 {
         let rr = Arc::clone(&r);
@@ -292,7 +324,7 @@ fn fifth_concurrent_request_refused() {
         "refused at once"
     );
     for h in handles {
-        assert_eq!(h.join().expect("join"), vec![5]);
+        let _ = h.join().expect("join");
     }
 }
 

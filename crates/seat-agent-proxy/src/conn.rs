@@ -9,12 +9,14 @@ use approval_msg::Challenge;
 use card_client::{Card, CardState, Reply, Row, RowKind};
 use classify::{Bound, Kind, KnownHosts, classify, host_rows, parse_session_bind};
 
+use std::sync::Arc;
+
 use crate::State;
 
 /// How long the proxy waits for the next message on an idle connection.
 const IDLE: Duration = Duration::from_secs(3600);
 
-pub fn handle(state: &State, stream: &UnixStream) {
+pub fn handle(state: &Arc<State>, stream: &UnixStream) {
     let via = peer_description(stream);
     let mut bound: Option<Bound> = None;
     loop {
@@ -64,7 +66,13 @@ impl Drop for Pending<'_> {
     }
 }
 
-fn sign(state: &State, msg: &[u8], payload: &[u8], bound: Option<&Bound>, via: &str) -> Vec<u8> {
+fn sign(
+    state: &Arc<State>,
+    msg: &[u8],
+    payload: &[u8],
+    bound: Option<&Bound>,
+    via: &str,
+) -> Vec<u8> {
     let log = state.deps.log;
     let mut r = payload;
     let (Some(_key), Some(data)) = (wire::take_string(&mut r), wire::take_string(&mut r)) else {
@@ -114,45 +122,60 @@ fn sign(state: &State, msg: &[u8], payload: &[u8], bound: Option<&Bound>, via: &
         .next()
         .map_or_else(String::new, |r| r.value);
     let card = Card {
-        title: format!(
-            "Approve root for {} (uid {})",
-            challenge.user, challenge.uid
-        ),
-        subtitle: host,
+        title: format!("Approve root on {host}"),
+        subtitle: format!("as {} (uid {})", challenge.user, challenge.uid),
         command: challenge.argv.join(" "),
-        state: CardState::Waiting,
+        state: CardState::Touch,
         rows: rows(&challenge, bound, &known, via),
         deadline_unix: unix_now() + deadline.saturating_duration_since(Instant::now()).as_secs(),
     };
     let shell = state.deps.shell.as_ref();
-    let Ok(mut shown) = card_client::open(shell, &state.deps.runtime_dir, &card) else {
+    let Ok(shown) = card_client::open(shell, &state.deps.runtime_dir, &card) else {
         log("refused: card could not be shown");
         return vec![wire::FAILURE];
     };
-    let lock = &state.deps.lock;
-    let reply = shown.wait(deadline, &|| !lock.locked());
-    if reply != Reply::Approve {
-        log(&format!("refused: {reply:?}"));
-        shown.close(shell);
-        return vec![wire::FAILURE];
-    }
-    shown.set_state(shell, CardState::Touch);
-    log("approved; asking the key");
-    let answer = {
-        let _one = state.signing.lock();
-        forward(
-            state,
-            msg,
-            Instant::now() + Duration::from_secs(state.limits.sign_secs),
-        )
-    };
-    shown.close(shell);
-    log(if answer.first() == Some(&wire::SIGN_RESPONSE) {
-        "signed"
-    } else {
-        "key did not sign"
+
+    // The touch is the approval: ask the key now, on its own thread, while the card shows.
+    // One sign reaches the dedicated agent at a time; an abandoned one still holds that turn
+    // until the agent answers, so a late touch can never sign the next request.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let signer_state = Arc::clone(state);
+    let request = msg.to_vec();
+    std::thread::spawn(move || {
+        let _one = signer_state.signing.lock();
+        let deadline = Instant::now() + Duration::from_secs(signer_state.limits.sign_secs);
+        let _ = tx.send(forward(&signer_state, &request, deadline));
     });
-    answer
+    log("asking the key");
+
+    let lock = &state.deps.lock;
+    let answer: std::cell::RefCell<Option<Vec<u8>>> = std::cell::RefCell::new(None);
+    let reply = shown.wait(deadline, &|| {
+        if lock.locked() {
+            return false;
+        }
+        match rx.try_recv() {
+            Ok(a) => {
+                *answer.borrow_mut() = Some(a);
+                false
+            }
+            Err(_) => true,
+        }
+    });
+    shown.close(shell);
+    let signed = answer
+        .into_inner()
+        .filter(|a| a.first() == Some(&wire::SIGN_RESPONSE));
+    match (reply, signed) {
+        (Reply::Stopped, Some(a)) => {
+            log("signed");
+            a
+        }
+        (reply, _) => {
+            log(&format!("refused: {reply:?}"));
+            vec![wire::FAILURE]
+        }
+    }
 }
 
 fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> Vec<Row> {
