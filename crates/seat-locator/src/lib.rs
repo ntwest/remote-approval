@@ -1,13 +1,17 @@
 //! Which seat should approve a request, in the spec's order ("Choosing the seat"): 1 your choice
 //! for the requester's herdr pane, 2 your choice for everything, 3 the SSH session the requester
 //! runs in, but never inside a herdr pane, whose environment may come from whichever seat first
-//! started herdr. Nothing found means `approve-pam` steps aside.
+//! started herdr. A request from this host's own desktop (no SSH session, no herdr pane) stays
+//! with this host's own prompt while the host is unlocked, since you are probably at it (step 0);
+//! while it is locked it goes to the connected seat (step 5). Nothing found means `approve-pam`
+//! steps aside.
 
 mod proc;
 
 use std::net::IpAddr;
 use std::path::Path;
 
+use host_lock::Lock;
 use seat_choice::{Scope, live_seat, load, used_unix};
 use socket_resolver::{SeatAddresses, SshSession};
 
@@ -22,6 +26,8 @@ pub enum Source {
     All,
     /// The SSH session the requester runs in, by its logind leader.
     SshSession { leader_pid: u32 },
+    /// The one seat connected over SSH, for a desktop request while this host is locked.
+    Desktop,
 }
 
 impl std::fmt::Display for Source {
@@ -30,6 +36,7 @@ impl std::fmt::Display for Source {
             Self::Pane(_) => "this pane's choice",
             Self::All => "your choice for everything",
             Self::SshSession { .. } => "this SSH session",
+            Self::Desktop => "a desktop request while this host is locked",
         })
     }
 }
@@ -41,8 +48,45 @@ pub struct Located {
     pub source: Source,
 }
 
-/// The seat for requester `r` of user `uid`, or `None`.
-#[must_use]
+/// Why no seat was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoSeat {
+    NotChosen,
+    /// A desktop request while this host is unlocked, or its lock state is unknown.
+    HostUnlocked(Lock),
+    /// A desktop request while locked, with these seats connected. Racing them is slice 7.
+    SeveralSeats(Vec<String>),
+}
+
+impl std::fmt::Display for NoSeat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotChosen => f.write_str("no seat chosen"),
+            Self::HostUnlocked(lock) => {
+                f.write_str("desktop request while this host is unlocked")?;
+                if *lock == Lock::Unknown {
+                    f.write_str("; lock state unknown")?;
+                }
+                Ok(())
+            }
+            Self::SeveralSeats(names) => write!(
+                f,
+                "desktop request with several seats connected ({}); racing them is not built yet",
+                names.join(", ")
+            ),
+        }
+    }
+}
+
+/// The seat for requester `r` of user `uid`. `host_lock` is asked only for a desktop request.
+///
+/// # Errors
+///
+/// [`NoSeat`] says why there is none.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is one input the spec's sources read; a struct would only rename them"
+)]
 pub fn locate(
     r: &Requester,
     choices: &Path,
@@ -51,7 +95,8 @@ pub fn locate(
     now: u64,
     sessions: &[SshSession],
     seats: &dyn SeatAddresses,
-) -> Option<Located> {
+    host_lock: &dyn Fn() -> Lock,
+) -> Result<Located, NoSeat> {
     let chosen = |scope: &Scope| {
         let c = load(choices, uid, scope)?;
         live_seat(&c, used_unix(used, uid, scope), now).map(str::to_owned)
@@ -59,30 +104,59 @@ pub fn locate(
     if let Some(pane) = &r.pane
         && let Some(seat) = chosen(pane)
     {
-        return Some(Located {
+        return Ok(Located {
             seat,
             source: Source::Pane(pane.clone()),
         });
     }
     if let Some(seat) = chosen(&Scope::All) {
-        return Some(Located {
+        return Ok(Located {
             seat,
             source: Source::All,
         });
     }
     if r.in_herdr {
-        return None;
+        return Err(NoSeat::NotChosen);
     }
-    let session = r.ancestors.iter().find_map(|pid| {
+    let seat_of = |s: &SshSession| {
+        s.remote_host
+            .parse::<IpAddr>()
+            .ok()
+            .and_then(|ip| seats.seat_for(ip))
+    };
+    let own = r.ancestors.iter().find_map(|pid| {
         sessions
             .iter()
             .find(|s| s.leader_pid == *pid && s.uid == uid)
-    })?;
-    let ip: IpAddr = session.remote_host.parse().ok()?;
-    Some(Located {
-        seat: seats.seat_for(ip)?,
-        source: Source::SshSession {
-            leader_pid: session.leader_pid,
-        },
-    })
+    });
+    if let Some(session) = own {
+        return seat_of(session)
+            .map(|seat| Located {
+                seat,
+                source: Source::SshSession {
+                    leader_pid: session.leader_pid,
+                },
+            })
+            .ok_or(NoSeat::NotChosen);
+    }
+    // A desktop request.
+    let lock = host_lock();
+    if lock != Lock::Locked {
+        return Err(NoSeat::HostUnlocked(lock));
+    }
+    let mut connected: Vec<String> = sessions
+        .iter()
+        .filter(|s| s.uid == uid)
+        .filter_map(seat_of)
+        .collect();
+    connected.sort();
+    connected.dedup();
+    match connected.as_slice() {
+        [] => Err(NoSeat::NotChosen),
+        [seat] => Ok(Located {
+            seat: seat.clone(),
+            source: Source::Desktop,
+        }),
+        _ => Err(NoSeat::SeveralSeats(connected)),
+    }
 }

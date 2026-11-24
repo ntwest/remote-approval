@@ -2,8 +2,9 @@
 
 use std::path::Path;
 
+use host_lock::Lock;
 use seat_choice::{Scope, note_used, store};
-use seat_locator::{Located, Source, locate, requester};
+use seat_locator::{Located, NoSeat, Source, locate, requester};
 use socket_resolver::{SeatFile, SshSession};
 
 const UID: u32 = 1000;
@@ -73,7 +74,7 @@ fn dirs() -> Dirs {
     }
 }
 
-fn go(d: &Dirs, now: u64, remote: &str) -> Option<Located> {
+fn go(d: &Dirs, now: u64, remote: &str) -> Result<Located, NoSeat> {
     let r = requester(&d.proc_root, 4300);
     locate(
         &r,
@@ -83,6 +84,7 @@ fn go(d: &Dirs, now: u64, remote: &str) -> Option<Located> {
         now,
         &sessions(remote),
         &seats(),
+        &|| Lock::Unlocked,
     )
 }
 
@@ -152,15 +154,15 @@ fn the_requesters_ssh_session_names_the_seat() {
 fn an_ssh_session_from_an_unlisted_address_gives_no_seat() {
     let d = dirs();
     ssh_tree(&d.proc_root, None);
-    assert_eq!(go(&d, 1000, "100.99.0.1"), None);
-    assert_eq!(go(&d, 1000, "not an address"), None);
+    assert_eq!(go(&d, 1000, "100.99.0.1"), Err(NoSeat::NotChosen));
+    assert_eq!(go(&d, 1000, "not an address"), Err(NoSeat::NotChosen));
 }
 
 #[test]
 fn inside_a_herdr_pane_the_ssh_session_is_not_used() {
     let d = dirs();
     ssh_tree(&d.proc_root, Some("w1:p1"));
-    assert_eq!(go(&d, 1000, "100.64.0.10"), None);
+    assert_eq!(go(&d, 1000, "100.64.0.10"), Err(NoSeat::NotChosen));
 }
 
 #[test]
@@ -171,7 +173,7 @@ fn a_bad_pane_id_is_no_pane_but_still_inside_herdr() {
     assert_eq!(r.pane, None);
     assert!(r.in_herdr);
     // Inside herdr the SSH session never counts, even when the pane id is unusable.
-    assert_eq!(go(&d, 1000, "100.64.0.10"), None);
+    assert_eq!(go(&d, 1000, "100.64.0.10"), Err(NoSeat::NotChosen));
 }
 
 #[test]
@@ -190,7 +192,7 @@ fn a_requester_that_cleared_its_environment_is_still_inside_herdr() {
         Scope::pane("w1:p1"),
         "the nearest pane id counts for choices"
     );
-    assert_eq!(go(&d, 1000, "100.64.0.10"), None);
+    assert_eq!(go(&d, 1000, "100.64.0.10"), Err(NoSeat::NotChosen));
 }
 
 #[test]
@@ -208,9 +210,12 @@ fn ancestry_stops_at_64() {
         remote_host: "100.64.0.10".to_owned(),
         uid: UID,
     }];
-    assert_eq!(
-        locate(&r, &d.choices, &d.used, uid(), 1000, &s, &seats()),
-        None
+    // Past 64 the leader is out of sight, so this reads as a desktop request.
+    assert!(
+        locate(&r, &d.choices, &d.used, uid(), 1000, &s, &seats(), &|| {
+            Lock::Unlocked
+        })
+        .is_err()
     );
 }
 
@@ -220,4 +225,167 @@ fn a_missing_process_has_no_pane_and_no_ancestors_past_itself() {
     let r = requester(&d.proc_root, 4300);
     assert_eq!(r.pane, None);
     assert_eq!(r.ancestors, vec![4300]);
+}
+
+/// A desktop requester: bash 2200 in a terminal under the compositor, no SSH session above it.
+fn desktop_tree(root: &Path) {
+    proc_entry(root, 1, 0, "systemd", None);
+    proc_entry(root, 2000, 1, "Hyprland", None);
+    proc_entry(root, 2100, 2000, "foot", None);
+    proc_entry(root, 2200, 2100, "bash", None);
+}
+
+fn desktop(
+    d: &Dirs,
+    sessions: &[SshSession],
+    lock: Lock,
+    asked: &std::cell::Cell<u32>,
+) -> Result<Located, NoSeat> {
+    let r = requester(&d.proc_root, 2200);
+    let host_lock = || {
+        asked.set(asked.get() + 1);
+        lock
+    };
+    locate(
+        &r,
+        &d.choices,
+        &d.used,
+        uid(),
+        1000,
+        sessions,
+        &seats(),
+        &host_lock,
+    )
+}
+
+fn session_from(leader: u32, ip: &str) -> SshSession {
+    SshSession {
+        leader_pid: leader,
+        remote_host: ip.to_owned(),
+        uid: UID,
+    }
+}
+
+#[test]
+fn a_desktop_request_while_unlocked_steps_aside() {
+    let d = dirs();
+    desktop_tree(&d.proc_root);
+    let asked = std::cell::Cell::new(0);
+    let got = desktop(&d, &sessions("100.64.0.10"), Lock::Unlocked, &asked);
+    assert_eq!(got, Err(NoSeat::HostUnlocked(Lock::Unlocked)));
+    assert_eq!(asked.get(), 1);
+    assert_eq!(
+        NoSeat::HostUnlocked(Lock::Unlocked).to_string(),
+        "desktop request while this host is unlocked"
+    );
+}
+
+#[test]
+fn unknown_lock_counts_as_unlocked() {
+    let d = dirs();
+    desktop_tree(&d.proc_root);
+    let asked = std::cell::Cell::new(0);
+    let got = desktop(&d, &sessions("100.64.0.10"), Lock::Unknown, &asked);
+    assert_eq!(got, Err(NoSeat::HostUnlocked(Lock::Unknown)));
+    assert_eq!(
+        NoSeat::HostUnlocked(Lock::Unknown).to_string(),
+        "desktop request while this host is unlocked; lock state unknown"
+    );
+}
+
+#[test]
+fn a_desktop_request_while_locked_goes_to_the_connected_seat() {
+    let d = dirs();
+    desktop_tree(&d.proc_root);
+    let asked = std::cell::Cell::new(0);
+    let got = desktop(&d, &sessions("100.64.0.10"), Lock::Locked, &asked).expect("a seat");
+    assert_eq!(got.seat, "main");
+    assert_eq!(got.source, Source::Desktop);
+    assert_eq!(
+        got.source.to_string(),
+        "a desktop request while this host is locked"
+    );
+}
+
+#[test]
+fn two_sessions_from_one_seat_are_one_seat() {
+    let d = dirs();
+    desktop_tree(&d.proc_root);
+    let asked = std::cell::Cell::new(0);
+    let s = [
+        session_from(4000, "100.64.0.10"),
+        session_from(5000, "100.64.0.10"),
+    ];
+    assert_eq!(
+        desktop(&d, &s, Lock::Locked, &asked).expect("a seat").seat,
+        "main"
+    );
+}
+
+#[test]
+fn several_connected_seats_step_aside_and_name_them() {
+    let d = dirs();
+    desktop_tree(&d.proc_root);
+    let asked = std::cell::Cell::new(0);
+    let s = [
+        session_from(4000, "100.64.0.10"),
+        session_from(5000, "100.64.0.11"),
+    ];
+    let names = vec!["asus".to_owned(), "main".to_owned()];
+    assert_eq!(
+        desktop(&d, &s, Lock::Locked, &asked),
+        Err(NoSeat::SeveralSeats(names.clone()))
+    );
+    assert_eq!(
+        NoSeat::SeveralSeats(names).to_string(),
+        "desktop request with several seats connected (asus, main); racing them is not built yet"
+    );
+}
+
+#[test]
+fn no_connected_seat_is_not_chosen() {
+    let d = dirs();
+    desktop_tree(&d.proc_root);
+    let asked = std::cell::Cell::new(0);
+    let s = [session_from(4000, "100.99.0.1")];
+    assert_eq!(
+        desktop(&d, &s, Lock::Locked, &asked),
+        Err(NoSeat::NotChosen)
+    );
+}
+
+#[test]
+fn an_all_choice_wins_over_the_desktop_rule() {
+    let d = dirs();
+    desktop_tree(&d.proc_root);
+    store(&d.choices, &Scope::All, "asus", 3600, 1000).expect("all");
+    let asked = std::cell::Cell::new(0);
+    let got = desktop(&d, &sessions("100.64.0.10"), Lock::Unlocked, &asked).expect("a seat");
+    assert_eq!(got.seat, "asus");
+    assert_eq!(asked.get(), 0, "the lock is not asked");
+}
+
+#[test]
+fn ssh_and_herdr_requests_never_ask_the_lock() {
+    let asked = std::cell::Cell::new(0);
+    let host_lock = || {
+        asked.set(asked.get() + 1);
+        Lock::Locked
+    };
+    for pane in [None, Some("w1:p1")] {
+        let d = dirs();
+        ssh_tree(&d.proc_root, pane);
+        let r = requester(&d.proc_root, 4300);
+        let _ = locate(
+            &r,
+            &d.choices,
+            &d.used,
+            uid(),
+            1000,
+            &sessions("100.64.0.10"),
+            &seats(),
+            &host_lock,
+        );
+    }
+    assert_eq!(asked.get(), 0);
 }

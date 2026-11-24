@@ -1196,6 +1196,7 @@ dependencies = [
 name = "seat-locator"
 version = "0.1.0"
 dependencies = [
+ "host-lock",
  "seat-choice",
  "socket-resolver",
  "tempfile",

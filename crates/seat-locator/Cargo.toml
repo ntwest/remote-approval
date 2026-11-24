@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 seat-choice = { path = "../seat-choice" }
 socket-resolver = { path = "../socket-resolver" }
+host-lock = { path = "../host-lock" }
 
 [lints]
 workspace = true
