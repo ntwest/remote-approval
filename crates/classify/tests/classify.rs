@@ -1,6 +1,5 @@
 use approval_msg::{Challenge, encode};
-use card_client::RowKind;
-use classify::{Bound, Kind, KnownHosts, classify, host_rows, parse_session_bind};
+use classify::{Bound, HostKind, Kind, KnownHosts, classify, host_name, parse_session_bind};
 use ed25519_dalek::{Signer, SigningKey};
 use std::fmt::Write as _;
 
@@ -139,9 +138,9 @@ fn host_rows_match_names_the_host() {
     let k = host_key();
     let kh = known_hosts(&[("omarchy-legion-laptop", &k)]);
     let b = parse_session_bind(&session_bind(&k, b"s", b"s")).expect("verifies");
-    let rows = host_rows(&challenge(&fingerprint(&k)), Some(&b), &kh);
-    assert_eq!(rows[0].kind, RowKind::Trusted);
-    assert_eq!(rows[0].value, "omarchy-legion-laptop");
+    let host = host_name(&challenge(&fingerprint(&k)), Some(&b), &kh);
+    assert_eq!(host.kind, HostKind::Trusted);
+    assert_eq!(host.name, "omarchy-legion-laptop");
 }
 
 #[test]
@@ -152,12 +151,9 @@ fn host_rows_two_known_hops_is_not_a_warning() {
         ("omarchy-basement", &basement),
     ]);
     let b = parse_session_bind(&session_bind(&legion, b"s", b"s")).expect("verifies");
-    let rows = host_rows(&challenge(&fingerprint(&basement)), Some(&b), &kh);
-    assert_eq!(rows[0].kind, RowKind::Observed);
-    assert_eq!(
-        rows[0].value,
-        "omarchy-basement, through omarchy-legion-laptop"
-    );
+    let host = host_name(&challenge(&fingerprint(&basement)), Some(&b), &kh);
+    assert_eq!(host.kind, HostKind::Observed);
+    assert_eq!(host.name, "omarchy-basement, through omarchy-legion-laptop");
 }
 
 #[test]
@@ -165,10 +161,10 @@ fn host_rows_unknown_asker_warns_in_words() {
     let k = host_key();
     let kh = known_hosts(&[("omarchy-legion-laptop", &k)]);
     let b = parse_session_bind(&session_bind(&k, b"s", b"s")).expect("verifies");
-    let rows = host_rows(&challenge("SHA256:someoneelse"), Some(&b), &kh);
-    assert_eq!(rows[0].kind, RowKind::Warning);
+    let host = host_name(&challenge("SHA256:someoneelse"), Some(&b), &kh);
+    assert_eq!(host.kind, HostKind::Warning);
     assert_eq!(
-        rows[0].value,
+        host.name,
         "a host this seat does not know, through omarchy-legion-laptop"
     );
 }
@@ -177,10 +173,10 @@ fn host_rows_unknown_asker_warns_in_words() {
 fn host_rows_unbound_warns() {
     let k = host_key();
     let kh = known_hosts(&[("omarchy-legion-laptop", &k)]);
-    let rows = host_rows(&challenge(&fingerprint(&k)), None::<&Bound>, &kh);
-    assert_eq!(rows[0].kind, RowKind::Warning);
+    let host = host_name(&challenge(&fingerprint(&k)), None::<&Bound>, &kh);
+    assert_eq!(host.kind, HostKind::Warning);
     assert_eq!(
-        rows[0].value,
+        host.name,
         "omarchy-legion-laptop (destination not verified)"
     );
 }

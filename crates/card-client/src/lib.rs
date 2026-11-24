@@ -333,3 +333,30 @@ fn random_key() -> std::io::Result<String> {
         s
     }))
 }
+
+/// Text cleaned the way the auth-cards plugin cleans every value before showing it: control
+/// characters as `\xNN`, bidirectional marks as `\uNNNN`, at most 512 characters with a count of
+/// the rest, so a value can neither hide text nor reorder what is shown. Anything shown outside a
+/// card, such as a notification, goes through this too.
+#[must_use]
+pub fn clean_text(text: &str) -> String {
+    use std::fmt::Write;
+    const MAX_TEXT: usize = 512;
+    let mut out = String::new();
+    let mut chars = text.chars();
+    for c in chars.by_ref().take(MAX_TEXT) {
+        let code = u32::from(c);
+        if code < 0x20 || code == 0x7f {
+            let _ = write!(out, "\\x{code:02x}");
+        } else if matches!(code, 0x202a..=0x202e | 0x2066..=0x2069 | 0x200e | 0x200f | 0x061c) {
+            let _ = write!(out, "\\u{code:x}");
+        } else {
+            out.push(c);
+        }
+    }
+    let rest = chars.count();
+    if rest > 0 {
+        let _ = write!(out, "… {rest} more characters");
+    }
+    out
+}

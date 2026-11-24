@@ -209,3 +209,18 @@ fn expired_is_a_timeout_not_a_cancel() {
     let got = shown.wait(Instant::now() + Duration::from_secs(5), &|| true);
     assert_eq!(got, Reply::Deadline);
 }
+
+/// The same cases as auth-cards' `plugin/test-card-model.js`, so the proxy's text and the
+/// plugin's agree.
+#[test]
+fn clean_text_matches_the_plugin() {
+    use card_client::clean_text;
+    assert_eq!(clean_text("a\u{1b}b\u{202e}c"), "a\\x1bb\\u202ec");
+    assert_eq!(clean_text("tab\there"), "tab\\x09here");
+    let long = clean_text(&"x".repeat(600));
+    assert!(
+        long.starts_with(&"x".repeat(512)) && long.ends_with("… 88 more characters"),
+        "{long}"
+    );
+    assert_eq!(clean_text("plain ← text"), "plain ← text");
+}

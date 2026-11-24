@@ -4,7 +4,6 @@
 mod session_bind;
 
 use approval_msg::Challenge;
-use card_client::{Row, RowKind};
 
 pub use session_bind::{Bound, parse_session_bind};
 
@@ -89,12 +88,30 @@ impl KnownHosts {
     }
 }
 
-/// The host row of a card, in names a person can check: the host that asked, and when the
+/// How far a host name can be trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostKind {
+    /// The connection's verified destination is the host that asked, and the seat knows it.
+    Trusted,
+    /// The host that asked is known, reached through another known host.
+    Observed,
+    /// Unknown, or not verified.
+    Warning,
+}
+
+/// A host named for a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostName {
+    pub name: String,
+    pub kind: HostKind,
+}
+
+/// How the host that asked should be named on a card, in names a person can check: the host that asked, and when the
 /// connection's verified destination is a different host, the host it came through (normal
 /// for more than one hop). A host this seat does not know, or no verified destination, is a
 /// warning.
 #[must_use]
-pub fn host_rows(challenge: &Challenge, bound: Option<&Bound>, known: &KnownHosts) -> Vec<Row> {
+pub fn host_name(challenge: &Challenge, bound: Option<&Bound>, known: &KnownHosts) -> HostName {
     let asked = &challenge.host_key_fingerprint;
     let asked_name = known.name(asked);
     let (value, kind) = match bound {
@@ -104,12 +121,12 @@ pub fn host_rows(challenge: &Challenge, bound: Option<&Bound>, known: &KnownHost
                 .name(&seen)
                 .unwrap_or_else(|| "a host this seat does not know".to_owned());
             match (&seen == asked, asked_name) {
-                (true, Some(n)) => (n, RowKind::Trusted),
-                (true, None) => (seen_name, RowKind::Warning),
-                (false, Some(n)) => (format!("{n}, through {seen_name}"), RowKind::Observed),
+                (true, Some(n)) => (n, HostKind::Trusted),
+                (true, None) => (seen_name, HostKind::Warning),
+                (false, Some(n)) => (format!("{n}, through {seen_name}"), HostKind::Observed),
                 (false, None) => (
                     format!("a host this seat does not know, through {seen_name}"),
-                    RowKind::Warning,
+                    HostKind::Warning,
                 ),
             }
         }
@@ -118,12 +135,8 @@ pub fn host_rows(challenge: &Challenge, bound: Option<&Bound>, known: &KnownHost
                 "{} (destination not verified)",
                 asked_name.unwrap_or_else(|| "a host this seat does not know".to_owned())
             ),
-            RowKind::Warning,
+            HostKind::Warning,
         ),
     };
-    vec![Row {
-        label: "Host".to_owned(),
-        value,
-        kind,
-    }]
+    HostName { name: value, kind }
 }

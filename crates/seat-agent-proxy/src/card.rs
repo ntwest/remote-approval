@@ -4,7 +4,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use approval_msg::Challenge;
 use card_client::{Card, CardState, Row, RowKind};
-use classify::{Bound, KnownHosts, host_rows};
+use classify::{Bound, HostKind, KnownHosts, host_name};
 
 use crate::KEY_TOUCH_SECS;
 
@@ -18,10 +18,7 @@ pub(crate) fn build(
     via: &str,
     deadline: Instant,
 ) -> Card {
-    let host = host_rows(c, bound, known)
-        .into_iter()
-        .next()
-        .map_or_else(String::new, |r| r.value);
+    let host = host_name(c, bound, known).name;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -43,7 +40,16 @@ fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> 
         value,
         kind,
     };
-    let mut rows = host_rows(c, bound, known);
+    let host = host_name(c, bound, known);
+    let mut rows = vec![row(
+        "Host",
+        host.name,
+        match host.kind {
+            HostKind::Trusted => RowKind::Trusted,
+            HostKind::Observed => RowKind::Observed,
+            HostKind::Warning => RowKind::Warning,
+        },
+    )];
     // The fingerprint is only as good as the host row's check of it.
     let host_kind = rows.first().map_or(RowKind::Warning, |r| r.kind);
     rows.push(row("Host key", c.host_key_fingerprint.clone(), host_kind));
@@ -71,24 +77,12 @@ fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> 
 /// characters) and escaped for the notification daemon's markup.
 #[must_use]
 pub fn still_waiting_body(command: &str) -> String {
-    use std::fmt::Write;
     let mut shown = String::new();
-    for c in command.chars().take(512) {
-        let code = u32::from(c);
+    for c in card_client::clean_text(command).chars() {
         match c {
             '&' => shown.push_str("&amp;"),
             '<' => shown.push_str("&lt;"),
             '>' => shown.push_str("&gt;"),
-            _ if code < 0x20 || code == 0x7f => {
-                let _ = write!(shown, "\\x{code:02x}");
-            }
-            '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{061c}' => {
-                let _ = write!(shown, "\\u{code:x}");
-            }
             _ => shown.push(c),
         }
     }

@@ -287,7 +287,6 @@ name = "classify"
 version = "0.1.0"
 dependencies = [
  "approval-msg",
- "card-client",
  "ed25519-dalek 3.0.0",
  "ssh-key",
  "trust",
