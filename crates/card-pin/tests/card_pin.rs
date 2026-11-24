@@ -5,8 +5,9 @@
 use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use card_pin::{FAILED, OK, UNTRUSTED, USAGE, fetch, send};
 
@@ -118,6 +119,9 @@ fn send_refuses_a_bad_pin_without_sending_it() {
         send(&socket, &this_pid, &mut &b"12\n"[..], &mut out),
         FAILED
     );
+    // A bad PIN is refused before any connection; this one, sending nothing, ends the
+    // stand-in, which would have served `send` first had it connected.
+    drop(std::os::unix::net::UnixStream::connect(&socket).expect("connect"));
     assert_eq!(served.join().expect("served"), b"");
 }
 
@@ -137,4 +141,66 @@ fn bad_usage_exits_2_before_any_query() {
         .output()
         .expect("run");
     assert_eq!(out.status.code(), Some(i32::from(USAGE)));
+}
+
+/// The card writes the PIN into the pipe at once. While `card-pin` waits on that pipe, another
+/// process of the same user (this test) cannot open it through `/proc/<pid>/fd/0`, for `send`
+/// and `fetch` alike: the binary is non-dumpable from its first step.
+#[test]
+fn another_process_cannot_open_the_pin_pipe() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    for command in ["send", "fetch"] {
+        // `fetch` would finish at once on a missing socket, so it gets one that never answers.
+        let socket = tmp.path().join(format!("{command}.sock"));
+        let _listener = UnixListener::bind(&socket).expect("bind");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_card-pin"))
+            .args([command, &socket.display().to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("run");
+        let fd0 = format!("/proc/{}/fd/0", child.id());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let denied = loop {
+            match std::fs::File::open(&fd0) {
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => break true,
+                _ if Instant::now() > deadline || child.try_wait().is_ok_and(|s| s.is_some()) => {
+                    break false;
+                }
+                _ => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(denied, "{command}: {fd0} stayed open to this user");
+        let limits = limits.expect("limits");
+        let core = limits
+            .lines()
+            .find(|l| l.starts_with("Max core file size"))
+            .expect("core line");
+        assert_eq!(
+            core.split_whitespace().nth(4),
+            Some("0"),
+            "{command}: {core}"
+        );
+    }
+}
+
+#[test]
+fn send_reads_the_pin_before_the_service_check_and_still_sends_nothing() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let (socket, served) = service(tmp.path(), "{}");
+    let checked = std::cell::Cell::new(false);
+    let mut stdin = &b"4321\n"[..];
+    let mut out = Vec::new();
+    let pid = || {
+        checked.set(true);
+        None
+    };
+    assert_eq!(send(&socket, &pid, &mut stdin, &mut out), UNTRUSTED);
+    assert!(checked.get());
+    assert!(stdin.is_empty(), "the PIN left the pipe first");
+    assert_eq!(served.join().expect("served"), b"", "nothing sent");
 }

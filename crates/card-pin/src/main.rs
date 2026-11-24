@@ -10,7 +10,7 @@ use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
-use card_pin::{FAILED, USAGE, fetch, send};
+use card_pin::{FAILED, USAGE, fetch, harden, send};
 
 /// The key service unit's main pid; `None` for any failure. Run with only what reaching the
 /// user's service manager needs from the environment, so no other variable can steer it.
@@ -35,6 +35,11 @@ fn main_pid() -> Option<i32> {
 }
 
 fn main() -> ExitCode {
+    // Before anything else: the PIN may already be waiting in the stdin pipe.
+    if let Err(e) = harden() {
+        eprintln!("card-pin: cannot make the process non-dumpable: {e}");
+        return ExitCode::from(FAILED);
+    }
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let [command, socket] = args.as_slice() else {
         eprintln!("usage: card-pin fetch|send <socket>");
