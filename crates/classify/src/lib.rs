@@ -1,19 +1,24 @@
-//! Sort what a forwarded connection asks the seat to sign. Only an `approval-msg` challenge is
-//! ever shown or signed; SSH logins are a later slice; everything else is refused.
+//! Sort what a forwarded connection asks the seat to sign: an `approval-msg` challenge, an onward
+//! SSH login (host-bound, matched to the connection's verified session-binds), or anything else,
+//! which is refused.
 
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 
+mod login;
 mod session_bind;
 
 use approval_msg::Challenge;
 
+pub use login::{Login, Target, login_target};
 pub use session_bind::{Bound, parse_session_bind};
 
 /// What a sign request is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Approval(Box<Challenge>),
+    /// SSH user-authentication data; signed only once [`login_target`] ties it to a host.
+    Login(Box<Login>),
     /// Never signed; the reason is for the log.
     Refuse(&'static str),
 }
@@ -28,12 +33,16 @@ pub fn classify(data: &[u8]) -> Kind {
         return Kind::Refuse("file or git signature");
     }
     if looks_like_userauth(data) {
-        return Kind::Refuse("SSH login; not supported yet");
+        return match login::parse(data) {
+            Ok(l) => Kind::Login(Box::new(l)),
+            Err(why) => Kind::Refuse(why),
+        };
     }
     Kind::Refuse("not an approval challenge")
 }
 
-/// SSH user-authentication data starts with the session id as an SSH string, then byte 50.
+/// SSH user-authentication data starts with the session id (at most 128 bytes, as OpenSSH
+/// allows) as an SSH string, then byte 50.
 fn looks_like_userauth(data: &[u8]) -> bool {
     let Some((len, rest)) = data.split_first_chunk::<4>() else {
         return false;
@@ -41,7 +50,7 @@ fn looks_like_userauth(data: &[u8]) -> bool {
     let Ok(len) = usize::try_from(u32::from_be_bytes(*len)) else {
         return false;
     };
-    (16..=64).contains(&len) && rest.get(len) == Some(&50)
+    (1..=128).contains(&len) && rest.get(len) == Some(&50)
 }
 
 /// Host key fingerprints to the names this seat connects with, from `~/.ssh/known_hosts`.

@@ -76,7 +76,7 @@ fn session_bind_ed25519_verifies() {
 #[test]
 fn session_bind_bad_signature_is_none() {
     let k = host_key();
-    assert!(parse_session_bind(&session_bind(&k, b"sid-1", b"other")).is_none());
+    assert!(parse_session_bind(&session_bind(&k, b"sid-1", b"other")).is_err());
 }
 
 fn other_host_key() -> SigningKey {

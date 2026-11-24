@@ -38,7 +38,7 @@ pub fn handle(state: &Arc<State>, stream: &UnixStream) {
         let reply = match msg.split_first() {
             Some((&wire::REQUEST_IDENTITIES, _)) => list_keys(state, &msg),
             Some((&wire::EXTENSION, payload)) => {
-                if let Some(b) = parse_session_bind(payload) {
+                if let Ok(b) = parse_session_bind(payload) {
                     // Only the first bind comes from the seat's own ssh. A later one can be sent
                     // by anything on B that reaches the socket, for any host it has connected
                     // to, so it never replaces the first. It still succeeds, so an onward hop's
@@ -86,6 +86,10 @@ fn sign(
         Kind::Approval(c) => c,
         Kind::Refuse(why) => {
             log(&format!("refused: {why}"));
+            return vec![wire::FAILURE];
+        }
+        Kind::Login(_) => {
+            log("refused: SSH login; not supported yet");
             return vec![wire::FAILURE];
         }
     };
