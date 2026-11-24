@@ -142,7 +142,7 @@ fn approve(
         host.lock,
     )
     .map_err(|why| why.to_string())?;
-    let seat_name = located.seat.as_str();
+    let seat_name = located.seats[0].as_str();
     log(&format!("seat {seat_name} ({})", located.source));
 
     let trusted_text = fs::read_to_string(&cfg.trusted).map_err(|_| "no trusted list")?;

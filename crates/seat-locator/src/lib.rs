@@ -25,7 +25,7 @@ pub enum Source {
     All,
     /// The SSH session the requester runs in, by its logind leader.
     SshSession { leader_pid: u32 },
-    /// The one seat connected over SSH, for a desktop request while this host is locked.
+    /// Every seat connected over SSH, for a desktop request while this host is locked.
     Desktop,
 }
 
@@ -40,10 +40,11 @@ impl std::fmt::Display for Source {
     }
 }
 
-/// A seat and where it came from.
+/// The seats to ask and where they came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Located {
-    pub seat: String,
+    /// Never empty, sorted, without repeats. Several seats are raced.
+    pub seats: Vec<String>,
     pub source: Source,
 }
 
@@ -74,8 +75,6 @@ pub enum NoSeat {
     NotChosen,
     /// A desktop request while this host is unlocked, or its lock state is unknown.
     HostUnlocked(Lock),
-    /// A desktop request while locked, with these seats connected. Racing them is slice 7.
-    SeveralSeats(Vec<String>),
 }
 
 impl std::fmt::Display for NoSeat {
@@ -89,11 +88,6 @@ impl std::fmt::Display for NoSeat {
                 }
                 Ok(())
             }
-            Self::SeveralSeats(names) => write!(
-                f,
-                "desktop request with several seats connected ({}); racing them is not built yet",
-                names.join(", ")
-            ),
         }
     }
 }
@@ -117,13 +111,13 @@ pub fn locate(
         && let Some(seat) = chosen(pane)
     {
         return Ok(Located {
-            seat,
+            seats: vec![seat],
             source: Source::Pane(pane.clone()),
         });
     }
     if let Some(seat) = chosen(&Scope::All) {
         return Ok(Located {
-            seat,
+            seats: vec![seat],
             source: Source::All,
         });
     }
@@ -144,7 +138,7 @@ pub fn locate(
     if let Some(session) = own {
         return seat_of(session)
             .map(|seat| Located {
-                seat,
+                seats: vec![seat],
                 source: Source::SshSession {
                     leader_pid: session.leader_pid,
                 },
@@ -163,12 +157,11 @@ pub fn locate(
         .collect();
     connected.sort();
     connected.dedup();
-    match connected.as_slice() {
-        [] => Err(NoSeat::NotChosen),
-        [seat] => Ok(Located {
-            seat: seat.clone(),
-            source: Source::Desktop,
-        }),
-        _ => Err(NoSeat::SeveralSeats(connected)),
+    if connected.is_empty() {
+        return Err(NoSeat::NotChosen);
     }
+    Ok(Located {
+        seats: connected,
+        source: Source::Desktop,
+    })
 }

@@ -84,7 +84,7 @@ fn pane_choice_wins_over_all() {
     )
     .expect("pane");
     let got = go(&d, 1100, "100.64.0.10").expect("a seat");
-    assert_eq!(got.seat, "main");
+    assert_eq!(got.seats, ["main"]);
     assert_eq!(
         got.source,
         Source::Pane(Scope::pane("w1:p1").expect("pane"))
@@ -97,7 +97,10 @@ fn all_choice_when_no_pane_choice() {
     ssh_tree(&d.proc_root, Some("w1:p1"));
     store(&d.choices, &Scope::All, "asus", 3600, 1000).expect("all");
     let got = go(&d, 1100, "100.64.0.10").expect("a seat");
-    assert_eq!((got.seat.as_str(), got.source), ("asus", Source::All));
+    assert_eq!(
+        (got.seats, got.source),
+        (vec!["asus".to_owned()], Source::All)
+    );
 }
 
 #[test]
@@ -106,7 +109,7 @@ fn expired_choices_fall_through_to_the_ssh_session() {
     ssh_tree(&d.proc_root, None);
     store(&d.choices, &Scope::All, "asus", 60, 1000).expect("all");
     let got = go(&d, 2000, "100.64.0.10").expect("a seat");
-    assert_eq!(got.seat, "main");
+    assert_eq!(got.seats, ["main"]);
 }
 
 #[test]
@@ -120,7 +123,7 @@ fn a_used_choice_is_still_live() {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("time")
         .as_secs();
-    assert_eq!(go(&d, now, "100.64.0.10").expect("a seat").seat, "asus");
+    assert_eq!(go(&d, now, "100.64.0.10").expect("a seat").seats, ["asus"]);
 }
 
 #[test]
@@ -128,7 +131,7 @@ fn the_requesters_ssh_session_names_the_seat() {
     let d = dirs();
     ssh_tree(&d.proc_root, None);
     let got = go(&d, 1000, "100.64.0.10").expect("a seat");
-    assert_eq!(got.seat, "main");
+    assert_eq!(got.seats, ["main"]);
     assert_eq!(got.source, Source::SshSession { leader_pid: LEADER });
 }
 
@@ -267,7 +270,7 @@ fn a_desktop_request_while_locked_goes_to_the_connected_seat() {
     desktop_tree(&d.proc_root);
     let asked = std::cell::Cell::new(0);
     let got = desktop(&d, &sessions("100.64.0.10"), Lock::Locked, &asked).expect("a seat");
-    assert_eq!(got.seat, "main");
+    assert_eq!(got.seats, ["main"]);
     assert_eq!(got.source, Source::Desktop);
     assert_eq!(
         got.source.to_string(),
@@ -285,29 +288,24 @@ fn two_sessions_from_one_seat_are_one_seat() {
         session_from(5000, "100.64.0.10"),
     ];
     assert_eq!(
-        desktop(&d, &s, Lock::Locked, &asked).expect("a seat").seat,
-        "main"
+        desktop(&d, &s, Lock::Locked, &asked).expect("a seat").seats,
+        ["main"]
     );
 }
 
 #[test]
-fn several_connected_seats_step_aside_and_name_them() {
+fn desktop_request_while_locked_races_every_connected_seat() {
     let d = dirs();
     desktop_tree(&d.proc_root);
     let asked = std::cell::Cell::new(0);
     let s = [
         session_from(4000, "100.64.0.10"),
         session_from(5000, "100.64.0.11"),
+        session_from(6000, "100.64.0.11"),
     ];
-    let names = vec!["asus".to_owned(), "main".to_owned()];
-    assert_eq!(
-        desktop(&d, &s, Lock::Locked, &asked),
-        Err(NoSeat::SeveralSeats(names.clone()))
-    );
-    assert_eq!(
-        NoSeat::SeveralSeats(names).to_string(),
-        "desktop request with several seats connected (asus, main); racing them is not built yet"
-    );
+    let got = desktop(&d, &s, Lock::Locked, &asked).expect("seats");
+    assert_eq!(got.seats, ["asus", "main"]);
+    assert_eq!(got.source, Source::Desktop);
 }
 
 #[test]
@@ -329,7 +327,7 @@ fn an_all_choice_wins_over_the_desktop_rule() {
     store(&d.choices, &Scope::All, "asus", 3600, 1000).expect("all");
     let asked = std::cell::Cell::new(0);
     let got = desktop(&d, &sessions("100.64.0.10"), Lock::Unlocked, &asked).expect("a seat");
-    assert_eq!(got.seat, "asus");
+    assert_eq!(got.seats, ["asus"]);
     assert_eq!(asked.get(), 0, "the lock is not asked");
 }
 
