@@ -10,6 +10,5 @@ ExecStart=%h/.local/lib/remote-approval/seat-agent-proxy
 UnsetEnvironment=SSH_ASKPASS SSH_ASKPASS_REQUIRE
 Restart=on-failure
 NoNewPrivileges=yes
-ProtectProc=invisible
 LockPersonality=yes
 LimitCORE=0

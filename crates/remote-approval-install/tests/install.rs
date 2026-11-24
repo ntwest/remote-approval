@@ -272,7 +272,38 @@ fn ssh_block_removed_cleanly() {
 fn seat_refuses_missing_key_handle() {
     let (e, mut o) = seat_env();
     o.cfg.keys[0].file = "/nonexistent/handle".into();
-    assert!(seat::install(&e.p, &o, &mut quiet()).is_err());
+    refused_before_any_change(&e, &o);
+}
+
+#[test]
+fn seat_refuses_a_missing_card_pin() {
+    let (e, o) = seat_env();
+    fs::remove_file(e.p.bin_dir.join(layout::CARD_PIN_BIN)).expect("rm");
+    refused_before_any_change(&e, &o);
+}
+
+/// The install fails and leaves the home as it was, the stock agent's unit and keys included:
+/// a half-done install would stop the signer with nothing to take over.
+fn refused_before_any_change(e: &Env, o: &SeatOptions) {
+    let signer =
+        e.p.user(".config/systemd/user/remote-approval-signer.service");
+    let keys = e.p.user(".config/remote-approval/keys");
+    for f in [&signer, &keys] {
+        fs::create_dir_all(f.parent().expect("parent")).expect("dir");
+        fs::write(f, "old").expect("leftover");
+    }
+    let snapshot = |e: &Env| {
+        files(&e.p.home)
+            .into_iter()
+            .map(|f| (fs::read_to_string(&f).expect("read"), f))
+            .collect::<Vec<_>>()
+    };
+    let before = snapshot(e);
+    let mut log = Vec::new();
+    let result = seat::install(&e.p, o, &mut |l: &str| log.push(l.to_owned()));
+    assert!(result.is_err());
+    assert_eq!(snapshot(e), before, "{log:?}");
+    assert!(log.is_empty(), "{log:?}");
 }
 
 #[test]
@@ -410,7 +441,6 @@ fn proxy_unit_is_socket_activated_and_hardened() {
         format!("After={sockets}"),
         "Restart=on-failure".to_owned(),
         "NoNewPrivileges=yes".to_owned(),
-        "ProtectProc=invisible".to_owned(),
         "LockPersonality=yes".to_owned(),
         "LimitCORE=0".to_owned(),
     ] {

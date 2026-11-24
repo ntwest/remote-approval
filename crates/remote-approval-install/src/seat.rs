@@ -106,10 +106,21 @@ pub const STOP_SIGNER: &[&str] = &[
 ///
 /// # Errors
 ///
-/// `InvalidInput` for a key handle that does not exist; any file error.
+/// `InvalidInput` for a key handle that does not exist; any file error. A missing key handle or
+/// program stops the install before it changes anything, so the stock agent an older install
+/// ran keeps working.
 pub fn install(p: &Paths, o: &SeatOptions, log: &mut dyn FnMut(&str)) -> io::Result<()> {
-    for bin in SEAT_BINS {
-        let bytes = fs::read(p.bin_dir.join(bin))?;
+    if let Some(k) = o.cfg.keys.iter().find(|k| !k.file.is_file()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("no key handle {}", k.file.display()),
+        ));
+    }
+    let bins = SEAT_BINS
+        .iter()
+        .map(|bin| Ok((bin, fs::read(p.bin_dir.join(bin))?)))
+        .collect::<io::Result<Vec<_>>>()?;
+    for (bin, bytes) in bins {
         let dest = p.user(&format!("{}/{bin}", layout::USER_LIB_SUBDIR));
         put(&dest, &bytes, 0o755, log)?;
     }
@@ -118,12 +129,6 @@ pub fn install(p: &Paths, o: &SeatOptions, log: &mut dyn FnMut(&str)) -> io::Res
     put(&units.join(layout::PROXY_UNIT), PROXY_UNIT, 0o644, log)?;
     for (name, text) in SOCKET_UNITS {
         put(&units.join(name), text, 0o644, log)?;
-    }
-    if let Some(k) = o.cfg.keys.iter().find(|k| !k.file.is_file()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("no key handle {}", k.file.display()),
-        ));
     }
     if let Some(plugin) = &o.cards_plugin {
         link_plugin(p, plugin, log)?;
