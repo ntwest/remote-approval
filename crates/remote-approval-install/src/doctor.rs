@@ -83,6 +83,15 @@ pub fn target(p: &Paths) -> Vec<Check> {
         ),
         check(crate::skills::installed(p), "agent skills installed"),
     ];
+    if let Some(cfg) = fs::read_to_string(p.sys(layout::TARGET_CONFIG))
+        .ok()
+        .and_then(|t| machine_config::load_target(&t).ok())
+    {
+        for (path, want) in crate::target::generated_files(&cfg) {
+            let same = fs::read_to_string(p.sys(path)).is_ok_and(|t| t == want);
+            out.push(check(same, &format!("{path} matches target.toml")));
+        }
+    }
     if p.live() {
         let protect = Command::new("systemctl")
             .args([
@@ -136,6 +145,22 @@ pub fn seat(p: &Paths) -> Vec<Check> {
             "SSH forwarding block present",
         ),
     ];
+    if let Some(cfg) = fs::read_to_string(p.user(layout::SEAT_CONFIG))
+        .ok()
+        .and_then(|t| machine_config::load_seat(&t, &p.home).ok())
+    {
+        let text = fs::read_to_string(p.user(".ssh/config")).unwrap_or_default();
+        out.push(check(
+            crate::seat::current_block(&text)
+                == Some(crate::seat::ssh_block(&cfg, "${XDG_RUNTIME_DIR}").as_str()),
+            "~/.ssh/config block matches seat.toml",
+        ));
+        let keys = fs::read_to_string(p.user(".config/remote-approval/keys")).unwrap_or_default();
+        out.push(check(
+            keys == crate::seat::keys_file(&cfg),
+            "approval key list matches seat.toml",
+        ));
+    }
     if p.live() {
         for unit in [
             "remote-approval-signer.service",

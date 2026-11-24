@@ -1,13 +1,14 @@
 //! remote-approval-install install|uninstall|doctor --role target|seat [options]
 //!
 //! Options: --root DIR (tests), --home DIR, --bin-dir DIR (default: this program's directory),
-//! --trusted FILE, --seats FILE (target), --host NAME..., --key HANDLE..., --cards-plugin DIR
-//! (seat). On a live target the root part runs through `pkexec-queued` (plain `pkexec` when it
+//! --config FILE (default: the role's file from `layout`), --cards-plugin DIR (seat). Hosts, keys,
+//! trusted keys and seat names come from the config file; the old flags for them are refused. On a live target the root part runs through `pkexec-queued` (plain `pkexec` when it
 //! refuses with 69) from a staging directory whose name carries the APPROVE label.
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
 
+use machine_config::{load_seat, load_target};
 use remote_approval_install::seat::SeatOptions;
 use remote_approval_install::{Paths, doctor, seat, target};
 
@@ -18,9 +19,8 @@ struct Args {
     root: Option<PathBuf>,
     home: Option<PathBuf>,
     bin_dir: Option<PathBuf>,
-    trusted: Option<PathBuf>,
-    seats: Option<PathBuf>,
-    seat: SeatOptions,
+    config: Option<PathBuf>,
+    cards_plugin: Option<PathBuf>,
 }
 
 fn parse() -> Result<Args, String> {
@@ -34,11 +34,11 @@ fn parse() -> Result<Args, String> {
             "--root" => a.root = Some(val()?.into()),
             "--home" => a.home = Some(val()?.into()),
             "--bin-dir" => a.bin_dir = Some(val()?.into()),
-            "--trusted" => a.trusted = Some(val()?.into()),
-            "--seats" => a.seats = Some(val()?.into()),
-            "--host" => a.seat.hosts.push(val()?),
-            "--key" => a.seat.keys.push(val()?),
-            "--cards-plugin" => a.seat.cards_plugin = Some(val()?.into()),
+            "--config" => a.config = Some(val()?.into()),
+            "--cards-plugin" => a.cards_plugin = Some(val()?.into()),
+            "--host" | "--key" | "--trusted" | "--seats" => {
+                return Err(format!("{flag} is gone: use the config file (--config)"));
+            }
             other => return Err(format!("unknown option {other}")),
         }
     }
@@ -67,15 +67,15 @@ fn main() -> ExitCode {
         bin_dir: a.bin_dir.clone().unwrap_or(exe_dir),
     };
     let mut log = |l: &str| println!("{l}");
-    let read = |f: &Option<PathBuf>| f.as_ref().map(std::fs::read_to_string).transpose();
+    let target_config = || read_target(&a, &p);
     let result: std::io::Result<()> = (|| match (a.verb.as_str(), a.role.as_str()) {
         ("install", "target") => {
             target::install_user(&p, &mut log)?;
-            let (t, s) = (read(&a.trusted)?, read(&a.seats)?);
+            let cfg = target_config()?;
             if p.live() {
                 as_root(&p, "install-target", &a)
             } else {
-                target::install_root(&p, t.as_deref(), s.as_deref(), &mut log)
+                target::install_root(&p, Some(&cfg), &mut log)
             }
         }
         ("uninstall", "target") => {
@@ -86,38 +86,15 @@ fn main() -> ExitCode {
             }
             target::uninstall_user(&p, &mut log)
         }
-        ("root-install", "target") => {
-            let (t, s) = (read(&a.trusted)?, read(&a.seats)?);
-            target::install_root(&p, t.as_deref(), s.as_deref(), &mut log)
-        }
+        ("root-install", "target") => target::install_root(&p, Some(&target_config()?), &mut log),
         ("root-uninstall", "target") => target::uninstall_root(&p, &mut log),
-        ("install", "seat") => seat::install(&p, &a.seat, &mut log),
+        ("install", "seat") => install_seat(&a, &p, &mut log),
         ("uninstall", "seat") => seat::uninstall(&p, &mut log),
-        ("doctor", role @ ("target" | "seat")) => {
-            let checks = if role == "target" {
-                doctor::target(&p)
-            } else {
-                doctor::seat(&p)
-            };
-            for c in &checks {
-                let mark = match c.status {
-                    doctor::Status::Ok => "ok  ",
-                    doctor::Status::Fail => "FAIL",
-                    doctor::Status::Unknown => "??  ",
-                };
-                let note = if c.status == doctor::Status::Unknown {
-                    " (can't check as this user)"
-                } else {
-                    ""
-                };
-                println!("{mark} {}{note}", c.what);
-            }
-            if checks.iter().all(|c| c.status != doctor::Status::Fail) {
-                Ok(())
-            } else {
-                Err(std::io::Error::other("some checks failed"))
-            }
-        }
+        ("doctor", role @ ("target" | "seat")) => print_checks(&if role == "target" {
+            doctor::target(&p)
+        } else {
+            doctor::seat(&p)
+        }),
         _ => Err(std::io::Error::other(
             "usage: install|uninstall|doctor --role target|seat",
         )),
@@ -128,6 +105,53 @@ fn main() -> ExitCode {
             eprintln!("remote-approval-install: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn read_config(path: &std::path::Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
+}
+
+fn read_target(a: &Args, p: &Paths) -> std::io::Result<machine_config::TargetConfig> {
+    let path = a
+        .config
+        .clone()
+        .unwrap_or_else(|| p.sys(layout::TARGET_CONFIG));
+    load_target(&read_config(&path)?).map_err(std::io::Error::other)
+}
+
+fn install_seat(a: &Args, p: &Paths, log: &mut dyn FnMut(&str)) -> std::io::Result<()> {
+    let path = a
+        .config
+        .clone()
+        .unwrap_or_else(|| p.user(layout::SEAT_CONFIG));
+    let cfg = load_seat(&read_config(&path)?, &p.home).map_err(std::io::Error::other)?;
+    let o = SeatOptions {
+        cfg,
+        cards_plugin: a.cards_plugin.clone(),
+    };
+    seat::install(p, &o, log)
+}
+
+fn print_checks(checks: &[doctor::Check]) -> std::io::Result<()> {
+    for c in checks {
+        let mark = match c.status {
+            doctor::Status::Ok => "ok  ",
+            doctor::Status::Fail => "FAIL",
+            doctor::Status::Unknown => "??  ",
+        };
+        let note = if c.status == doctor::Status::Unknown {
+            " (can't check as this user)"
+        } else {
+            ""
+        };
+        println!("{mark} {}{note}", c.what);
+    }
+    if checks.iter().all(|c| c.status != doctor::Status::Fail) {
+        Ok(())
+    } else {
+        Err(std::io::Error::other("some checks failed"))
     }
 }
 
@@ -163,14 +187,14 @@ fn as_root(p: &Paths, step: &str, a: &Args) -> std::io::Result<()> {
         "--bin-dir".to_owned(),
         stage.to_string_lossy().into_owned(),
     ];
-    for (flag, f) in [("--trusted", &a.trusted), ("--seats", &a.seats)] {
-        if let Some(f) = f {
-            let dest = stage.join(flag.trim_start_matches('-'));
-            std::fs::copy(f, &dest)?;
-            args.push(flag.to_owned());
-            args.push(dest.to_string_lossy().into_owned());
-        }
-    }
+    let config = a
+        .config
+        .clone()
+        .unwrap_or_else(|| p.sys(layout::TARGET_CONFIG));
+    let dest = stage.join("target.toml");
+    std::fs::copy(config, &dest)?;
+    args.push("--config".to_owned());
+    args.push(dest.to_string_lossy().into_owned());
     println!("A root dialog is coming: APPROVE-{step}");
     let queued = p.home.join(".local/bin/pkexec-queued");
     let status = Command::new(&queued).args(&args).status()?;

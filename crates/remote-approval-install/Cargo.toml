@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 layout = { path = "../layout" }
+machine-config = { path = "../machine-config" }
 sha2 = "0.10"
 
 [lints]

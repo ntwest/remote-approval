@@ -84,7 +84,7 @@ pub trait Shell {
     fn summon(&self, payload: &str) -> bool;
 }
 
-/// The real shell: `omarchy-shell shell summon ntw.auth-cards <payload>`.
+/// The real shell: `omarchy-shell shell summon remote-approval.auth-cards <payload>`.
 pub struct OmarchyShell;
 
 impl Shell for OmarchyShell {

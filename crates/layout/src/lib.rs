@@ -71,8 +71,16 @@ pub const SEAT_SOCKET: &str = "seat.sock";
 /// Under the runtime subdirectory, on a seat: the dedicated agent's socket.
 pub const SIGNER_SOCKET: &str = "signer.sock";
 
+/// Under the runtime subdirectory, on a seat: the socket the seat's own ssh uses.
+pub const LOCAL_SOCKET: &str = "local.sock";
+
+/// Under the user's home: the seat's config file.
+pub const SEAT_CONFIG: &str = ".config/remote-approval/seat.toml";
+/// A target's config file, root-owned.
+pub const TARGET_CONFIG: &str = concat!(etc_dir!(), "/target.toml");
+
 /// The Omarchy shell plugin that shows cards.
-pub const CARDS_PLUGIN_ID: &str = "ntw.auth-cards";
+pub const CARDS_PLUGIN_ID: &str = "remote-approval.auth-cards";
 
 /// A user's runtime directory, `/run/user/<uid>`.
 #[must_use]

@@ -4,6 +4,9 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use machine_config::TargetConfig;
+
+use crate::seat::GENERATED;
 use crate::{Paths, put, remove, run};
 
 pub use crate::pam::{PAM_LINE, PAM_REFUSED_LINE};
@@ -15,15 +18,27 @@ const DROPIN: &[u8] = include_bytes!("../assets/helper-dropin.conf");
 /// Marks `~/.ssh/rc` as ours.
 pub const RC_MARK: &str = "# remote-approval: start the session polkit agent (managed)";
 
-/// Root part. `trusted` and `seats` replace those files when given; otherwise existing ones stay.
+/// The files generated from `target.toml`, as (path, text): the trusted keys and the seat names,
+/// one per line, each under the [`GENERATED`] line.
+#[must_use]
+pub fn generated_files(cfg: &TargetConfig) -> [(&'static str, String); 2] {
+    let head = GENERATED.replace("{}", layout::TARGET_CONFIG);
+    let file = |lines: &[String]| lines.iter().fold(head.clone() + "\n", |t, l| t + l + "\n");
+    [
+        (layout::TRUSTED_FILE, file(&cfg.trusted)),
+        (layout::SEATS_FILE, file(&cfg.seats)),
+    ]
+}
+
+/// Root part. The trusted and seats files are generated from `cfg` when given; otherwise the
+/// existing ones stay.
 ///
 /// # Errors
 ///
 /// Any file error. The PAM file is changed last, after its backup and checksum are written.
 pub fn install_root(
     p: &Paths,
-    trusted: Option<&str>,
-    seats: Option<&str>,
+    cfg: Option<&TargetConfig>,
     log: &mut dyn FnMut(&str),
 ) -> io::Result<()> {
     for bin in ["approve-pam", "approval-record"] {
@@ -38,11 +53,8 @@ pub fn install_root(
     put(&p.sys(layout::POLKIT_RULE), RULE, 0o644, log)?;
     put(&p.sys(layout::TMPFILES), TMPFILES, 0o644, log)?;
     put(&p.sys(layout::HELPER_DROPIN), DROPIN, 0o644, log)?;
-    if let Some(t) = trusted {
-        put(&p.sys(layout::TRUSTED_FILE), t.as_bytes(), 0o644, log)?;
-    }
-    if let Some(s) = seats {
-        put(&p.sys(layout::SEATS_FILE), s.as_bytes(), 0o644, log)?;
+    for (path, text) in cfg.map(generated_files).into_iter().flatten() {
+        put(&p.sys(path), text.as_bytes(), 0o644, log)?;
     }
     run(p, &["systemd-tmpfiles", "--create", layout::TMPFILES], log);
     run(p, &["systemctl", "daemon-reload"], log);
@@ -61,11 +73,17 @@ pub fn uninstall_root(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
         layout::POLKIT_RULE,
         layout::TMPFILES,
         layout::HELPER_DROPIN,
-        layout::ETC_DIR,
         layout::RUN_DIR,
     ] {
         remove(&p.sys(path), log)?;
     }
+    // `target.toml` is the owner's file and stays; everything else in the directory is ours.
+    if let Ok(entries) = fs::read_dir(p.sys(layout::ETC_DIR)) {
+        for e in entries.flatten().filter(|e| e.file_name() != "target.toml") {
+            remove(&e.path(), log)?;
+        }
+    }
+    remove_empty(&p.sys(layout::ETC_DIR))?;
     run(p, &["systemctl", "daemon-reload"], log);
     Ok(())
 }
