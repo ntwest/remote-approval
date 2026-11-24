@@ -17,8 +17,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
-    let dir = runtime.join("remote-approval");
-    let socket = dir.join("seat.sock");
+    let dir = runtime.join(layout::RUNTIME_SUBDIR);
+    let socket = dir.join(layout::SEAT_SOCKET);
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     let _ = std::fs::remove_file(&socket);
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
         }
     };
     let deps = Deps {
-        signer: dir.join("signer.sock"),
+        signer: dir.join(layout::SIGNER_SOCKET),
         runtime_dir: runtime,
         known_hosts: home.join(".ssh/known_hosts"),
         shell: Arc::new(OmarchyShell),

@@ -10,7 +10,7 @@ use crate::{Paths, put, remove, run};
 
 const SIGNER_UNIT: &[u8] = include_bytes!("../assets/remote-approval-signer.service");
 const PROXY_UNIT: &[u8] = include_bytes!("../assets/remote-approval-proxy.service");
-const PLUGIN_ID: &str = "ntw.auth-cards";
+const PLUGIN_ID: &str = layout::CARDS_PLUGIN_ID;
 pub const BLOCK_BEGIN: &str = "# >>> remote-approval (managed; remote-approval-install) >>>";
 pub const BLOCK_END: &str = "# <<< remote-approval <<<";
 
@@ -40,7 +40,7 @@ pub fn install(p: &Paths, o: &SeatOptions, log: &mut dyn FnMut(&str)) -> io::Res
     }
     let bytes = fs::read(p.bin_dir.join("seat-agent-proxy"))?;
     put(
-        &p.user(".local/lib/remote-approval/seat-agent-proxy"),
+        &p.user(&format!("{}/seat-agent-proxy", layout::USER_LIB_SUBDIR)),
         &bytes,
         0o755,
         log,

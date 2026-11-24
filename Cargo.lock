@@ -14,6 +14,7 @@ version = "0.1.0"
 name = "approval-record"
 version = "0.1.0"
 dependencies = [
+ "layout",
  "nix",
  "requester",
 ]
@@ -22,6 +23,7 @@ dependencies = [
 name = "approval-seat"
 version = "0.1.0"
 dependencies = [
+ "layout",
  "rustix",
  "seat-choice",
  "serde_json",
@@ -34,6 +36,7 @@ version = "0.1.0"
 dependencies = [
  "approval-msg",
  "host-lock",
+ "layout",
  "nix",
  "requester",
  "rustix",
@@ -249,6 +252,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 name = "card-client"
 version = "0.1.0"
 dependencies = [
+ "layout",
  "rustix",
  "serde",
  "serde_json",
@@ -774,6 +778,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "layout"
+version = "0.1.0"
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1087,6 +1095,7 @@ dependencies = [
 name = "remote-approval-install"
 version = "0.1.0"
 dependencies = [
+ "layout",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -1179,6 +1188,7 @@ dependencies = [
  "card-client",
  "classify",
  "ed25519-dalek 3.0.0",
+ "layout",
  "rustix",
  "serde_json",
  "ssh-key",

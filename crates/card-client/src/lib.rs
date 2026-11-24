@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 /// The plugin's id.
-pub const PLUGIN: &str = "ntw.auth-cards";
+pub const PLUGIN: &str = layout::CARDS_PLUGIN_ID;
 
 /// How a row is to be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

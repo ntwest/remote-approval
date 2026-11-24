@@ -27,13 +27,11 @@ fn main() -> ExitCode {
     };
     // Tests point these elsewhere; the command only reads them to check names and show times.
     let paths = Paths {
-        choices: runtime.join("remote-approval/choices"),
-        seats: std::env::var_os("APPROVAL_SEAT_SEATS").map_or_else(
-            || PathBuf::from("/etc/remote-approval/seats"),
-            PathBuf::from,
-        ),
+        choices: layout::choices_dir(&runtime),
+        seats: std::env::var_os("APPROVAL_SEAT_SEATS")
+            .map_or_else(|| PathBuf::from(layout::SEATS_FILE), PathBuf::from),
         used: std::env::var_os("APPROVAL_SEAT_USED")
-            .map_or_else(|| PathBuf::from("/run/remote-approval/used"), PathBuf::from),
+            .map_or_else(|| PathBuf::from(layout::USED_DIR), PathBuf::from),
     };
     let pane = std::env::var("HERDR_PANE_ID")
         .ok()

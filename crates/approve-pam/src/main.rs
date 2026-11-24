@@ -16,7 +16,7 @@ const DEADLINE: Duration = Duration::from_secs(25);
 fn main() -> ExitCode {
     // The PAM line after ours: exit 0 (which stops the stack) only when this helper's request was
     // just refused by the seat.
-    if std::env::args().nth(1).as_deref() == Some("--was-refused") {
+    if std::env::args().nth(1).as_deref() == Some(layout::WAS_REFUSED_FLAG) {
         let me = std::os::unix::process::parent_id();
         return if approve_pam::refusal::take(
             std::path::Path::new(approve_pam::refusal::DIR),
@@ -50,18 +50,17 @@ fn main() -> ExitCode {
     };
     let uid = user.uid.as_raw();
     let cfg = Config {
-        spool: PathBuf::from("/run/remote-approval/requests"),
-        trusted: PathBuf::from("/etc/remote-approval/trusted"),
+        spool: PathBuf::from(layout::SPOOL_DIR),
+        trusted: PathBuf::from(layout::TRUSTED_FILE),
         host_key: PathBuf::from("/etc/ssh/ssh_host_ed25519_key.pub"),
         home: user.dir.clone(),
-        runtime_dir: PathBuf::from(format!("/run/user/{uid}")),
-        choices: PathBuf::from(format!("/run/user/{uid}/remote-approval/choices")),
-        used: PathBuf::from("/run/remote-approval/used"),
+        runtime_dir: layout::runtime_dir(uid),
+        choices: layout::choices_dir(&layout::runtime_dir(uid)),
+        used: PathBuf::from(layout::USED_DIR),
         proc_root: PathBuf::from("/proc"),
         deadline: DEADLINE,
     };
-    let seats =
-        SeatFile::parse(&std::fs::read_to_string("/etc/remote-approval/seats").unwrap_or_default());
+    let seats = SeatFile::parse(&std::fs::read_to_string(layout::SEATS_FILE).unwrap_or_default());
     let verdict = run(
         &cfg,
         &user.name,

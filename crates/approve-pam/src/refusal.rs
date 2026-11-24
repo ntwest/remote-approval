@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 /// Where notes go: `/run/remote-approval/refused`, writable by the polkit helper.
-pub const DIR: &str = "/run/remote-approval/refused";
+pub const DIR: &str = layout::REFUSED_DIR;
 
 /// A note older than this belongs to an earlier request whose helper had the same pid.
 const FRESH: Duration = Duration::from_secs(60);

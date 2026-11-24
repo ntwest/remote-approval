@@ -62,32 +62,23 @@ pub fn target(p: &Paths) -> Vec<Check> {
             second_auth == Some(PAM_REFUSED_LINE),
             "a seat's refusal stops polkit-1 (second auth line)",
         ),
+        with(file(&p.sys(layout::APPROVE_PAM)), "approve-pam installed"),
         with(
-            file(&p.sys("/usr/local/lib/remote-approval/approve-pam")),
-            "approve-pam installed",
-        ),
-        with(
-            file(&p.sys("/usr/local/lib/remote-approval/approval-record")),
+            file(&p.sys(layout::APPROVAL_RECORD)),
             "approval-record installed",
         ),
+        with(file(&p.sys(layout::POLKIT_RULE)), "polkit rule installed"),
         with(
-            file(&p.sys("/etc/polkit-1/rules.d/90-remote-approval.rules")),
-            "polkit rule installed",
-        ),
-        with(
-            file(&p.sys("/etc/remote-approval/trusted")),
+            file(&p.sys(layout::TRUSTED_FILE)),
             "trusted key list present",
         ),
-        with(
-            file(&p.sys("/etc/remote-approval/seats")),
-            "seats file present",
-        ),
+        with(file(&p.sys(layout::SEATS_FILE)), "seats file present"),
         check(
             p.user(".ssh/rc").is_file(),
             "~/.ssh/rc starts session-agent",
         ),
         with(
-            file(&p.user(".local/bin/approval-seat")),
+            file(&p.user(layout::USER_BIN_APPROVAL_SEAT)),
             "approval-seat installed",
         ),
         check(
@@ -119,7 +110,7 @@ pub fn target(p: &Paths) -> Vec<Check> {
             &format!("helper ProtectHome is read-only (is {protect:?})"),
         ));
         out.push(check(
-            p.sys("/run/remote-approval/requests").is_dir(),
+            p.sys(layout::SPOOL_DIR).is_dir(),
             "spool directory exists",
         ));
     }
@@ -131,7 +122,7 @@ pub fn target(p: &Paths) -> Vec<Check> {
 pub fn seat(p: &Paths) -> Vec<Check> {
     let mut out = vec![
         check(
-            p.user(".local/lib/remote-approval/seat-agent-proxy")
+            p.user(&format!("{}/seat-agent-proxy", layout::USER_LIB_SUBDIR))
                 .is_file(),
             "seat-agent-proxy installed",
         ),
@@ -140,7 +131,11 @@ pub fn seat(p: &Paths) -> Vec<Check> {
             "approval key list present",
         ),
         check(
-            p.user(".config/omarchy/plugins/ntw.auth-cards").exists(),
+            p.user(&format!(
+                ".config/omarchy/plugins/{}",
+                layout::CARDS_PLUGIN_ID
+            ))
+            .exists(),
             "auth-cards plugin linked",
         ),
         check(
@@ -160,8 +155,8 @@ pub fn seat(p: &Paths) -> Vec<Check> {
                 .is_ok_and(|s| s.success());
             out.push(check(active, &format!("{unit} active")));
         }
-        let sock =
-            std::env::var("XDG_RUNTIME_DIR").unwrap_or_default() + "/remote-approval/signer.sock";
+        let sock = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default()
+            + &format!("/{}/{}", layout::RUNTIME_SUBDIR, layout::SIGNER_SOCKET);
         let keys = Command::new("ssh-add")
             .arg("-L")
             .env("SSH_AUTH_SOCK", &sock)

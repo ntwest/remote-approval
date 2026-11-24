@@ -14,7 +14,7 @@ pub const PAM_REFUSED_LINE: &str = "auth [success=die default=ignore] pam_exec.s
      /usr/local/lib/remote-approval/approve-pam --was-refused";
 const PAM: &str = "/etc/pam.d/polkit-1";
 const PAM_BACKUP: &str = "/etc/pam.d/polkit-1.remote-approval-backup";
-const PAM_SHA: &str = "/etc/remote-approval/polkit-1.sha256";
+const PAM_SHA: &str = layout::PAM_SHA_FILE;
 const RULE: &[u8] = include_bytes!("../../../polkit/90-remote-approval.rules");
 const TMPFILES: &[u8] = include_bytes!("../assets/tmpfiles.conf");
 const DROPIN: &[u8] = include_bytes!("../assets/helper-dropin.conf");
@@ -35,55 +35,22 @@ pub fn install_root(
     for bin in ["approve-pam", "approval-record"] {
         let bytes = fs::read(p.bin_dir.join(bin))?;
         put(
-            &p.sys(&format!("/usr/local/lib/remote-approval/{bin}")),
+            &p.sys(&format!("{}/{bin}", layout::LIB_DIR)),
             &bytes,
             0o755,
             log,
         )?;
     }
-    put(
-        &p.sys("/etc/polkit-1/rules.d/90-remote-approval.rules"),
-        RULE,
-        0o644,
-        log,
-    )?;
-    put(
-        &p.sys("/etc/tmpfiles.d/remote-approval.conf"),
-        TMPFILES,
-        0o644,
-        log,
-    )?;
-    put(
-        &p.sys("/etc/systemd/system/polkit-agent-helper@.service.d/50-remote-approval.conf"),
-        DROPIN,
-        0o644,
-        log,
-    )?;
+    put(&p.sys(layout::POLKIT_RULE), RULE, 0o644, log)?;
+    put(&p.sys(layout::TMPFILES), TMPFILES, 0o644, log)?;
+    put(&p.sys(layout::HELPER_DROPIN), DROPIN, 0o644, log)?;
     if let Some(t) = trusted {
-        put(
-            &p.sys("/etc/remote-approval/trusted"),
-            t.as_bytes(),
-            0o644,
-            log,
-        )?;
+        put(&p.sys(layout::TRUSTED_FILE), t.as_bytes(), 0o644, log)?;
     }
     if let Some(s) = seats {
-        put(
-            &p.sys("/etc/remote-approval/seats"),
-            s.as_bytes(),
-            0o644,
-            log,
-        )?;
+        put(&p.sys(layout::SEATS_FILE), s.as_bytes(), 0o644, log)?;
     }
-    run(
-        p,
-        &[
-            "systemd-tmpfiles",
-            "--create",
-            "/etc/tmpfiles.d/remote-approval.conf",
-        ],
-        log,
-    );
+    run(p, &["systemd-tmpfiles", "--create", layout::TMPFILES], log);
     run(p, &["systemctl", "daemon-reload"], log);
     insert_pam_line(p, log)
 }
@@ -141,12 +108,12 @@ fn insert_pam_line(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
 pub fn uninstall_root(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     restore_pam(p, log)?;
     for path in [
-        "/usr/local/lib/remote-approval",
-        "/etc/polkit-1/rules.d/90-remote-approval.rules",
-        "/etc/tmpfiles.d/remote-approval.conf",
-        "/etc/systemd/system/polkit-agent-helper@.service.d/50-remote-approval.conf",
-        "/etc/remote-approval",
-        "/run/remote-approval",
+        layout::LIB_DIR,
+        layout::POLKIT_RULE,
+        layout::TMPFILES,
+        layout::HELPER_DROPIN,
+        layout::ETC_DIR,
+        layout::RUN_DIR,
     ] {
         remove(&p.sys(path), log)?;
     }
@@ -280,11 +247,16 @@ pub fn install_user(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     let agent_bytes = fs::read(p.bin_dir.join("session-agent"))?;
     let seat_bytes = fs::read(p.bin_dir.join("approval-seat"))?;
 
-    let agent = p.user(".local/lib/remote-approval/session-agent");
+    let agent = p.user(&format!("{}/session-agent", layout::USER_LIB_SUBDIR));
     put(&agent, &agent_bytes, 0o755, log)?;
     let body = format!("{RC_MARK}\n\"{}\"\n", agent.display());
     put(&rc, body.as_bytes(), 0o644, log)?;
-    put(&p.user(".local/bin/approval-seat"), &seat_bytes, 0o755, log)?;
+    put(
+        &p.user(layout::USER_BIN_APPROVAL_SEAT),
+        &seat_bytes,
+        0o755,
+        log,
+    )?;
     for home in SKILL_HOMES {
         for (name, files) in SKILLS {
             let dir = p.user(&format!("{home}/{name}"));
@@ -307,8 +279,11 @@ pub fn uninstall_user(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     if fs::read_to_string(&rc).is_ok_and(|t| t.starts_with(RC_MARK)) {
         remove(&rc, log)?;
     }
-    remove(&p.user(".local/lib/remote-approval/session-agent"), log)?;
-    remove(&p.user(".local/bin/approval-seat"), log)?;
+    remove(
+        &p.user(&format!("{}/session-agent", layout::USER_LIB_SUBDIR)),
+        log,
+    )?;
+    remove(&p.user(layout::USER_BIN_APPROVAL_SEAT), log)?;
     for dir in skill_dirs(p) {
         if dir.join(SKILL_MARK).is_file() {
             remove(&dir, log)?;

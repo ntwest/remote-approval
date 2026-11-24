@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use nix::unistd::User;
 use requester::{Record, prune, start_time, write_record};
 
-const SPOOL: &str = "/run/remote-approval/requests";
+const SPOOL: &str = layout::SPOOL_DIR;
 
 fn main() {
     let _ = record(std::env::args().skip(1).collect());
