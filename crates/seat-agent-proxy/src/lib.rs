@@ -47,6 +47,9 @@ pub struct Limits {
     pub connections: usize,
     /// Seconds a new connection may take to send its first message.
     pub hello_secs: u64,
+    /// Seconds a sign whose request has ended may keep the agent, waiting for the key's release
+    /// touch or its own timeout, before the proxy restarts the agent as stuck.
+    pub held_secs: u64,
 }
 
 impl Default for Limits {
@@ -57,6 +60,7 @@ impl Default for Limits {
             sign_secs: 30,
             connections: 16,
             hello_secs: 30,
+            held_secs: KEY_WAIT.as_secs(),
         }
     }
 }

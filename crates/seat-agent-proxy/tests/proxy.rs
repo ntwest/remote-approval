@@ -330,6 +330,7 @@ fn limits() -> Limits {
         sign_secs: 3,
         connections: 16,
         hello_secs: 30,
+        held_secs: 35,
     }
 }
 
@@ -691,19 +692,30 @@ fn connections_past_the_cap_are_closed_at_once() {
 }
 
 #[test]
-fn a_cancelled_sign_at_the_key_resets_the_agent() {
+fn the_notice_closes_once_the_key_lets_go() {
     // The key would sign after 1.5 s; Escape comes after 50 ms, while the sign is at the key.
     let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(1500));
     assert_eq!(
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
         vec![wire::REFUSED_BY_OWNER]
     );
-    // The reset runs on a thread of its own.
-    let start = Instant::now();
-    while r.resets.load(Ordering::SeqCst) == 0 && start.elapsed() < Duration::from_secs(2) {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(r.resets.load(Ordering::SeqCst), 1);
+    assert_eq!(r.notes.lock().expect("notes").len(), 1, "still waiting");
+    // The card itself cleared any older notice when it showed.
+    let before = r.cleared.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        r.cleared.load(Ordering::SeqCst),
+        before,
+        "still held at 0.5 s"
+    );
+    // The release touch (here the fake key answering at 1.5 s) closes the notice at once; the
+    // agent is left alone, and the signature is thrown away.
+    assert!(
+        within(Duration::from_secs(3), || r.cleared.load(Ordering::SeqCst)
+            == before + 1),
+        "the notice closes when the key lets go"
+    );
+    assert_eq!(r.resets.load(Ordering::SeqCst), 0);
 }
 
 #[test]
@@ -790,14 +802,13 @@ fn a_card_while_the_key_is_held_says_so_then_asks_for_the_touch() {
         sign_secs: 8,
         ..limits()
     };
+    // The cancelled sign keeps the key until 2.5 s.
     let r = rig_touch(Some("CANCEL"), 50, long, Duration::from_millis(2500));
     assert_eq!(
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
         vec![wire::REFUSED_BY_OWNER]
     );
-    // The key refuses twice at once while it waits out the cancelled touch, then asks again.
     *r.shell.answer.lock().expect("lock") = None;
-    r.fails_left.store(2, Ordering::SeqCst);
     r.shell.seen.lock().expect("lock").clear();
     let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
     assert_eq!(reply[0], 14);
@@ -807,8 +818,8 @@ fn a_card_while_the_key_is_held_says_so_then_asks_for_the_touch() {
         .filter(|v| v["action"] == "show")
         .filter_map(|v| v["state"].as_str())
         .collect();
-    // Every card opens asking for the touch; it says busy only once the key has refused this
-    // request, and asks for the touch again once the key is asking.
+    // Every card opens asking for the touch; it says busy while the cancelled sign holds the
+    // key, and asks for the touch again once the key is asking for this request.
     assert_eq!(states, ["touch", "busy", "touch"], "{seen:?}");
     let busy = seen
         .iter()
@@ -819,18 +830,27 @@ fn a_card_while_the_key_is_held_says_so_then_asks_for_the_touch() {
         r.cleared.load(Ordering::SeqCst) >= 1,
         "the busy card replaces the notification"
     );
+    assert_eq!(r.resets.load(Ordering::SeqCst), 0);
 }
 
 #[test]
 fn an_empty_listing_after_a_restart_answers_the_last_good_one() {
-    let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(1500));
+    // A cancelled sign that never comes back within `held_secs` gets the agent restarted.
+    let short = Limits {
+        held_secs: 1,
+        sign_secs: 1,
+        ..limits()
+    };
+    let r = rig_touch(Some("CANCEL"), 50, short, Duration::from_millis(2500));
     let s = UnixStream::connect(&r.proxy).expect("connect");
     let good = send(&s, &[wire::REQUEST_IDENTITIES]);
     assert_eq!(&good[..5], [12, 0, 0, 0, 1]);
-    // A cancel with the sign at the key: the proxy resets the agent.
     let _ = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
-    std::thread::sleep(Duration::from_millis(1600));
-    assert_eq!(r.resets.load(Ordering::SeqCst), 1);
+    assert!(
+        within(Duration::from_secs(3), || r.resets.load(Ordering::SeqCst)
+            == 1),
+        "a stuck agent is restarted"
+    );
     r.empty.store(true, Ordering::SeqCst);
     let s = UnixStream::connect(&r.proxy).expect("connect");
     assert_eq!(send(&s, &[wire::REQUEST_IDENTITIES]), good);
@@ -893,9 +913,15 @@ fn an_agent_emptied_on_purpose_lists_no_keys() {
 }
 
 #[test]
-fn a_card_after_a_cancel_never_says_busy_while_the_key_has_not_refused() {
-    let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(1500));
+fn a_card_after_the_key_let_go_is_not_busy() {
+    let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(300));
     let _ = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    let before = r.cleared.load(Ordering::SeqCst);
+    assert!(
+        within(Duration::from_secs(2), || r.cleared.load(Ordering::SeqCst)
+            == before + 1),
+        "released"
+    );
     *r.shell.answer.lock().expect("lock") = None;
     r.shell.seen.lock().expect("lock").clear();
     let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
@@ -903,7 +929,7 @@ fn a_card_after_a_cancel_never_says_busy_while_the_key_has_not_refused() {
     let seen = r.shell.seen.lock().expect("lock");
     assert!(
         seen.iter().all(|v| v["state"] != "busy"),
-        "the key never refused, so no card may call a touch harmless: {seen:?}"
+        "the key was free, so no card may say it is held: {seen:?}"
     );
 }
 
@@ -919,19 +945,38 @@ fn a_cancel_just_before_the_deadline_counts_as_a_timeout() {
 
 #[test]
 fn no_sign_reaches_the_agent_while_it_is_being_reset() {
-    // The cancelled sign comes back on its own at 300 ms; the reset takes until about 850 ms.
-    let r = rig_touch(Some("CANCEL"), 50, limits(), Duration::from_millis(300));
+    // The cancelled sign is still out at `held_secs` (1 s), so the agent is restarted; the
+    // restart takes 800 ms. The fake key answers the old sign at 1.5 s.
+    let short = Limits {
+        held_secs: 1,
+        card_secs: 8,
+        sign_secs: 1,
+        ..limits()
+    };
+    let r = rig_touch(Some("CANCEL"), 50, short, Duration::from_millis(1500));
     r.reset_ms.store(800, Ordering::SeqCst);
     let _ = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
     *r.shell.answer.lock().expect("lock") = None;
-    let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
-    assert_eq!(reply[0], 14);
-    let done = r.reset_done.lock().expect("reset").expect("a reset ran");
+    // Whatever the fake key then answers, the next sign must reach it only after the restart.
+    // That second sign runs past its own 1 s too and gets a second restart; the first is taken.
+    let first_done = Arc::clone(&r.reset_done);
+    let watch = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(d) = *first_done.lock().expect("reset") {
+                return d;
+            }
+            assert!(Instant::now() < until, "no reset ran");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let _ = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    let done = watch.join().expect("watch");
     let starts = r.starts.lock().expect("starts");
     assert_eq!(starts.len(), 2, "{starts:?}");
     assert!(
         starts[1] >= done,
-        "the next sign started before the reset finished"
+        "the next sign started before the reset finished: {starts:?} done {done:?}"
     );
 }
 
@@ -976,6 +1021,8 @@ fn default_limits_order() {
     // A card closes before the agent's own limit, and the key's wait outlasts both.
     assert!(l.card_secs < l.sign_secs, "{l:?}");
     assert!(seat_agent_proxy::KEY_WAIT > Duration::from_secs(l.sign_secs));
+    // An abandoned sign is restarted only after the key's own wait is surely over.
+    assert_eq!(Duration::from_secs(l.held_secs), seat_agent_proxy::KEY_WAIT);
     assert!(
         seat_agent_proxy::still_waiting_body("x")
             .contains(&format!("wait ~{} s", seat_agent_proxy::KEY_TOUCH_SECS))
@@ -1028,7 +1075,7 @@ fn a_withdrawn_request_closes_its_card() {
 }
 
 #[test]
-fn a_withdrawn_request_at_the_key_resets_the_signer() {
+fn a_withdrawn_request_at_the_key_holds_the_key_and_says_so() {
     let r = rig_touch(None, 0, limits(), Duration::from_secs(10));
     let s = send_only(&r, &sign_request(&r.key, &challenge("SHA256:x")));
     assert!(
@@ -1039,10 +1086,15 @@ fn a_withdrawn_request_at_the_key_resets_the_signer() {
     std::thread::sleep(Duration::from_millis(400));
     drop(s);
     assert!(
-        within(Duration::from_secs(2), || r.resets.load(Ordering::SeqCst)
+        within(Duration::from_secs(2), || r
+            .notes
+            .lock()
+            .expect("notes")
+            .len()
             == 1),
-        "the sign still at the key is ended"
+        "the owner is told the key still waits"
     );
+    assert_eq!(r.resets.load(Ordering::SeqCst), 0);
 }
 
 #[test]

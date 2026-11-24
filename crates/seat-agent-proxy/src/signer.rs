@@ -1,6 +1,12 @@
 //! The dedicated agent, as the proxy drives it: one sign at a time, key listings answered from
-//! the last good one while the agent is busy at the key, a restart that ends a sign still
-//! waiting at the key, and quick refusals from a busy key tried again while the card is up.
+//! the last good one while the agent is busy at the key, and quick refusals from a busy key
+//! tried again while the card is up.
+//!
+//! A sign whose request ended while it waited at the key is left to finish: the key keeps
+//! waiting for its touch anyway, and only that sign coming back says when the key lets go (the
+//! release touch, or the key's own timeout). Its answer is thrown away. The next request's sign
+//! waits behind it, and its card says the key is held meanwhile. Only a sign still out after
+//! `held_secs` gets the agent restarted, as stuck.
 
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -113,7 +119,18 @@ pub(crate) fn ask_key(state: &Arc<State>, msg: &[u8], deadline: Instant) -> KeyA
     let key_busy = Arc::new(AtomicBool::new(false));
     let busy_there = Arc::clone(&key_busy);
     std::thread::spawn(move || {
-        let _one = signer_state.signer.signing.lock();
+        let signer = &signer_state.signer;
+        // Behind a cancelled sign still at the key: the card says the key is held until that
+        // sign comes back.
+        let _one = signer.signing.try_lock().map_or_else(
+            |_| {
+                if signer.held_by(Instant::now()).is_some() {
+                    busy_there.store(true, Ordering::SeqCst);
+                }
+                signer.signing.lock()
+            },
+            Ok,
+        );
         let sign_deadline =
             deadline.min(Instant::now() + Duration::from_secs(signer_state.limits.sign_secs));
         // A key still waiting out an abandoned sign refuses a new one at once, without asking
@@ -138,11 +155,19 @@ pub(crate) fn ask_key(state: &Arc<State>, msg: &[u8], deadline: Instant) -> KeyA
             if let Ok(mut t) = started_there.lock() {
                 *t = Some(started);
             }
-            last = forward(&signer_state, &request, sign_deadline);
+            // The agent's answer is awaited past the card, so a sign whose request ends at the
+            // key is still heard when the key lets go.
+            let limits = &signer_state.limits;
+            let held = Duration::from_secs(limits.held_secs.max(limits.sign_secs));
+            last = forward(&signer_state, &request, started + held);
             if let Ok(mut t) = started_there.lock() {
                 *t = None;
             }
-            at_key_there.store(false, Ordering::SeqCst);
+            let stuck = last.first() != Some(&wire::SIGN_RESPONSE) && started.elapsed() >= held;
+            let_go(&signer_state, &at_key_there, &ended_there);
+            if stuck {
+                restart_agent(&signer_state);
+            }
             let quick = started.elapsed() < QUICK_REFUSAL;
             if last.first() == Some(&wire::SIGN_RESPONSE)
                 || !quick
@@ -176,28 +201,51 @@ impl Signer {
     }
 }
 
-/// Ends a request's sign that is still at the key: restarts the agent, in the background and with
-/// no sign sent meanwhile, notes which request holds the key, and tells the owner.
-pub(crate) fn end_stuck_sign(state: &Arc<State>, command: &str) {
-    let signer = &state.signer;
-    // No sign goes to the agent until the restart is done, so the restart can never kill the
-    // next request's sign.
-    signer.resetting.store(true, Ordering::SeqCst);
-    let s = Arc::clone(state);
-    std::thread::spawn(move || {
-        (s.deps.reset_signer)();
-        if let Ok(mut u) = s.signer.reloading_until.lock() {
-            *u = Some(Instant::now() + RELOAD_GRACE);
-        }
-        s.signer.resetting.store(false, Ordering::SeqCst);
-    });
-    if let Ok(mut h) = signer.key_held.lock() {
-        *h = Some((command.to_owned(), Instant::now() + crate::KEY_WAIT));
+/// Called when a sign comes back from the agent: it is no longer at the key. If its request
+/// had ended, the key has let go of the cancelled touch, so the "still waiting" notice closes.
+/// Under `key_held`'s lock, so it cannot cross [`hold_key`].
+fn let_go(state: &State, at_key: &AtomicBool, ended: &AtomicBool) {
+    let Ok(mut held) = state.signer.key_held.lock() else {
+        return;
+    };
+    at_key.store(false, Ordering::SeqCst);
+    if ended.load(Ordering::SeqCst) && held.take().is_some() {
+        (state.deps.log)("the key let go of the cancelled sign");
+        (state.deps.clear_notice)();
     }
+}
+
+/// A request ended while its sign may still be at the key: if it is, note which request holds
+/// the key and tell the owner. `true` when it was.
+pub(crate) fn hold_key(state: &State, asked: &KeyAsk, command: &str) -> bool {
+    let Ok(mut held) = state.signer.key_held.lock() else {
+        return false;
+    };
+    if !asked.at_key.load(Ordering::SeqCst) {
+        return false;
+    }
+    *held = Some((command.to_owned(), Instant::now() + crate::KEY_WAIT));
     (state.deps.notify)(
         "Security key still waiting",
         &crate::card::still_waiting_body(command),
     );
+    true
+}
+
+/// Restarts a dedicated agent that never answered a sign; no sign is sent meanwhile, since the
+/// caller holds the signing turn.
+fn restart_agent(state: &State) {
+    (state.deps.log)("the dedicated agent never answered; restarting it");
+    state.signer.resetting.store(true, Ordering::SeqCst);
+    (state.deps.reset_signer)();
+    if let Ok(mut u) = state.signer.reloading_until.lock() {
+        *u = Some(Instant::now() + RELOAD_GRACE);
+    }
+    state.signer.resetting.store(false, Ordering::SeqCst);
+    if let Ok(mut held) = state.signer.key_held.lock() {
+        *held = None;
+    }
+    (state.deps.clear_notice)();
 }
 
 /// A request was signed: the key is free and any still-waiting notice is out of date.

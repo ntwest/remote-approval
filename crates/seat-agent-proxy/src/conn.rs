@@ -265,8 +265,9 @@ fn wait_for_key(
 }
 
 /// The answer for a request whose card has closed: the signature only when the agent signed and
-/// the card stopped for it. A refused request whose sign is still at the key resets the agent;
-/// the key itself keeps waiting for that touch, so the owner is told and later cards say so.
+/// the card stopped for it. A refused request whose sign is still at the key leaves that sign to
+/// the key: the owner is told the key still waits, later cards say so, and the notice closes
+/// when the key lets go.
 fn finish(
     state: &Arc<State>,
     asked: &KeyAsk,
@@ -276,9 +277,8 @@ fn finish(
 ) -> Vec<u8> {
     let log = state.deps.log;
     let signed = answer.filter(|a| a.first() == Some(&wire::SIGN_RESPONSE));
-    if signed.is_none() && asked.at_key.load(Ordering::SeqCst) {
-        log("ending the sign still at the key");
-        signer::end_stuck_sign(state, command);
+    if signed.is_none() && signer::hold_key(state, asked, command) {
+        log("the key still waits for the cancelled sign");
     } else if signed.is_some() {
         signer::note_signed(state);
     }
