@@ -79,6 +79,30 @@ fn payload_matches_contract_examples() {
     assert_eq!(got, example("close.json"));
 }
 
+#[test]
+fn pin_payload_matches_contract_example() {
+    let card = Card {
+        title: "Sign in to omarchy-basement".to_owned(),
+        subtitle: "ssh from this seat".to_owned(),
+        command: "ssh omarchy-basement".to_owned(),
+        state: CardState::Pin { tries: Some(7) },
+        rows: vec![row("Key", "id_ed25519_sk_yk1", RowKind::Trusted)],
+        deadline_unix: 1_800_000_020,
+        held_by: None,
+        pin: Some(PinPrompt {
+            socket: "/run/user/1000/remote-approval/pin/p1p2p3p4p5p6.sock".into(),
+            helper: "/home/user/.local/lib/remote-approval/card-pin".into(),
+        }),
+    };
+    let got: serde_json::Value = serde_json::from_str(&payload(
+        &card,
+        "p1p2p3p4p5p6",
+        "/run/user/1000/remote-approval/cards/r.p1p2p3p4p5p6",
+    ))
+    .expect("json");
+    assert_eq!(got, example("pin.json"));
+}
+
 /// A fake shell: records payloads, and answers a `show` by writing `answer` into the reply FIFO.
 struct FakeShell {
     answer: Option<&'static str>,
