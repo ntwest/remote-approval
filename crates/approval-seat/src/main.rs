@@ -179,20 +179,44 @@ fn drop_closed_panes(dir: &Path) {
     }
 }
 
+/// How long `herdr pane list` may take before the command gives up asking.
+const HERDR_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The open herdr panes, or `None` when herdr cannot say: missing, failing, stuck past
+/// `HERDR_WAIT`, or answering with panes but no readable ids.
 fn open_panes() -> Option<Vec<String>> {
-    let out = Command::new("herdr")
+    use std::io::Read;
+    let mut child = Command::new("herdr")
         .args(["pane", "list"])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    Some(
-        v["result"]["panes"]
-            .as_array()?
-            .iter()
-            .filter_map(|p| p["pane_id"].as_str().map(str::to_owned))
-            .collect(),
-    )
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Read on a thread, so a large answer cannot fill the pipe while we wait.
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
+    let Ok(out) = rx.recv_timeout(HERDR_WAIT) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    if !child.wait().is_ok_and(|s| s.success()) {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out).ok()?;
+    let panes = v["result"]["panes"].as_array()?;
+    let ids: Vec<String> = panes
+        .iter()
+        .filter_map(|p| p["pane_id"].as_str().map(str::to_owned))
+        .collect();
+    if ids.is_empty() && !panes.is_empty() {
+        return None;
+    }
+    Some(ids)
 }

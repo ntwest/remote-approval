@@ -166,3 +166,26 @@ fn no_arguments_prints_usage() {
         err(&o)
     );
 }
+
+#[test]
+fn herdr_output_without_pane_ids_drops_nothing() {
+    let e = Env::new().with_herdr(r#"printf '%s' '{"result":{"panes":[{"id":"w1:p1"}]}}'"#);
+    assert!(e.run(Some("w1:p9"), &["use", "main"]).status.success());
+    let _ = e.run(None, &["show"]);
+    assert!(exists(&e.choices(), "pane-w1:p9"));
+}
+
+#[test]
+fn a_stuck_herdr_does_not_hang_the_command() {
+    let e = Env::new().with_herdr("exec sleep 30");
+    // herdr is only asked once a pane choice exists.
+    assert!(e.run(Some("w1:p9"), &["use", "main"]).status.success());
+    let start = std::time::Instant::now();
+    let o = e.run(None, &["use", "main", "--all"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+}

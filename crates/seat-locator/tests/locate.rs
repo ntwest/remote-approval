@@ -164,13 +164,33 @@ fn inside_a_herdr_pane_the_ssh_session_is_not_used() {
 }
 
 #[test]
-fn a_bad_pane_id_is_no_pane() {
+fn a_bad_pane_id_is_no_pane_but_still_inside_herdr() {
     let d = dirs();
     ssh_tree(&d.proc_root, Some("../../etc"));
     let r = requester(&d.proc_root, 4300);
     assert_eq!(r.pane, None);
-    // With no pane, the SSH session counts.
-    assert_eq!(go(&d, 1000, "100.64.0.10").expect("a seat").seat, "main");
+    assert!(r.in_herdr);
+    // Inside herdr the SSH session never counts, even when the pane id is unusable.
+    assert_eq!(go(&d, 1000, "100.64.0.10"), None);
+}
+
+#[test]
+fn a_requester_that_cleared_its_environment_is_still_inside_herdr() {
+    let d = dirs();
+    // The pane's shell carries the pane id; pkexec under `env -i` does not.
+    proc_entry(&d.proc_root, 1, 0, "systemd", None);
+    proc_entry(&d.proc_root, LEADER, 1, "sshd-session", None);
+    proc_entry(&d.proc_root, 4100, LEADER, "sshd-session", None);
+    proc_entry(&d.proc_root, 4200, 4100, "bash", Some("w1:p1"));
+    proc_entry(&d.proc_root, 4300, 4200, "pkexec", None);
+    let r = requester(&d.proc_root, 4300);
+    assert!(r.in_herdr);
+    assert_eq!(
+        r.pane,
+        Scope::pane("w1:p1"),
+        "the nearest pane id counts for choices"
+    );
+    assert_eq!(go(&d, 1000, "100.64.0.10"), None);
 }
 
 #[test]

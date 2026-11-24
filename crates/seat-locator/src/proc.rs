@@ -14,8 +14,11 @@ const MAX_ANCESTORS: usize = 64;
 /// The requester as the locator needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Requester {
-    /// From `HERDR_PANE_ID` in its environment, if valid.
+    /// The nearest valid `HERDR_PANE_ID` in its own or an ancestor's environment, for choices.
     pub pane: Option<Scope>,
+    /// Whether it or any ancestor has a `HERDR_PANE_ID` at all, valid or not. A tool can clear its
+    /// own environment, but the pane's shell above it still carries the id.
+    pub in_herdr: bool,
     /// The requester's pid, then each parent's, up to 64, stopping before pid 1.
     pub ancestors: Vec<u32>,
 }
@@ -33,8 +36,10 @@ pub fn requester(proc_root: &Path, pid: u32) -> Requester {
         }
         ancestors.push(parent);
     }
+    let ids: Vec<Option<String>> = ancestors.iter().map(|&p| pane_var(proc_root, p)).collect();
     Requester {
-        pane: pane_of(proc_root, pid),
+        pane: ids.iter().flatten().find_map(|id| Scope::pane(id)),
+        in_herdr: ids.iter().any(Option::is_some),
         ancestors,
     }
 }
@@ -47,12 +52,12 @@ fn parent_of(proc_root: &Path, pid: u32) -> Option<u32> {
     rest.split_whitespace().nth(1)?.parse().ok()
 }
 
-fn pane_of(proc_root: &Path, pid: u32) -> Option<Scope> {
+/// The raw `HERDR_PANE_ID` value in `pid`'s environment, if the variable is there at all.
+fn pane_var(proc_root: &Path, pid: u32) -> Option<String> {
     let file = std::fs::File::open(proc_root.join(pid.to_string()).join("environ")).ok()?;
     let mut env = Vec::new();
     file.take(MAX_ENVIRON).read_to_end(&mut env).ok()?;
     env.split(|&b| b == 0)
         .find_map(|v| v.strip_prefix(b"HERDR_PANE_ID="))
-        .and_then(|v| std::str::from_utf8(v).ok())
-        .and_then(Scope::pane)
+        .map(|v| String::from_utf8_lossy(v).into_owned())
 }

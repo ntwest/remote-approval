@@ -70,7 +70,7 @@ pub fn locate(
             source: Source::All,
         });
     }
-    if r.pane.is_some() {
+    if r.in_herdr {
         return None;
     }
     let session = r.ancestors.iter().find_map(|pid| {
