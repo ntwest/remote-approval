@@ -156,12 +156,30 @@ fn herdr_missing_drops_nothing() {
 }
 
 #[test]
-fn no_arguments_prints_usage() {
+fn no_arguments_shows() {
     let e = Env::new();
     let o = e.run(None, &[]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).contains("everything: auto"), "{}", out(&o));
+}
+
+#[test]
+fn a_bare_seat_name_sets_it() {
+    let e = Env::new();
+    assert!(e.run(None, &["main", "--all"]).status.success());
+    assert!(out(&e.run(None, &[])).contains("everything: main,"));
+    assert!(e.run(None, &["auto", "--all"]).status.success());
+    assert!(out(&e.run(None, &[])).contains("everything: auto"));
+}
+
+#[test]
+fn a_bad_option_prints_usage() {
+    let e = Env::new();
+    let o = e.run(None, &["--bogus"]);
     assert_eq!(o.status.code(), Some(2));
     assert!(
-        err(&o).contains("usage: approval-seat use <seat|auto> [--all] [--for <duration>] | show"),
+        err(&o)
+            .contains("usage: approval-seat [use] <seat|auto> [--all] [--for <duration>] | show"),
         "{}",
         err(&o)
     );

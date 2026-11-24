@@ -1,5 +1,6 @@
-//! approval-seat use <seat|auto> [--all] [--for <duration>] | show
+//! approval-seat [use] <seat|auto> [--all] [--for <duration>] | show
 //!
+//! With no arguments it shows the choices; a bare seat name means `use`.
 //! Sets which seat approves this host's root requests: for the herdr pane it runs in (from
 //! `HERDR_PANE_ID`), or with `--all` for everything. `auto` clears the choice. A choice lasts 8
 //! hours without use unless `--for` says otherwise. `show` lists the choices with their time
@@ -11,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use seat_choice::{DEFAULT_IDLE_SECS, Scope, live_seat, load, parse_duration, store, used_unix};
 
-const USAGE: &str = "usage: approval-seat use <seat|auto> [--all] [--for <duration>] | show";
+const USAGE: &str = "usage: approval-seat [use] <seat|auto> [--all] [--for <duration>] | show";
 
 struct Paths {
     choices: PathBuf,
@@ -40,10 +41,12 @@ fn main() -> ExitCode {
     drop_closed_panes(&paths.choices);
     match args.first().map(String::as_str) {
         Some("use") => set(&paths, pane, &args[1..]),
-        Some("show") if args.len() == 1 => {
+        None | Some("show") if args.len() <= 1 => {
             show(&paths, pane.as_ref());
             ExitCode::SUCCESS
         }
+        // A bare seat name is `use`, so `/seat main` can pass its arguments straight through.
+        Some(first) if !first.starts_with('-') => set(&paths, pane, &args),
         _ => fail(USAGE),
     }
 }
