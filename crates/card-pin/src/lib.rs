@@ -1,9 +1,13 @@
 //! `card-pin`: what the auth card runs on its PIN socket. `fetch` prints the card's text, as
 //! the key service sends it; `send` reads the PIN from stdin and hands it to the service.
 //!
-//! Each first checks the far end of the socket: this user, running the installed key service.
-//! A failed check prints `untrusted` and exits 3, having sent nothing and read no PIN. The PIN
-//! goes from stdin into a locked buffer, read unbuffered, and from there only to the socket.
+//! Each first checks the far end of the socket: this user's process, and the main process of
+//! the key service's user unit. A failed check prints `untrusted` and exits 3, having sent
+//! nothing and read no PIN. The PIN goes from stdin into a locked buffer, read unbuffered, and
+//! from there only to the socket.
+//!
+//! The service is not checked by its program file: it makes itself non-dumpable, so the kernel
+//! hides its `/proc/<pid>/exe` link from every other process, even the same user's.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -24,27 +28,32 @@ const WAIT: Duration = Duration::from_secs(5);
 /// The longest card text read.
 const LONGEST_TEXT: u64 = 64 * 1024;
 
-/// Whether the far end of `stream` is this user's process running the program at `service`.
+/// Where the key service's pid comes from: its unit's main pid, or `None` when that cannot be
+/// learned.
+pub type ServicePid<'a> = &'a dyn Fn() -> Option<i32>;
+
+/// Whether the far end of `stream` is this user's process with the pid `service_pid` gives.
+/// No pid, or pid 0 (the unit is not running), is never the service.
 #[must_use]
-pub fn is_service(stream: &UnixStream, service: &Path) -> bool {
+pub fn is_service(stream: &UnixStream, service_pid: ServicePid) -> bool {
     let Ok(cred) = rustix::net::sockopt::socket_peercred(stream) else {
         return false;
     };
     if cred.uid != rustix::process::getuid() {
         return false;
     }
-    let Ok(want) = std::fs::canonicalize(service) else {
+    // Asked after the connection, so it names the service the socket now belongs to.
+    let Some(main) = service_pid().filter(|&p| p > 0) else {
         return false;
     };
-    let pid = cred.pid.as_raw_nonzero().get();
-    std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe == want)
+    cred.pid.as_raw_nonzero().get() == main
 }
 
-/// A connection to `socket`, once its far end is the service at `service`; `Err` is the exit
-/// code, with `untrusted` printed to `out` for a failed check.
-fn connect(socket: &Path, service: &Path, out: &mut impl Write) -> Result<UnixStream, u8> {
+/// A connection to `socket`, once its far end is the service; `Err` is the exit code, with
+/// `untrusted` printed to `out` for a failed check.
+fn connect(socket: &Path, service_pid: ServicePid, out: &mut impl Write) -> Result<UnixStream, u8> {
     let stream = UnixStream::connect(socket).map_err(|_| FAILED)?;
-    if !is_service(&stream, service) {
+    if !is_service(&stream, service_pid) {
         // The exit code says it too, should the line not get out.
         let _ = writeln!(out, "untrusted");
         return Err(UNTRUSTED);
@@ -54,10 +63,10 @@ fn connect(socket: &Path, service: &Path, out: &mut impl Write) -> Result<UnixSt
     Ok(stream)
 }
 
-/// Prints to `out` the card text the service at `service` sends on `socket`: one line of JSON.
+/// Prints to `out` the card text the service sends on `socket`: one line of JSON.
 #[must_use]
-pub fn fetch(socket: &Path, service: &Path, out: &mut impl Write) -> u8 {
-    let mut stream = match connect(socket, service, out) {
+pub fn fetch(socket: &Path, service_pid: ServicePid, out: &mut impl Write) -> u8 {
+    let mut stream = match connect(socket, service_pid, out) {
         Ok(s) => s,
         Err(code) => return code,
     };
@@ -75,11 +84,16 @@ pub fn fetch(socket: &Path, service: &Path, out: &mut impl Write) -> u8 {
     OK
 }
 
-/// Reads one PIN line from `pin_from` and sends it to the service at `service` on `socket`.
-/// Succeeds once the service says it took it.
+/// Reads one PIN line from `pin_from` and sends it to the service on `socket`. Succeeds once
+/// the service says it took it.
 #[must_use]
-pub fn send(socket: &Path, service: &Path, pin_from: &mut impl Read, out: &mut impl Write) -> u8 {
-    let mut stream = match connect(socket, service, out) {
+pub fn send(
+    socket: &Path,
+    service_pid: ServicePid,
+    pin_from: &mut impl Read,
+    out: &mut impl Write,
+) -> u8 {
+    let mut stream = match connect(socket, service_pid, out) {
         Ok(s) => s,
         Err(code) => return code,
     };

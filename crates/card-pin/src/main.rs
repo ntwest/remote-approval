@@ -1,16 +1,38 @@
 //! `card-pin fetch <socket>` | `card-pin send <socket>`: the auth card's PIN helper. The only
-//! service it trusts is `$HOME/.local/lib/remote-approval/seat-agent-proxy`; nothing on the
-//! command line or in the environment other than `HOME` changes that. Exit codes: 0 done,
-//! 1 failed, 2 usage, 3 untrusted.
+//! service it trusts is the main process of the user unit `remote-approval-proxy.service`, as
+//! `/usr/bin/systemctl --user` reports it; nothing on the command line or in the environment
+//! changes the unit or the query. Exit codes: 0 done, 1 failed, 2 usage, 3 untrusted.
 
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::AsFd;
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
 
-use card_pin::{FAILED, UNTRUSTED, USAGE, fetch, send};
+use card_pin::{FAILED, USAGE, fetch, send};
+
+/// The key service unit's main pid; `None` for any failure. Run with only what reaching the
+/// user's service manager needs from the environment, so no other variable can steer it.
+fn main_pid() -> Option<i32> {
+    let mut query = Command::new("/usr/bin/systemctl");
+    query
+        .args(["--user", "show", "--property=MainPID", "--value"])
+        .arg(layout::PROXY_UNIT)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    for var in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+        if let Some(value) = std::env::var_os(var) {
+            query.env(var, value);
+        }
+    }
+    let out = query.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok()
+}
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -20,19 +42,11 @@ fn main() -> ExitCode {
     };
     let socket = Path::new(socket);
     let mut out = std::io::stdout().lock();
-    // Without a home there is no installed service to check against.
-    let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) else {
-        let _ = writeln!(out, "untrusted");
-        return ExitCode::from(UNTRUSTED);
-    };
-    let service = PathBuf::from(home)
-        .join(layout::USER_LIB_SUBDIR)
-        .join(layout::SEAT_AGENT_PROXY_BIN);
     let code = match command.to_str() {
-        Some("fetch") => fetch(socket, &service, &mut out),
+        Some("fetch") => fetch(socket, &main_pid, &mut out),
         // Stdin as a plain file: Rust's own stdin would keep a buffered copy of the PIN.
         Some("send") => match std::io::stdin().as_fd().try_clone_to_owned() {
-            Ok(fd) => send(socket, &service, &mut File::from(fd), &mut out),
+            Ok(fd) => send(socket, &main_pid, &mut File::from(fd), &mut out),
             Err(_) => FAILED,
         },
         _ => {
