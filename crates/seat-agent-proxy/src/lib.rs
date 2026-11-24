@@ -9,6 +9,7 @@
 //! the agent is free for the next request. Key listings are answered from the last good listing
 //! while the agent is busy at the key, since `ssh-agent` answers nothing else then.
 
+mod binds;
 mod card;
 mod conn;
 mod lock;

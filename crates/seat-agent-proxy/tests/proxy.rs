@@ -11,6 +11,16 @@ use classify::testkit::{fingerprint, host_blob};
 use seat_agent_proxy::{Deps, Limits, LockState, SeatQueue, Turn, serve};
 use trust::testkit::SoftSkKey;
 
+/// Every proxy log line from every test in this binary.
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn logged(what: &str) -> bool {
+    LOG.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|l| l.contains(what))
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -273,7 +283,11 @@ fn rig_touch(
         shell: shell.clone(),
         queue: queue.clone(),
         lock: lock.clone(),
-        log: |_| {},
+        log: |line| {
+            LOG.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(line.to_owned());
+        },
         reset_signer: Arc::new(move || {
             reset_count.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(reset_takes.load(Ordering::SeqCst)));
@@ -1063,4 +1077,274 @@ fn a_withdrawn_request_in_the_queue_never_shows_a_card() {
     // Its pending slot is free again.
     let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
     assert_eq!(reply[0], 14);
+}
+
+// Onward logins.
+
+const SK: &str = "sk-ssh-ed25519@openssh.com";
+
+fn host(n: u8) -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[n; 32])
+}
+
+/// A session-bind for host `k` with the forwarding flag given.
+fn bind_as(k: &ed25519_dalek::SigningKey, sid: &[u8], forwarding: bool) -> Vec<u8> {
+    let mut body = vec![wire::EXTENSION];
+    body.extend(classify::testkit::session_bind_with(
+        k, sid, sid, forwarding,
+    ));
+    body
+}
+
+/// The data `ssh` signs to log in as ntw with the rig's key on session `sid` to host `dest`.
+fn login_data(r: &Rig, sid: &[u8], dest: &ed25519_dalek::SigningKey) -> Vec<u8> {
+    classify::testkit::userauth(
+        sid,
+        "ntw",
+        SK,
+        &r.key.public().to_bytes().expect("blob"),
+        Some(&host_blob(dest)),
+    )
+}
+
+/// Names hosts in the rig's `known_hosts`.
+fn name_hosts(r: &Rig, hosts: &[(&str, &ed25519_dalek::SigningKey)]) {
+    let mut text = String::new();
+    for (name, k) in hosts {
+        let key = ssh_key::PublicKey::from_bytes(&host_blob(k)).expect("key");
+        let line = key.to_openssh().expect("openssh");
+        text.push_str(name);
+        text.push(' ');
+        text.push_str(&line);
+        text.push('\n');
+    }
+    std::fs::write(r.tmp.path().join("known_hosts"), text).expect("known_hosts");
+}
+
+/// A connection as an onward `ssh` makes it: the seat's bind to B, then B's bind to `dest`.
+fn onward(r: &Rig, b: &ed25519_dalek::SigningKey, dest: &ed25519_dalek::SigningKey) -> UnixStream {
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(send(&s, &bind_as(b, b"sid-ab", true)), vec![6]);
+    assert_eq!(send(&s, &bind_as(dest, b"sid-bc", false)), vec![6]);
+    s
+}
+
+fn first_card(r: &Rig) -> serde_json::Value {
+    r.shell
+        .seen
+        .lock()
+        .expect("lock")
+        .iter()
+        .find(|v| v["action"] == "show")
+        .cloned()
+        .expect("card")
+}
+
+#[test]
+fn an_onward_login_shows_a_login_card_and_signs_on_touch() {
+    let r = rig(None, 0, limits());
+    let (b, c) = (host(1), host(2));
+    name_hosts(&r, &[("legion", &b), ("laptop", &c)]);
+    let s = onward(&r, &b, &c);
+    let reply = send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c)));
+    assert_eq!(reply[0], 14, "signed");
+    assert_eq!(r.signs.load(Ordering::SeqCst), 1);
+    let card = first_card(&r);
+    assert_eq!(card["title"], "Log in to laptop as ntw", "{card}");
+    assert_eq!(card["subtitle"], "asked from legion", "{card}");
+    assert_eq!(card["command"], "ssh ntw@laptop", "{card}");
+    assert_eq!(card["rows"][0]["kind"], "trusted", "{card}");
+}
+
+#[test]
+fn a_login_without_a_bind_is_refused_without_a_card() {
+    let r = rig(None, 0, limits());
+    let data = login_data(&r, b"sid-bc", &host(2));
+    assert_eq!(ask(&r, &sign_request(&r.key, &data)), vec![5]);
+    assert_eq!(shows(&r), 0);
+}
+
+#[test]
+fn escape_on_a_login_card_answers_28() {
+    let r = rig(Some("CANCEL"), 50, limits());
+    let (b, c) = (host(1), host(2));
+    let s = onward(&r, &b, &c);
+    assert_eq!(
+        send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c))),
+        vec![wire::REFUSED_BY_OWNER]
+    );
+}
+
+#[test]
+fn a_login_to_an_unknown_host_warns() {
+    let r = rig(None, 0, limits());
+    let (b, c) = (host(1), host(3));
+    name_hosts(&r, &[("legion", &b)]);
+    let s = onward(&r, &b, &c);
+    let _ = send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c)));
+    let card = first_card(&r);
+    let fp = fingerprint(&c);
+    assert_eq!(card["title"], format!("Log in to {fp} as ntw"), "{card}");
+    assert_eq!(card["rows"][0]["kind"], "warning", "{card}");
+    assert!(
+        card["rows"][0]["value"]
+            .as_str()
+            .is_some_and(|v| v.contains("unverified host key")),
+        "{card}"
+    );
+}
+
+#[test]
+fn binds_past_eight_are_refused() {
+    let r = rig(None, 0, limits());
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    for i in 0..8u8 {
+        assert_eq!(
+            send(&s, &bind_as(&host(1), &[b's', i], true)),
+            vec![6],
+            "bind {i}"
+        );
+    }
+    // A repeat of one already held takes no place.
+    assert_eq!(send(&s, &bind_as(&host(1), &[b's', 0], true)), vec![6]);
+    assert_eq!(send(&s, &bind_as(&host(1), b"s9", true)), vec![5]);
+}
+
+#[test]
+fn a_bind_after_an_authentication_bind_is_refused() {
+    let r = rig(None, 0, limits());
+    let (b, c) = (host(1), host(2));
+    let s = onward(&r, &b, &c);
+    assert_eq!(send(&s, &bind_as(&host(4), b"sid-cd", false)), vec![5]);
+    assert_eq!(send(&s, &bind_as(&host(4), b"sid-cd", true)), vec![5]);
+    // The same session id with another host key is refused too.
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(send(&s, &bind_as(&b, b"sid-ab", true)), vec![6]);
+    assert_eq!(send(&s, &bind_as(&c, b"sid-ab", true)), vec![5]);
+}
+
+#[test]
+fn a_login_whose_sign_key_differs_from_its_data_is_refused() {
+    let r = rig(None, 0, limits());
+    let (b, c) = (host(1), host(2));
+    let s = onward(&r, &b, &c);
+    let other = SoftSkKey::generate();
+    let data = classify::testkit::userauth(
+        b"sid-bc",
+        "ntw",
+        SK,
+        &other.public().to_bytes().expect("blob"),
+        Some(&host_blob(&c)),
+    );
+    assert_eq!(send(&s, &sign_request(&r.key, &data)), vec![5]);
+    assert_eq!(shows(&r), 0);
+}
+
+/// A session-bind for an ECDSA host key, which this proxy cannot verify.
+fn ecdsa_bind(sid: &[u8], forwarding: bool) -> Vec<u8> {
+    let put = |out: &mut Vec<u8>, b: &[u8]| wire::put_string(out, b).expect("put");
+    let mut key = Vec::new();
+    put(&mut key, b"ecdsa-sha2-nistp256");
+    put(&mut key, b"nistp256");
+    put(&mut key, &[4; 65]);
+    let mut sig = Vec::new();
+    put(&mut sig, b"ecdsa-sha2-nistp256");
+    put(&mut sig, &[1; 72]);
+    let mut body = vec![wire::EXTENSION];
+    put(&mut body, b"session-bind@openssh.com");
+    put(&mut body, &key);
+    put(&mut body, sid);
+    put(&mut body, &sig);
+    body.push(u8::from(forwarding));
+    body
+}
+
+#[test]
+fn a_failed_bind_refuses_logins_and_says_why() {
+    let r = rig(None, 0, limits());
+    let c = host(2);
+    // B's own host key is ECDSA: the seat's bind fails, and the login's bind is C's.
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(send(&s, &ecdsa_bind(b"sid-ab", true)), vec![5]);
+    assert_eq!(send(&s, &bind_as(&c, b"sid-bc", false)), vec![6]);
+    assert_eq!(
+        send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c))),
+        vec![5]
+    );
+    // The destination's host key is ECDSA.
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(send(&s, &bind_as(&host(1), b"sid-ab", true)), vec![6]);
+    assert_eq!(send(&s, &ecdsa_bind(b"sid-bc", false)), vec![5]);
+    assert_eq!(
+        send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c))),
+        vec![5]
+    );
+    assert_eq!(shows(&r), 0);
+    assert!(
+        logged("login on a connection with an unverified hop: host key is not ssh-ed25519"),
+        "the refusal names the failed bind"
+    );
+}
+
+#[test]
+fn a_login_while_locked_is_refused() {
+    let r = rig(None, 0, limits());
+    r.lock.0.store(true, Ordering::SeqCst);
+    let (b, c) = (host(1), host(2));
+    let s = onward(&r, &b, &c);
+    assert_eq!(
+        send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c))),
+        vec![5]
+    );
+    assert_eq!(shows(&r), 0);
+}
+
+#[test]
+fn an_approval_is_refused_while_a_login_holds_the_slot() {
+    let one = Limits {
+        total: 1,
+        ..limits()
+    };
+    let r = rig_touch(None, 0, one, Duration::from_secs(2));
+    let (b, c) = (host(1), host(2));
+    let s = onward(&r, &b, &c);
+    wire::write_message(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c))).expect("send");
+    assert!(
+        within(Duration::from_secs(2), || shows(&r) == 1),
+        "login card"
+    );
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![5]
+    );
+}
+
+#[test]
+fn a_two_hop_login_lists_both_hops() {
+    let r = rig(None, 0, limits());
+    let (legion, basement, asus) = (host(1), host(2), host(5));
+    name_hosts(
+        &r,
+        &[
+            ("legion", &legion),
+            ("basement", &basement),
+            ("asus", &asus),
+        ],
+    );
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(send(&s, &bind_as(&legion, b"sid-ab", true)), vec![6]);
+    assert_eq!(send(&s, &bind_as(&basement, b"sid-bc", true)), vec![6]);
+    assert_eq!(send(&s, &bind_as(&asus, b"sid-cd", false)), vec![6]);
+    let reply = send(&s, &sign_request(&r.key, &login_data(&r, b"sid-cd", &asus)));
+    assert_eq!(reply[0], 14);
+    let card = first_card(&r);
+    assert_eq!(card["title"], "Log in to asus as ntw", "{card}");
+    let hops = card["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["label"] == "Hops")
+        .expect("hops row")
+        .clone();
+    assert_eq!(hops["value"], "legion → basement", "{card}");
 }

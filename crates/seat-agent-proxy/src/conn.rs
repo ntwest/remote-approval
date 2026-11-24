@@ -6,12 +6,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_wire as wire;
 use card_client::{CardState, Reply};
-use classify::{Bound, Kind, KnownHosts, classify, parse_session_bind};
+use classify::{Kind, KnownHosts, classify, login_target};
 
 use std::sync::Arc;
 
 use crate::State;
-use crate::card;
+use crate::binds::Binds;
+use crate::card::{self, Request};
 use crate::signer::{self, KeyAsk, ask_key, list_keys};
 
 /// How long the proxy waits for the next message on an idle connection.
@@ -27,7 +28,7 @@ const CANCEL_IS_TIMEOUT_WITHIN: Duration = Duration::from_millis(1500);
 
 pub fn handle(state: &Arc<State>, stream: &UnixStream) {
     let via = peer_description(stream);
-    let mut bound: Option<Bound> = None;
+    let mut binds = Binds::default();
     // Anything on B can open the socket; one that never speaks must not hold a place for long.
     let mut wait = Duration::from_secs(state.limits.hello_secs);
     loop {
@@ -38,19 +39,18 @@ pub fn handle(state: &Arc<State>, stream: &UnixStream) {
         let reply = match msg.split_first() {
             Some((&wire::REQUEST_IDENTITIES, _)) => list_keys(state, &msg),
             Some((&wire::EXTENSION, payload)) => {
-                if let Ok(b) = parse_session_bind(payload) {
-                    // Only the first bind comes from the seat's own ssh. A later one can be sent
-                    // by anything on B that reaches the socket, for any host it has connected
-                    // to, so it never replaces the first. It still succeeds, so an onward hop's
-                    // ssh keeps working.
-                    bound.get_or_insert(b);
+                let mut name = payload;
+                let is_bind = wire::take_string(&mut name) == Some(b"session-bind@openssh.com");
+                // Every bind is kept, by OpenSSH's rules, so a login can be tied to its host.
+                // An approval's host row still uses only the first, the seat's own ssh's.
+                if is_bind && binds.offer(payload, state.deps.log) {
                     vec![wire::SUCCESS]
                 } else {
                     vec![wire::FAILURE]
                 }
             }
             Some((&wire::SIGN_REQUEST, payload)) => {
-                sign(state, stream, &msg, payload, bound.as_ref(), &via)
+                sign(state, stream, &msg, payload, &binds, &via)
             }
             _ => vec![wire::FAILURE],
         };
@@ -74,30 +74,18 @@ fn sign(
     stream: &UnixStream,
     msg: &[u8],
     payload: &[u8],
-    bound: Option<&Bound>,
+    binds: &Binds,
     via: &str,
 ) -> Vec<u8> {
     let log = state.deps.log;
     let mut r = payload;
-    let (Some(_key), Some(data)) = (wire::take_string(&mut r), wire::take_string(&mut r)) else {
+    let (Some(key), Some(data)) = (wire::take_string(&mut r), wire::take_string(&mut r)) else {
         return vec![wire::FAILURE];
-    };
-    let challenge = match classify(data) {
-        Kind::Approval(c) => c,
-        Kind::Refuse(why) => {
-            log(&format!("refused: {why}"));
-            return vec![wire::FAILURE];
-        }
-        Kind::Login(_) => {
-            log("refused: SSH login; not supported yet");
-            return vec![wire::FAILURE];
-        }
     };
     let now = unix_now();
-    if now >= challenge.expires_unix {
-        log("refused: challenge expired");
+    let Some(request) = checked_request(data, key, binds, now, log) else {
         return vec![wire::FAILURE];
-    }
+    };
     if state.deps.lock.locked() {
         log("refused: seat locked");
         return vec![wire::FAILURE];
@@ -109,15 +97,13 @@ fn sign(
     }
     let _pending = Pending(state);
 
-    let secs_left = challenge
-        .expires_unix
-        .saturating_sub(now)
-        .min(state.limits.card_secs);
+    let secs_left = match &request {
+        Request::Approval(c) => c.expires_unix.saturating_sub(now),
+        Request::Login(..) => state.limits.card_secs,
+    }
+    .min(state.limits.card_secs);
     let deadline = Instant::now() + Duration::from_secs(secs_left);
-    let label = format!(
-        "Approve {}@{}: {}",
-        challenge.user, challenge.host_key_fingerprint, challenge.program
-    );
+    let label = card::label(&request);
     let asker_here = || !peer_gone(stream);
     let Some(_turn) = state.deps.queue.take(&label, deadline, &asker_here) else {
         log(if asker_here() {
@@ -134,7 +120,7 @@ fn sign(
 
     let known =
         KnownHosts::parse(&std::fs::read_to_string(&state.deps.known_hosts).unwrap_or_default());
-    let card = card::build(&challenge, bound, &known, via, deadline);
+    let card = card::build(&request, binds.first_hop(), &known, via, deadline);
     let shell = state.deps.shell.as_ref();
     let Ok(mut shown) = card_client::open(shell, &state.deps.runtime_dir, &card) else {
         log("refused: card could not be shown");
@@ -176,6 +162,50 @@ fn sign(
         r => r,
     };
     finish(state, &asked, answer, reply, &card.command)
+}
+
+/// The request in sign data `data` for key blob `key`, once it may be shown: an approval still
+/// valid at `now`, or a login tied to a verified host on this connection. `None` is logged.
+fn checked_request(
+    data: &[u8],
+    key: &[u8],
+    binds: &Binds,
+    now: u64,
+    log: fn(&str),
+) -> Option<Request> {
+    Some(match classify(data) {
+        Kind::Approval(c) => {
+            if now >= c.expires_unix {
+                log("refused: challenge expired");
+                return None;
+            }
+            Request::Approval(c)
+        }
+        Kind::Login(l) => {
+            if let Some(why) = binds.failed {
+                log(&format!(
+                    "refused: login on a connection with an unverified hop: {why}"
+                ));
+                return None;
+            }
+            let target = match login_target(&l, &binds.list) {
+                Ok(t) => t,
+                Err(why) => {
+                    log(&format!("refused: {why}"));
+                    return None;
+                }
+            };
+            if key != l.key_blob.as_slice() {
+                log("refused: the login names another key than the one asked to sign");
+                return None;
+            }
+            Request::Login(l, target)
+        }
+        Kind::Refuse(why) => {
+            log(&format!("refused: {why}"));
+            return None;
+        }
+    })
 }
 
 /// Waits for the card's answer, the agent's, or a lock. The card says the key is busy while the

@@ -4,32 +4,115 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use approval_msg::Challenge;
 use card_client::{Card, CardState, Row, RowKind};
-use classify::{Bound, HostKind, KnownHosts, host_name};
+use classify::{Bound, HostKind, KnownHosts, Login, Target, host_name};
 
 use crate::KEY_TOUCH_SECS;
 
-/// The card for `c`, open until `deadline`. Every card opens asking for the touch. It says the
-/// key is busy only once the key has refused this request's sign, so it never calls a touch
-/// harmless while that sign may be waiting at the key.
+/// What a forwarded connection asks the seat to sign, once classified and checked.
+pub(crate) enum Request {
+    Approval(Box<Challenge>),
+    Login(Box<Login>, Target),
+}
+
+/// The label for the seat's turn queue.
+pub(crate) fn label(r: &Request) -> String {
+    match r {
+        Request::Approval(c) => format!(
+            "Approve {}@{}: {}",
+            c.user, c.host_key_fingerprint, c.program
+        ),
+        Request::Login(l, t) => format!("Log in as {} to {}", l.user, fingerprint(&t.destination)),
+    }
+}
+
+/// The card for `r`, open until `deadline`. `bound` is the seat's own bind to the first hop.
+/// Every card opens asking for the touch. It says the key is busy only once the key has
+/// refused this request's sign, so it never calls a touch harmless while that sign may be
+/// waiting at the key.
 pub(crate) fn build(
-    c: &Challenge,
+    r: &Request,
     bound: Option<&Bound>,
     known: &KnownHosts,
     via: &str,
     deadline: Instant,
 ) -> Card {
-    let host = host_name(c, bound, known).name;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    // Rounded up, so the plugin's own deadline never comes before the proxy's.
+    let deadline_unix = now + deadline.saturating_duration_since(Instant::now()).as_secs() + 1;
+    match r {
+        Request::Approval(c) => Card {
+            title: format!("Approve root on {}", host_name(c, bound, known).name),
+            subtitle: format!("as {} (uid {})", c.user, c.uid),
+            command: c.argv.join(" "),
+            state: CardState::Touch,
+            rows: rows(c, bound, known, via),
+            deadline_unix,
+            held_by: None,
+        },
+        Request::Login(l, t) => login_card(l, t, known, via, deadline_unix),
+    }
+}
+
+fn fingerprint(k: &ssh_key::PublicKey) -> String {
+    k.fingerprint(ssh_key::HashAlg::Sha256).to_string()
+}
+
+/// A host's name from `known_hosts`, else its fingerprint.
+fn host_label(k: &ssh_key::PublicKey, known: &KnownHosts) -> (String, bool) {
+    let fp = fingerprint(k);
+    match known.name(&fp) {
+        Some(name) => (name, true),
+        None => (fp, false),
+    }
+}
+
+/// The card for an onward login: "Log in to <destination> as <user>, asked from <first hop>".
+fn login_card(l: &Login, t: &Target, known: &KnownHosts, via: &str, deadline_unix: u64) -> Card {
+    let row = |label: &str, value: String, kind| Row {
+        label: label.to_owned(),
+        value,
+        kind,
+    };
+    let (dest, named) = host_label(&t.destination, known);
+    let dest_kind = if named {
+        RowKind::Trusted
+    } else {
+        RowKind::Warning
+    };
+    let hops: Vec<String> = t.hops.iter().map(|h| host_label(h, known).0).collect();
+    let first = hops
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "this seat".to_owned());
+    let key = ssh_key::PublicKey::from_bytes(&l.key_blob)
+        .map_or_else(|_| l.algorithm.clone(), |k| fingerprint(&k));
+    let mut rows = vec![
+        row(
+            "Destination",
+            if named {
+                dest.clone()
+            } else {
+                format!("unverified host key {dest}")
+            },
+            dest_kind,
+        ),
+        row("Destination key", fingerprint(&t.destination), dest_kind),
+        row("User", l.user.clone(), RowKind::Reported),
+        row("Key", key, RowKind::Reported),
+    ];
+    if !hops.is_empty() {
+        rows.push(row("Hops", hops.join(" → "), RowKind::Observed));
+    }
+    rows.push(row("Via", via.to_owned(), RowKind::Observed));
     Card {
-        title: format!("Approve root on {host}"),
-        subtitle: format!("as {} (uid {})", c.user, c.uid),
-        command: c.argv.join(" "),
+        title: format!("Log in to {dest} as {}", l.user),
+        subtitle: format!("asked from {first}"),
+        command: format!("ssh {}@{dest}", l.user),
         state: CardState::Touch,
-        rows: rows(c, bound, known, via),
-        // Rounded up, so the plugin's own deadline never comes before the proxy's.
-        deadline_unix: now + deadline.saturating_duration_since(Instant::now()).as_secs() + 1,
+        rows,
+        deadline_unix,
         held_by: None,
     }
 }
