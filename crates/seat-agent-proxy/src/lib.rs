@@ -1,14 +1,17 @@
-//! `seat-agent-proxy`: sits in front of the seat's dedicated `ssh-agent` on the socket SSH
-//! forwards. It passes identity listings through, records each connection's verified
-//! `session-bind`s, and refuses every sign request except an `approval-msg` challenge or an onward
-//! login tied to a verified host. For those it checks the seat is unlocked, takes the seat's turn
-//! and shows a card. Once the plugin reports the card on screen it passes the request to the
-//! dedicated agent: the touch is the approval, and Escape or a lock refuses. One sign reaches the
-//! dedicated agent at a time, so a late touch cannot sign a request that was given up on. A
-//! request that ends while its sign is still at the key leaves that sign to the key: its answer
-//! is thrown away, and when it comes (the release touch, or the key's own timeout) the "still
-//! waiting" notice closes. Key listings are answered from the last good listing while the agent
-//! is busy at the key, since `ssh-agent` answers nothing else then.
+//! `seat-agent-proxy`: the seat's key service, on the socket SSH forwards. It signs with the
+//! security keys itself, through libfido2, using the key handles `seat.toml` lists. It lists
+//! those keys, records each connection's verified `session-bind`s, and refuses every sign
+//! request except an `approval-msg` challenge or an onward login tied to a verified host.
+//!
+//! A sign request goes, in order: the request's own checks; the allowed check, where the key
+//! must be listed for this purpose and, for a login, for this user and destination; the probe,
+//! which needs a plugged key holding the credential; the seat's turn and an unlocked seat; the
+//! card; and, once the plugin reports the card on screen, the sign at the key. The touch is the
+//! approval. Everything before the turn refuses with no turn and no card. Escape, a lock, a
+//! withdrawn request or the deadline cancels the sign at the key. One sign runs per device at a
+//! time. A key that keeps waiting after the cancel is held: its answer is thrown away, and
+//! when it comes (the release touch, or the key's own timeout) the "still waiting" notice
+//! closes.
 
 pub mod auth;
 mod binds;
@@ -18,17 +21,20 @@ pub mod keyops;
 pub mod keys;
 mod lock;
 mod queue;
-mod signer;
 pub mod sksig;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
 
 use card_client::Shell;
+
+use crate::auth::Authenticator;
+use crate::keyops::KeyOps;
+use crate::keys::EnrolledKey;
 
 pub use lock::{HyprlandLock, LockState};
 pub use queue::{AuthTurn, SeatQueue, Turn};
@@ -47,18 +53,11 @@ pub struct Limits {
     pub total: usize,
     /// Seconds a card waits for an answer.
     pub card_secs: u64,
-    /// Seconds a sign is tried for while its card is up; the card ends first.
-    pub sign_secs: u64,
     /// Forwarded connections served at once. Past this a new connection is closed at once, so
     /// anything on B that reaches the socket cannot start threads without limit.
     pub connections: usize,
     /// Seconds a new connection may take to send its first message.
     pub hello_secs: u64,
-    /// Seconds from a sign's start (or `sign_secs`, if longer) after which a sign that has not
-    /// come back gets the agent restarted as stuck. Longer than the key's own wait, so a sign
-    /// whose request ended is heard when the key lets go; longer than a card, so a live card's
-    /// sign is never restarted under it.
-    pub held_secs: u64,
 }
 
 impl Default for Limits {
@@ -66,10 +65,8 @@ impl Default for Limits {
         Self {
             total: 1,
             card_secs: 20,
-            sign_secs: 30,
             connections: 16,
             hello_secs: 30,
-            held_secs: KEY_WAIT.as_secs(),
         }
     }
 }
@@ -80,16 +77,18 @@ pub type Notify = dyn Fn(&str, &str) + Send + Sync;
 /// Everything the proxy talks to.
 #[derive(Clone)]
 pub struct Deps {
-    pub signer: PathBuf,
+    /// The security keys.
+    pub auth: Arc<dyn Authenticator>,
+    /// The keys `seat.toml` lists, replaced on a reload.
+    pub keys: Arc<RwLock<Vec<EnrolledKey>>>,
     pub runtime_dir: PathBuf,
-    /// The seat user's `~/.ssh/known_hosts`, read for each card to name hosts.
+    /// The seat user's `~/.ssh/known_hosts`, read for each request to name hosts: a login's
+    /// destination name is matched against the seat config's `logins`.
     pub known_hosts: PathBuf,
     pub shell: Arc<dyn Shell + Send + Sync>,
     pub queue: Arc<dyn SeatQueue>,
     pub lock: Arc<dyn LockState>,
     pub log: fn(&str),
-    /// Restarts the dedicated agent, which ends a sign still waiting at the key.
-    pub reset_signer: Arc<dyn Fn() + Send + Sync>,
     /// Shows a desktop notification: title, body.
     pub notify: Arc<Notify>,
     /// Closes that notification, if it is still up.
@@ -101,7 +100,7 @@ pub(crate) struct State {
     pub deps: Deps,
     pub limits: Limits,
     pub pending: AtomicUsize,
-    pub signer: signer::Signer,
+    pub keyops: KeyOps,
 }
 
 /// One served connection; frees its place when the thread ends, even by a panic.
@@ -116,11 +115,16 @@ impl Drop for Slot {
 /// Serves forwarded connections on `listener` until it fails, one thread per connection, at most
 /// `limits.connections` at once.
 pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
+    let keyops = KeyOps::new(
+        Arc::clone(&deps.auth),
+        deps.log,
+        Arc::clone(&deps.clear_notice),
+    );
     let state = Arc::new(State {
         deps,
         limits,
         pending: AtomicUsize::new(0),
-        signer: signer::Signer::default(),
+        keyops,
     });
     let live = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
@@ -140,3 +144,21 @@ pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
 }
 
 pub use card::still_waiting_body;
+
+/// Makes this process undumpable and gives it no core file, so a PIN in its memory cannot be
+/// read by another process of the same user through ptrace or `/proc/<pid>/mem`, or end up in a
+/// core dump. `main` calls it first.
+///
+/// # Errors
+///
+/// The kernel's refusal of either setting.
+pub fn harden_process() -> std::io::Result<()> {
+    use rustix::process::{DumpableBehavior, Resource, Rlimit, set_dumpable_behavior, setrlimit};
+    let none = Rlimit {
+        current: Some(0),
+        maximum: Some(0),
+    };
+    setrlimit(Resource::Core, none)?;
+    set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
+    Ok(())
+}

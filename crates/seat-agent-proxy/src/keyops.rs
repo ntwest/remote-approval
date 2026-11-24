@@ -138,17 +138,34 @@ impl KeyOps {
 
     /// A sign came back: the device is free. If its request had ended, the key has let go of
     /// the cancelled touch, so the "still waiting" notice closes. Under `at_key`'s lock, so it
-    /// cannot cross [`KeyOps::hold_key`].
+    /// cannot cross [`KeyOps::hold_key`]. The log and the notice are called after the locks are
+    /// dropped, so neither can wait on them.
     fn let_go(&self, dev: &str, ended: &AtomicBool) {
-        let mut at_key = lock(&self.at_key);
-        at_key.remove(dev);
-        self.device_free.notify_all();
-        let mut held = lock(&self.held);
-        if ended.load(Ordering::SeqCst) && held.as_ref().is_some_and(|h| h.dev == dev) {
-            *held = None;
+        let released = {
+            let mut at_key = lock(&self.at_key);
+            at_key.remove(dev);
+            self.device_free.notify_all();
+            let mut held = lock(&self.held);
+            let released =
+                ended.load(Ordering::SeqCst) && held.as_ref().is_some_and(|h| h.dev == dev);
+            if released {
+                *held = None;
+            }
+            released
+        };
+        if released {
             (self.log)("the key let go of the cancelled sign");
             (self.clear_notice)();
         }
+    }
+
+    /// Whether a sign other than the one whose `ended` flag this is is at the key on `dev`, so
+    /// that one waits behind it.
+    #[must_use]
+    pub fn behind_another(&self, dev: &str, ended: &AtomicBool) -> bool {
+        lock(&self.at_key)
+            .get(dev)
+            .is_some_and(|&at| at != address(ended))
     }
 
     /// The request whose `ended` flag this is has ended: if its sign is still at the key on

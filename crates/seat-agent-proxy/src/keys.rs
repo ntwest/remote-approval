@@ -1,8 +1,11 @@
 //! The security-key handles the seat config names: what the service signs with. A handle file
 //! holds no secret, only the credential id, the application, the flags and the public key.
 
+use std::path::Path;
+use std::sync::{PoisonError, RwLock};
+
 use fido::Credential;
-use machine_config::{KeyEntry, Purposes, SeatConfig, UserHost};
+use machine_config::{KeyEntry, Purposes, SeatConfig, UserHost, load_seat};
 use ssh_key::PrivateKey;
 
 /// The key flag asking for a touch on every signature.
@@ -55,6 +58,27 @@ impl EnrolledKey {
 /// named in the message.
 pub fn load_keys(cfg: &SeatConfig) -> Result<Vec<EnrolledKey>, String> {
     cfg.keys.iter().map(load_key).collect()
+}
+
+/// Reads `seat.toml` at `config` and every key file it names, then puts those keys in `keys`;
+/// `~` in the config is `home`. Returns how many keys were loaded.
+///
+/// # Errors
+///
+/// The config or key file that could not be read or is invalid, named in the message. `keys`
+/// is then left as it was.
+pub fn reload_keys(
+    keys: &RwLock<Vec<EnrolledKey>>,
+    config: &Path,
+    home: &Path,
+) -> Result<usize, String> {
+    let name = config.display();
+    let text = std::fs::read_to_string(config).map_err(|e| format!("{name}: {e}"))?;
+    let seat = load_seat(&text, home).map_err(|e| format!("{name}: {e}"))?;
+    let loaded = load_keys(&seat)?;
+    let count = loaded.len();
+    *keys.write().unwrap_or_else(PoisonError::into_inner) = loaded;
+    Ok(count)
 }
 
 fn load_key(entry: &KeyEntry) -> Result<EnrolledKey, String> {

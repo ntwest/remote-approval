@@ -1,22 +1,37 @@
-//! `seat-agent-proxy`: listens on `$XDG_RUNTIME_DIR/remote-approval/seat.sock` in front of the
-//! dedicated agent on `$XDG_RUNTIME_DIR/remote-approval/signer.sock`. Started by the
-//! `remote-approval-proxy` user unit. It never sets `SSH_ASKPASS` for anything.
+//! `seat-agent-proxy`: listens on `$XDG_RUNTIME_DIR/remote-approval/seat.sock` and signs with
+//! the security keys `~/.config/remote-approval/seat.toml` lists, through libfido2. Started by
+//! the `remote-approval-proxy` user unit. `SIGHUP` reloads the keys. It never sets
+//! `SSH_ASKPASS` for anything.
 
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use card_client::OmarchyShell;
-use seat_agent_proxy::{AuthTurn, Deps, HyprlandLock, Limits, serve};
+use seat_agent_proxy::auth::Libfido2;
+use seat_agent_proxy::keys::{EnrolledKey, reload_keys};
+use seat_agent_proxy::{AuthTurn, Deps, HyprlandLock, Limits, harden_process, serve};
 
 fn main() -> ExitCode {
+    if let Err(e) = harden_process() {
+        log(&format!("cannot make this process undumpable: {e}"));
+        return ExitCode::FAILURE;
+    }
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
         log("no XDG_RUNTIME_DIR");
         return ExitCode::FAILURE;
     };
     let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
+    let keys = Arc::new(RwLock::new(Vec::new()));
+    let config = home.join(layout::SEAT_CONFIG);
+    // Watched before the first load, so a SIGHUP sent meanwhile is not lost or fatal.
+    if let Err(e) = reload_on_sighup(Arc::clone(&keys), config.clone(), home.clone()) {
+        log(&format!("cannot watch for SIGHUP: {e}"));
+        return ExitCode::FAILURE;
+    }
+    reload(&keys, &config, &home);
     let dir = runtime.join(layout::RUNTIME_SUBDIR);
     let lock = HyprlandLock::new(&runtime, rustix::process::getuid().as_raw());
     let socket = dir.join(layout::SEAT_SOCKET);
@@ -31,7 +46,8 @@ fn main() -> ExitCode {
         }
     };
     let deps = Deps {
-        signer: dir.join(layout::SIGNER_SOCKET),
+        auth: Arc::new(Libfido2::default()),
+        keys,
         runtime_dir: runtime,
         known_hosts: home.join(".ssh/known_hosts"),
         shell: Arc::new(OmarchyShell),
@@ -40,7 +56,6 @@ fn main() -> ExitCode {
         }),
         lock: Arc::new(lock),
         log,
-        reset_signer: Arc::new(reset_signer),
         notify: Arc::new(notify),
         clear_notice: Arc::new(clear_notice),
     };
@@ -49,20 +64,28 @@ fn main() -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Restarts the dedicated agent's unit, which kills a sign still waiting at the key. Loading the
-/// key handles again needs no key contact. The proxy calls it on a thread of its own and sends no
-/// sign until it returns.
-fn reset_signer() {
-    let ok = std::process::Command::new("systemctl")
-        .args(["--user", "restart", "remote-approval-signer.service"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok {
-        log("could not restart the dedicated agent");
+/// Loads the keys `config` lists into `keys`. On an error the keys loaded before stay, and the
+/// error is logged; at start that means no keys until a good reload.
+fn reload(keys: &RwLock<Vec<EnrolledKey>>, config: &Path, home: &Path) {
+    match reload_keys(keys, config, home) {
+        Ok(n) => log(&format!("loaded {n} keys from {}", config.display())),
+        Err(e) => log(&format!("kept the keys loaded before: {e}")),
     }
+}
+
+/// Reloads the keys on every `SIGHUP`, on a thread of its own.
+fn reload_on_sighup(
+    keys: Arc<RwLock<Vec<EnrolledKey>>>,
+    config: PathBuf,
+    home: PathBuf,
+) -> std::io::Result<()> {
+    let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGHUP])?;
+    std::thread::spawn(move || {
+        for _ in signals.forever() {
+            reload(&keys, &config, &home);
+        }
+    });
+    Ok(())
 }
 
 /// The id of the "still waiting" notification on screen, if any.

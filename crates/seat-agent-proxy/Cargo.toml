@@ -22,6 +22,7 @@ rustix = { version = "1", features = ["net", "process"] }
 fido = { path = "../fido" }
 machine-config = { path = "../machine-config" }
 sha2 = "0.10"
+signal-hook = "0.3.18"
 trust = { path = "../trust", features = ["testkit"], optional = true }
 
 [dev-dependencies]

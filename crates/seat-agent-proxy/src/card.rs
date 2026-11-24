@@ -55,7 +55,7 @@ pub(crate) fn build(
     }
 }
 
-fn fingerprint(k: &ssh_key::PublicKey) -> String {
+pub(crate) fn fingerprint(k: &ssh_key::PublicKey) -> String {
     k.fingerprint(ssh_key::HashAlg::Sha256).to_string()
 }
 
@@ -110,6 +110,14 @@ fn login_card(l: &Login, t: &Target, known: &KnownHosts, via: &str, deadline_uni
         rows.push(row("Hops", hops.join(" → "), RowKind::Observed));
     }
     rows.push(row("Via", via.to_owned(), RowKind::Observed));
+    // A forwarded login runs its session from the hop: a root login hands the hop root.
+    if l.user == "root" {
+        rows.push(row(
+            "Session",
+            format!("{first} will control this root session"),
+            RowKind::Warning,
+        ));
+    }
     Card {
         title: format!("Log in to {dest} as {}", l.user),
         subtitle: format!("asked from {first}"),

@@ -10,7 +10,7 @@ use fido::{FidoError, PinBuf};
 use machine_config::{KeyEntry, Purposes, SeatConfig};
 use seat_agent_proxy::auth::Authenticator;
 use seat_agent_proxy::keyops::KeyOps;
-use seat_agent_proxy::keys::load_keys;
+use seat_agent_proxy::keys::{load_keys, reload_keys};
 use seat_agent_proxy::sksig::sk_signature;
 use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled};
 use signature::Verifier;
@@ -273,4 +273,87 @@ fn load_keys_reads_an_sk_handle() {
     assert_eq!(key.application, "ssh:");
     assert_eq!(key.flags, 0x05);
     assert!(key.purposes.approval && !key.purposes.login);
+}
+
+#[test]
+fn the_notice_closes_outside_the_signing_locks() {
+    // The notice callback asks the key ops who holds the key. Called under their locks it would
+    // deadlock, so the sign runs on a thread of its own and the test only waits for the callback.
+    let soft = SoftSkKey::generate();
+    let fake = Arc::new(FakeAuthenticator::new());
+    fake.plug(DEV, std::slice::from_ref(&soft));
+    fake.set_touch_after(Duration::from_millis(200));
+    fake.set_ignores_cancel(true);
+    let ops_cell: Arc<std::sync::OnceLock<std::sync::Weak<KeyOps>>> = Arc::default();
+    let cleared = Arc::new(AtomicUsize::new(0));
+    let (cell, counter) = (Arc::clone(&ops_cell), Arc::clone(&cleared));
+    let ops = Arc::new(KeyOps::new(
+        Arc::clone(&fake) as Arc<dyn Authenticator>,
+        no_log,
+        Arc::new(move || {
+            if let Some(ops) = cell.get().and_then(std::sync::Weak::upgrade) {
+                let _ = ops.held_by(Instant::now());
+            }
+            counter.fetch_add(1, Ordering::SeqCst);
+        }),
+    ));
+    ops_cell
+        .set(Arc::downgrade(&ops))
+        .expect("the cell is set once");
+    let key = enrolled(&soft, 0x01);
+    let ended = Arc::new(AtomicBool::new(false));
+    let (signer, ended_there) = (Arc::clone(&ops), Arc::clone(&ended));
+    std::thread::spawn(move || signer.sign(DEV, &key, b"a", None, &ended_there));
+    wait_until(|| fake.signing(DEV));
+    ended.store(true, Ordering::SeqCst);
+    assert!(ops.hold_key(DEV, "/usr/bin/true A", &ended));
+    wait_until(|| cleared.load(Ordering::SeqCst) == 1);
+    assert_eq!(ops.held_by(Instant::now()), None);
+}
+
+/// Writes `soft`'s handle file and a `seat.toml` listing it for approvals, in `dir`.
+fn seat_toml(dir: &Path, soft: &SoftSkKey) -> std::path::PathBuf {
+    let public = soft.public();
+    let sk_public = public.key_data().sk_ed25519().expect("sk").clone();
+    let pair = ssh_key::private::SkEd25519::new(sk_public, 0x01, vec![4, 5, 6]).expect("pair");
+    let file = dir.join("id_ed25519_sk");
+    PrivateKey::new(KeypairData::SkEd25519(pair), "")
+        .expect("sk key")
+        .write_openssh_file(&file, LineEnding::LF)
+        .expect("write key");
+    let config = dir.join("seat.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[[key]]\nfile = \"{}\"\npurposes = [\"approval\"]\n",
+            file.display()
+        ),
+    )
+    .expect("write seat.toml");
+    config
+}
+
+#[test]
+fn reload_replaces_the_keys() {
+    let soft = SoftSkKey::generate();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = seat_toml(dir.path(), &soft);
+    let keys = std::sync::RwLock::new(Vec::new());
+    assert_eq!(reload_keys(&keys, &config, dir.path()), Ok(1));
+    let keys = keys.read().expect("keys");
+    assert_eq!(keys.first().map(|k| &k.public), Some(&soft.public()));
+}
+
+#[test]
+fn a_failed_reload_keeps_the_old_keys() {
+    let soft = SoftSkKey::generate();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = seat_toml(dir.path(), &soft);
+    let keys = std::sync::RwLock::new(vec![enrolled(&soft, 0x01)]);
+    std::fs::write(&config, "[[key]]\nfile = ").expect("break seat.toml");
+    let err = reload_keys(&keys, &config, dir.path()).expect_err("broken config refused");
+    assert!(err.contains("seat.toml"), "{err}");
+    std::fs::remove_file(&config).expect("remove seat.toml");
+    assert!(reload_keys(&keys, &config, dir.path()).is_err());
+    assert_eq!(keys.read().expect("keys").len(), 1, "the old keys stay");
 }
