@@ -33,6 +33,7 @@ name = "approve-pam"
 version = "0.1.0"
 dependencies = [
  "approval-msg",
+ "host-lock",
  "nix",
  "requester",
  "rustix",

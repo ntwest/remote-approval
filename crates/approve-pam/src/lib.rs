@@ -39,7 +39,12 @@ pub const CHALLENGE_SECS: u64 = 25;
 
 /// Approves `user`'s current polkit request through the chosen seat. `watch` is called with
 /// the requester's pid once it is known, so the caller can stop when it exits. Every step
-/// writes one line to `log`.
+/// writes one line to `log`. `host_lock` says whether this host is locked; it is asked only for
+/// a request from this host's own desktop.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is one piece of the host's surroundings that tests replace"
+)]
 pub fn run(
     cfg: &Config,
     user: &str,
@@ -48,9 +53,12 @@ pub fn run(
     addrs: &dyn SeatAddresses,
     watch: &mut dyn FnMut(u32),
     log: &mut dyn FnMut(&str),
+    host_lock: &dyn Fn() -> host_lock::Lock,
 ) -> Verdict {
     let deadline = Instant::now() + cfg.deadline;
-    match approve(cfg, user, uid, sessions, addrs, watch, log, deadline) {
+    match approve(
+        cfg, user, uid, sessions, addrs, watch, log, host_lock, deadline,
+    ) {
         Ok(()) => Verdict::Approved,
         Err(Ended::Refused) => {
             log("refused by the seat");
@@ -104,6 +112,7 @@ fn approve(
     addrs: &dyn SeatAddresses,
     watch: &mut dyn FnMut(u32),
     log: &mut dyn FnMut(&str),
+    host_lock: &dyn Fn() -> host_lock::Lock,
     deadline: Instant,
 ) -> Result<(), Ended> {
     let now = unix_now();
@@ -126,13 +135,14 @@ fn approve(
         now,
         &sessions.ssh_sessions(uid),
         addrs,
+        host_lock,
     )
-    .ok_or("no seat chosen")?;
+    .map_err(|why| why.to_string())?;
     let seat_name = located.seat.as_str();
     log(&format!("seat {seat_name} ({})", located.source));
     let leader = match located.source {
         Source::SshSession { leader_pid } => Some(leader_pid),
-        Source::Pane(_) | Source::All => None,
+        Source::Pane(_) | Source::All | Source::Desktop => None,
     };
 
     let trusted_text = fs::read_to_string(&cfg.trusted).map_err(|_| "no trusted list")?;
@@ -174,7 +184,7 @@ fn approve(
     match &located.source {
         Source::Pane(scope) => seat_choice::note_used(&cfg.used, uid, scope),
         Source::All => seat_choice::note_used(&cfg.used, uid, &seat_choice::Scope::All),
-        Source::SshSession { .. } => {}
+        Source::SshSession { .. } | Source::Desktop => {}
     }
     // A record that cannot be removed expires after the window anyway.
     let _ = consume(&path);

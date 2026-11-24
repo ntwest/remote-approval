@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use approve_pam::{Config, Verdict, run};
 use fake_agent::{Mode, serve};
+use host_lock::Lock;
 use requester::{Record, write_record};
 use socket_resolver::{SeatAddresses, Sessions, SshSession};
 use trust::testkit::SoftSkKey;
@@ -167,6 +168,11 @@ fn go(e: &Env) -> (bool, Vec<String>) {
 }
 
 fn go_verdict(e: &Env) -> (Verdict, Vec<String>) {
+    go_locked(e, Lock::Unlocked)
+}
+
+/// Runs with this host's lock state as `lock`.
+fn go_locked(e: &Env, lock: Lock) -> (Verdict, Vec<String>) {
     let mut lines = Vec::new();
     let verdict = run(
         &e.cfg,
@@ -176,6 +182,7 @@ fn go_verdict(e: &Env) -> (Verdict, Vec<String>) {
         &FakeAddrs,
         &mut |_| {},
         &mut |l| lines.push(l.to_owned()),
+        &|| lock,
     );
     (verdict, lines)
 }
@@ -205,7 +212,13 @@ fn no_seat_file_steps_aside() {
     let e = env(&k, None, 1, Mode::Keys(vec![agent_k]), SEAT_IP);
     let (ok, lines) = go(&e);
     assert!(!ok);
-    assert!(logged(&lines, "no seat chosen"), "{lines:?}");
+    assert!(
+        logged(
+            &lines,
+            "step aside: desktop request while this host is unlocked"
+        ),
+        "{lines:?}"
+    );
 }
 
 #[test]
@@ -292,7 +305,13 @@ fn symlinked_seat_file_steps_aside() {
     std::os::unix::fs::symlink(&target, seat_path(&e)).expect("symlink");
     let (ok, lines) = go(&e);
     assert!(!ok);
-    assert!(logged(&lines, "no seat chosen"), "{lines:?}");
+    assert!(
+        logged(
+            &lines,
+            "step aside: desktop request while this host is unlocked"
+        ),
+        "{lines:?}"
+    );
 }
 
 #[test]
@@ -421,4 +440,35 @@ fn a_refused_request_does_not_restart_the_clock() {
     );
     let _ = go(&e);
     assert!(!e.cfg.used.join(format!("{}-all", uid())).exists());
+}
+
+#[test]
+fn a_desktop_request_while_unlocked_steps_aside() {
+    let (k, agent_k) = key_pair();
+    // The requester runs under no SSH session: a desktop request.
+    let e = env(&k, None, 1, Mode::Keys(vec![agent_k]), SEAT_IP);
+    let (verdict, lines) = go_locked(&e, Lock::Unlocked);
+    assert_eq!(verdict, Verdict::StepAside);
+    assert!(
+        logged(
+            &lines,
+            "step aside: desktop request while this host is unlocked"
+        ),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn a_desktop_request_while_locked_is_approved_by_the_connected_seat() {
+    let (k, agent_k) = key_pair();
+    let e = env(&k, None, 1, Mode::Keys(vec![agent_k]), SEAT_IP);
+    let (verdict, lines) = go_locked(&e, Lock::Locked);
+    assert_eq!(verdict, Verdict::Approved, "{lines:?}");
+    assert!(
+        logged(
+            &lines,
+            "seat laptop (a desktop request while this host is locked)"
+        ),
+        "{lines:?}"
+    );
 }

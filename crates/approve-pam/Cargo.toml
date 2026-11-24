@@ -12,6 +12,7 @@ trust = { path = "../trust" }
 requester = { path = "../requester" }
 socket-resolver = { path = "../socket-resolver" }
 seat-locator = { path = "../seat-locator" }
+host-lock = { path = "../host-lock" }
 seat-choice = { path = "../seat-choice" }
 seat = { path = "../seat" }
 ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
