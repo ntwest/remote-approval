@@ -68,8 +68,8 @@ pub const CHOICES_SUBDIR: &str = "choices";
 pub const CARDS_SUBDIR: &str = "cards";
 /// Under the runtime subdirectory, on a seat: the proxy's socket that SSH forwards.
 pub const SEAT_SOCKET: &str = "seat.sock";
-/// Under the runtime subdirectory, on a seat: the dedicated agent's socket.
-pub const SIGNER_SOCKET: &str = "signer.sock";
+/// The `FileDescriptorName=` systemd passes [`SEAT_SOCKET`] under.
+pub const SEAT_FD_NAME: &str = "seat";
 
 /// Under the runtime subdirectory, on a seat: one socket per PIN card, where the card fetches
 /// its text and sends the PIN.
@@ -84,6 +84,8 @@ pub const DESKTOP_SHELL: &str = "/usr/bin/quickshell";
 
 /// Under the runtime subdirectory, on a seat: the socket the seat's own ssh uses.
 pub const LOCAL_SOCKET: &str = "local.sock";
+/// The `FileDescriptorName=` systemd passes [`LOCAL_SOCKET`] under.
+pub const LOCAL_FD_NAME: &str = "local";
 
 /// Under the user's home: the seat's config file.
 pub const SEAT_CONFIG: &str = ".config/remote-approval/seat.toml";

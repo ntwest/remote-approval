@@ -1,7 +1,8 @@
 //! `seat-agent-proxy`: listens on `$XDG_RUNTIME_DIR/remote-approval/seat.sock`, the socket SSH
 //! forwards, and `local.sock`, the seat's own ssh's, and signs with the security keys
 //! `~/.config/remote-approval/seat.toml` lists, through libfido2. Started by
-//! the `remote-approval-proxy` user unit. `SIGHUP` reloads the keys. It never sets
+//! the `remote-approval-proxy` user unit, which takes both sockets from systemd's socket units;
+//! run any other way, it binds them itself. `SIGHUP` reloads the keys. It never sets
 //! `SSH_ASKPASS` for anything.
 
 use std::collections::HashMap;
@@ -48,7 +49,7 @@ fn main() -> ExitCode {
     let lock = HyprlandLock::new(&runtime, rustix::process::getuid().as_raw());
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    let Some((forwarded, local)) = listen(&dir) else {
+    let Some((forwarded, local)) = listeners(&dir) else {
         return ExitCode::FAILURE;
     };
     let deps = Deps {
@@ -78,6 +79,30 @@ fn main() -> ExitCode {
     std::thread::spawn(move || serve_local(&local, &local_state));
     serve_forwarded(&forwarded, &state);
     ExitCode::FAILURE
+}
+
+/// The forwarded socket and the local one: those systemd passed, by name, or else bound here.
+/// `None` once a failure is logged.
+fn listeners(dir: &Path) -> Option<(UnixListener, UnixListener)> {
+    match seat_agent_proxy::activation::systemd_listeners() {
+        Ok(None) => listen(dir),
+        Ok(Some(mut passed)) => {
+            let pair = passed
+                .remove(layout::SEAT_FD_NAME)
+                .zip(passed.remove(layout::LOCAL_FD_NAME));
+            let names = [layout::SEAT_FD_NAME, layout::LOCAL_FD_NAME].join(" and ");
+            log(&if pair.is_some() {
+                format!("listening on the {names} sockets systemd passed")
+            } else {
+                format!("systemd did not pass both the {names} sockets")
+            });
+            pair
+        }
+        Err(e) => {
+            log(&format!("cannot take the sockets systemd passed: {e}"));
+            None
+        }
+    }
 }
 
 /// The forwarded socket and the local one, each mode 0600 in `dir`; `None` once a failure to

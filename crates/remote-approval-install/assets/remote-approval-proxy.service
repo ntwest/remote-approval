@@ -1,13 +1,15 @@
 [Unit]
-Description=remote-approval: seat proxy (card and touch for approval challenges)
-Wants=remote-approval-signer.service
-After=remote-approval-signer.service
+Description=remote-approval: seat key service (signs with the security keys, after the card)
+# Started by either socket; both are passed to it, by name.
+Requires=remote-approval-seat.socket remote-approval-local.socket
+After=remote-approval-seat.socket remote-approval-local.socket
 
 [Service]
 Type=simple
 ExecStart=%h/.local/lib/remote-approval/seat-agent-proxy
 UnsetEnvironment=SSH_ASKPASS SSH_ASKPASS_REQUIRE
 Restart=on-failure
-
-[Install]
-WantedBy=default.target
+NoNewPrivileges=yes
+ProtectProc=invisible
+LockPersonality=yes
+LimitCORE=0

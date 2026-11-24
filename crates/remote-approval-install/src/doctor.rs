@@ -121,15 +121,15 @@ pub fn target(p: &Paths) -> Vec<Check> {
 /// Seat checks.
 #[must_use]
 pub fn seat(p: &Paths) -> Vec<Check> {
+    let lib = p.user(layout::USER_LIB_SUBDIR);
     let mut out = vec![
         check(
-            p.user(&format!("{}/seat-agent-proxy", layout::USER_LIB_SUBDIR))
-                .is_file(),
+            lib.join("seat-agent-proxy").is_file(),
             "seat-agent-proxy installed",
         ),
         check(
-            p.user(".config/remote-approval/keys").is_file(),
-            "approval key list present",
+            lib.join(layout::CARD_PIN_BIN).is_file(),
+            "card-pin installed",
         ),
         check(
             p.user(&format!(
@@ -150,16 +150,12 @@ pub fn seat(p: &Paths) -> Vec<Check> {
             crate::seat::current_block(&text) == (!want.is_empty()).then_some(want.as_str()),
             "~/.ssh/config block matches seat.toml",
         ));
-        let keys = fs::read_to_string(p.user(".config/remote-approval/keys")).unwrap_or_default();
-        out.push(check(
-            keys == crate::seat::keys_file(&cfg),
-            "approval key list matches seat.toml",
-        ));
     }
     if p.live() {
+        // The service itself runs only while a socket has work for it.
         for unit in [
-            "remote-approval-signer.service",
-            "remote-approval-proxy.service",
+            "remote-approval-seat.socket",
+            "remote-approval-local.socket",
         ] {
             let active = Command::new("systemctl")
                 .args(["--user", "is-active", "--quiet", unit])
@@ -167,24 +163,6 @@ pub fn seat(p: &Paths) -> Vec<Check> {
                 .is_ok_and(|s| s.success());
             out.push(check(active, &format!("{unit} active")));
         }
-        let sock = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default()
-            + &format!("/{}/{}", layout::RUNTIME_SUBDIR, layout::SIGNER_SOCKET);
-        let keys = Command::new("ssh-add")
-            .arg("-L")
-            .env("SSH_AUTH_SOCK", &sock)
-            .output()
-            .map_or_else(
-                |_| String::new(),
-                |o| String::from_utf8_lossy(&o.stdout).into_owned(),
-            );
-        let all_sk = !keys.trim().is_empty()
-            && keys
-                .lines()
-                .all(|l| l.starts_with("sk-ssh-ed25519@openssh.com "));
-        out.push(check(
-            all_sk,
-            "dedicated agent holds only sk-ssh-ed25519 keys",
-        ));
     }
     out
 }

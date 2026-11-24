@@ -37,6 +37,7 @@ fn env() -> Env {
         "approval-record",
         "session-agent",
         "seat-agent-proxy",
+        "card-pin",
         "approval-seat",
     ] {
         fs::write(bins.join(b), format!("#!{b}")).expect("bin");
@@ -193,6 +194,8 @@ fn seat_env() -> (Env, SeatOptions) {
     let e = env();
     fs::create_dir_all(e.p.user(".ssh")).expect("dir");
     fs::write(e.p.user(".ssh/config"), "Host laptop\n    User ntw\n").expect("config");
+    // Where the owner's seat.toml lives; the install itself writes nothing there.
+    fs::create_dir_all(e.p.user(".config/remote-approval")).expect("dir");
     fs::create_dir_all(e.p.user(".config/omarchy")).expect("dir");
     fs::write(
         e.p.user(".config/omarchy/shell.json"),
@@ -305,13 +308,44 @@ fn missing_file_is_fail() {
 }
 
 #[test]
-fn signer_unit_treats_agent_exit_2_as_success() {
+fn install_removes_signer_unit() {
+    let (e, o) = seat_env();
+    // What the stock agent left: its unit and the key list it loaded.
+    let signer =
+        e.p.user(".config/systemd/user/remote-approval-signer.service");
+    let keys = e.p.user(".config/remote-approval/keys");
+    for f in [&signer, &keys] {
+        fs::create_dir_all(f.parent().expect("parent")).expect("dir");
+        fs::write(f, "old").expect("leftover");
+    }
+    seat::install(&e.p, &o, &mut quiet()).expect("seat");
+    assert!(!signer.exists() && !keys.exists());
+    for f in [&signer, &keys] {
+        fs::write(f, "old").expect("leftover");
+    }
+    seat::uninstall(&e.p, &mut quiet()).expect("uninstall");
+    assert!(!signer.exists() && !keys.exists());
+    assert!(
+        seat::STOP_SIGNER.contains(&"disable")
+            && seat::STOP_SIGNER.contains(&"--now")
+            && seat::STOP_SIGNER.contains(&"remote-approval-signer.service"),
+        "{:?}",
+        seat::STOP_SIGNER
+    );
+}
+
+#[test]
+fn seat_install_puts_card_pin_beside_the_service() {
+    use std::os::unix::fs::PermissionsExt;
     let (e, o) = seat_env();
     seat::install(&e.p, &o, &mut quiet()).expect("seat");
-    let unit = fs::read_to_string(e.p.user(".config/systemd/user/remote-approval-signer.service"))
-        .expect("unit");
-    // ssh-agent -D exits 2 on SIGTERM; without this, every stop leaves the unit "failed".
-    assert!(unit.lines().any(|l| l == "SuccessExitStatus=2"), "{unit}");
+    let lib = e.p.user(layout::USER_LIB_SUBDIR);
+    for bin in ["seat-agent-proxy", layout::CARD_PIN_BIN] {
+        let meta = fs::metadata(lib.join(bin)).expect(bin);
+        assert_eq!(meta.permissions().mode() & 0o777, 0o755, "{bin}");
+    }
+    seat::uninstall(&e.p, &mut quiet()).expect("uninstall");
+    assert!(!lib.exists());
 }
 
 #[test]
@@ -365,24 +399,42 @@ fn seat_install_and_uninstall_keep_a_symlinked_ssh_config() {
 }
 
 #[test]
-fn proxy_unit_survives_a_restart_of_the_signer() {
+fn proxy_unit_is_socket_activated_and_hardened() {
     let (e, o) = seat_env();
     seat::install(&e.p, &o, &mut quiet()).expect("seat");
-    let unit = fs::read_to_string(e.p.user(".config/systemd/user/remote-approval-proxy.service"))
-        .expect("unit");
-    // The proxy restarts the signer to end a sign stuck at the key; Requires= or BindsTo= would
-    // take the proxy down with it, mid-reply.
-    assert!(
-        !unit
-            .lines()
-            .any(|l| l.starts_with("Requires=") || l.starts_with("BindsTo=")),
-        "{unit}"
-    );
-    assert!(
-        unit.lines()
-            .any(|l| l == "Wants=remote-approval-signer.service"),
-        "{unit}"
-    );
+    let dir = e.p.user(".config/systemd/user");
+    let unit = fs::read_to_string(dir.join(layout::PROXY_UNIT)).expect("unit");
+    let sockets = "remote-approval-seat.socket remote-approval-local.socket";
+    for line in [
+        format!("Requires={sockets}"),
+        format!("After={sockets}"),
+        "Restart=on-failure".to_owned(),
+        "NoNewPrivileges=yes".to_owned(),
+        "ProtectProc=invisible".to_owned(),
+        "LockPersonality=yes".to_owned(),
+        "LimitCORE=0".to_owned(),
+    ] {
+        assert!(unit.lines().any(|l| l == line), "{line}\n{unit}");
+    }
+    for (socket, sock, name) in [
+        ("seat", layout::SEAT_SOCKET, layout::SEAT_FD_NAME),
+        ("local", layout::LOCAL_SOCKET, layout::LOCAL_FD_NAME),
+    ] {
+        let path = dir.join(format!("remote-approval-{socket}.socket"));
+        let text = fs::read_to_string(&path).expect("socket unit");
+        for line in [
+            format!("ListenStream=%t/{}/{sock}", layout::RUNTIME_SUBDIR),
+            format!("FileDescriptorName={name}"),
+            "SocketMode=0600".to_owned(),
+            "DirectoryMode=0700".to_owned(),
+            format!("Service={}", layout::PROXY_UNIT),
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+        }
+    }
+    seat::uninstall(&e.p, &mut quiet()).expect("uninstall");
+    assert!(!dir.join("remote-approval-seat.socket").exists());
+    assert!(!dir.join("remote-approval-local.socket").exists());
 }
 
 #[test]
@@ -569,28 +621,33 @@ fn doctor_checks_every_installed_skill() {
 }
 
 #[test]
-fn seat_install_restarts_running_services() {
-    // `enable --now` leaves a running service on its old, replaced binary.
-    let units = [
-        "remote-approval-signer.service",
-        "remote-approval-proxy.service",
-    ];
-    let restart = seat::START_SERVICES
-        .iter()
-        .find(|argv| argv.contains(&"restart"))
-        .expect("a restart");
-    for u in units {
-        assert!(restart.contains(&u), "{restart:?}");
+fn start_services_restart_the_proxy() {
+    let at = |verb: &str| {
+        seat::START_SERVICES
+            .iter()
+            .position(|argv| argv.contains(&verb))
+            .unwrap_or_else(|| panic!("no {verb}"))
+    };
+    let (enable, restart) = (at("enable"), at("restart"));
+    // The sockets start first; `restart` then moves a running service onto the new binary.
+    assert!(at("daemon-reload") < enable && enable < restart);
+    let enabled = seat::START_SERVICES[enable];
+    for socket in [
+        "remote-approval-seat.socket",
+        "remote-approval-local.socket",
+    ] {
+        assert!(enabled.contains(&socket), "{enabled:?}");
     }
-    let enable = seat::START_SERVICES
-        .iter()
-        .position(|argv| argv.contains(&"enable"))
-        .expect("an enable");
-    let restart_at = seat::START_SERVICES
-        .iter()
-        .position(|argv| argv.contains(&"restart"))
-        .expect("a restart");
-    assert!(enable < restart_at);
+    assert!(enabled.contains(&"--now"), "{enabled:?}");
+    assert!(seat::START_SERVICES[restart].contains(&layout::PROXY_UNIT));
+    // The stock agent is gone: nothing starts it.
+    assert!(
+        seat::START_SERVICES
+            .iter()
+            .all(|argv| !argv.iter().any(|a| a.contains("signer"))),
+        "{:?}",
+        seat::START_SERVICES
+    );
 }
 
 fn seat_cfg(forward: bool) -> SeatConfig {

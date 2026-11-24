@@ -35,9 +35,14 @@ fn the_helper_may_write_the_note_dirs() {
 
 #[test]
 fn units_use_the_runtime_sockets_and_user_lib() {
-    let signer = asset("assets/remote-approval-signer.service");
-    let sock = format!("%t/{}/{}", layout::RUNTIME_SUBDIR, layout::SIGNER_SOCKET);
-    assert!(signer.contains(&sock), "{signer}");
+    for (unit, sock) in [
+        ("seat", layout::SEAT_SOCKET),
+        ("local", layout::LOCAL_SOCKET),
+    ] {
+        let text = asset(&format!("assets/remote-approval-{unit}.socket"));
+        let want = format!("%t/{}/{sock}", layout::RUNTIME_SUBDIR);
+        assert!(text.contains(&want), "{text}");
+    }
     let proxy = asset("assets/remote-approval-proxy.service");
     assert!(
         proxy.contains(&format!(

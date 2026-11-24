@@ -1,5 +1,6 @@
-//! The seat role: the dedicated agent, the proxy in front of it, the card plugin, and the SSH
-//! settings that forward the proxy to the target hosts.
+//! The seat role: the key service and its two socket units, the card plugin and its PIN helper,
+//! and the SSH settings that send the seat's logins to the service and forward it to the
+//! target hosts.
 
 use std::fs;
 use std::io;
@@ -10,8 +11,24 @@ use machine_config::SeatConfig;
 use crate::target::remove_empty;
 use crate::{Paths, put, remove, run};
 
-const SIGNER_UNIT: &[u8] = include_bytes!("../assets/remote-approval-signer.service");
 const PROXY_UNIT: &[u8] = include_bytes!("../assets/remote-approval-proxy.service");
+/// The socket units that start the key service, each with its unit file.
+const SOCKET_UNITS: [(&str, &[u8]); 2] = [
+    (
+        "remote-approval-seat.socket",
+        include_bytes!("../assets/remote-approval-seat.socket"),
+    ),
+    (
+        "remote-approval-local.socket",
+        include_bytes!("../assets/remote-approval-local.socket"),
+    ),
+];
+/// The programs installed in the user's lib directory: the key service and the card's PIN
+/// helper, which the card runs from there.
+const SEAT_BINS: [&str; 2] = ["seat-agent-proxy", layout::CARD_PIN_BIN];
+/// What an older install left for the stock agent: its unit and the key list it loaded.
+const SIGNER_UNIT_FILE: &str = ".config/systemd/user/remote-approval-signer.service";
+const SIGNER_KEYS_FILE: &str = ".config/remote-approval/keys";
 const PLUGIN_ID: &str = layout::CARDS_PLUGIN_ID;
 /// The plugin id before the rename; used only to clean up an older install.
 const LEGACY_CARDS_PLUGIN_ID: &str = "ntw.auth-cards";
@@ -28,16 +45,6 @@ pub struct SeatOptions {
     pub cfg: SeatConfig,
     /// The `auth-cards` plugin directory to link.
     pub cards_plugin: Option<PathBuf>,
-}
-
-/// The approval key list the dedicated agent loads: every key that may sign approvals.
-#[must_use]
-pub fn keys_file(cfg: &SeatConfig) -> String {
-    let head = GENERATED.replace("{}", layout::SEAT_CONFIG);
-    cfg.keys
-        .iter()
-        .filter(|k| k.purposes.approval)
-        .fold(head + "\n", |out, k| out + &k.file.to_string_lossy() + "\n")
 }
 
 /// The managed block for `~/.ssh/config`, markers included, or an empty string with no hosts: one `Host` per `[[host]]`, offering
@@ -69,25 +76,30 @@ pub fn ssh_block(cfg: &SeatConfig, runtime: &str) -> String {
     lines.join("\n") + "\n"
 }
 
-/// What the seat install runs to start its services. `enable --now` leaves a running service on
-/// the binary it started with, which the install has just replaced, so both are restarted.
+/// What the seat install runs to start its services. The sockets start the service on demand,
+/// so an older install's enabling of the service itself is undone. A running service is still
+/// on the binary the install has just replaced, so it is restarted.
 pub const START_SERVICES: &[&[&str]] = &[
     &["systemctl", "--user", "daemon-reload"],
+    &["systemctl", "--user", "disable", layout::PROXY_UNIT],
     &[
         "systemctl",
         "--user",
         "enable",
         "--now",
-        "remote-approval-signer.service",
-        "remote-approval-proxy.service",
+        "remote-approval-seat.socket",
+        "remote-approval-local.socket",
     ],
-    &[
-        "systemctl",
-        "--user",
-        "restart",
-        "remote-approval-signer.service",
-        "remote-approval-proxy.service",
-    ],
+    &["systemctl", "--user", "restart", layout::PROXY_UNIT],
+];
+
+/// Stops and disables the stock agent an older install ran, before its unit file goes.
+pub const STOP_SIGNER: &[&str] = &[
+    "systemctl",
+    "--user",
+    "disable",
+    "--now",
+    "remote-approval-signer.service",
 ];
 
 /// Installs the seat's user part.
@@ -96,37 +108,23 @@ pub const START_SERVICES: &[&[&str]] = &[
 ///
 /// `InvalidInput` for a key handle that does not exist; any file error.
 pub fn install(p: &Paths, o: &SeatOptions, log: &mut dyn FnMut(&str)) -> io::Result<()> {
-    let bytes = fs::read(p.bin_dir.join("seat-agent-proxy"))?;
-    put(
-        &p.user(&format!("{}/seat-agent-proxy", layout::USER_LIB_SUBDIR)),
-        &bytes,
-        0o755,
-        log,
-    )?;
-    put(
-        &p.user(".config/systemd/user/remote-approval-signer.service"),
-        SIGNER_UNIT,
-        0o644,
-        log,
-    )?;
-    put(
-        &p.user(".config/systemd/user/remote-approval-proxy.service"),
-        PROXY_UNIT,
-        0o644,
-        log,
-    )?;
+    for bin in SEAT_BINS {
+        let bytes = fs::read(p.bin_dir.join(bin))?;
+        let dest = p.user(&format!("{}/{bin}", layout::USER_LIB_SUBDIR));
+        put(&dest, &bytes, 0o755, log)?;
+    }
+    remove_signer(p, log)?;
+    let units = p.user(".config/systemd/user");
+    put(&units.join(layout::PROXY_UNIT), PROXY_UNIT, 0o644, log)?;
+    for (name, text) in SOCKET_UNITS {
+        put(&units.join(name), text, 0o644, log)?;
+    }
     if let Some(k) = o.cfg.keys.iter().find(|k| !k.file.is_file()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("no key handle {}", k.file.display()),
         ));
     }
-    put(
-        &p.user(".config/remote-approval/keys"),
-        keys_file(&o.cfg).as_bytes(),
-        0o600,
-        log,
-    )?;
     if let Some(plugin) = &o.cards_plugin {
         link_plugin(p, plugin, log)?;
     }
@@ -139,6 +137,15 @@ pub fn install(p: &Paths, o: &SeatOptions, log: &mut dyn FnMut(&str)) -> io::Res
         run(p, &["ssh", "-O", "exit", &h.alias], log);
     }
     Ok(())
+}
+
+/// Stops and removes the stock agent an older install ran, with the key list it loaded.
+fn remove_signer(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
+    if p.user(SIGNER_UNIT_FILE).exists() {
+        run(p, STOP_SIGNER, log);
+    }
+    remove(&p.user(SIGNER_UNIT_FILE), log)?;
+    remove(&p.user(SIGNER_KEYS_FILE), log)
 }
 
 fn link_plugin(p: &Paths, plugin: &Path, log: &mut dyn FnMut(&str)) -> io::Result<()> {
@@ -246,11 +253,13 @@ pub fn uninstall(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
             "--user",
             "disable",
             "--now",
-            "remote-approval-proxy.service",
-            "remote-approval-signer.service",
+            "remote-approval-seat.socket",
+            "remote-approval-local.socket",
+            layout::PROXY_UNIT,
         ],
         log,
     );
+    remove_signer(p, log)?;
     let config = p.user(".ssh/config");
     if let Ok(text) = fs::read_to_string(&config) {
         let rest = strip_block(&text);
@@ -262,13 +271,13 @@ pub fn uninstall(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     for id in [PLUGIN_ID, LEGACY_CARDS_PLUGIN_ID] {
         remove(&p.user(&format!(".config/omarchy/plugins/{id}")), log)?;
     }
-    for f in [
-        ".config/systemd/user/remote-approval-signer.service",
-        ".config/systemd/user/remote-approval-proxy.service",
-        &format!("{}/seat-agent-proxy", layout::USER_LIB_SUBDIR),
-        ".config/remote-approval/keys",
-    ] {
-        remove(&p.user(f), log)?;
+    let units = p.user(".config/systemd/user");
+    let sockets = SOCKET_UNITS.map(|(name, _)| name);
+    for name in sockets.into_iter().chain([layout::PROXY_UNIT]) {
+        remove(&units.join(name), log)?;
+    }
+    for bin in SEAT_BINS {
+        remove(&p.user(&format!("{}/{bin}", layout::USER_LIB_SUBDIR)), log)?;
     }
     // `seat.toml` is the owner's file and stays; the directory goes only when nothing is left.
     remove_empty(&p.user(".config/remote-approval"))?;

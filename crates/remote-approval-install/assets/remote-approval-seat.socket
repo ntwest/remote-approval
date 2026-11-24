@@ -1,0 +1,12 @@
+[Unit]
+Description=remote-approval: the key service's socket that SSH forwards
+
+[Socket]
+ListenStream=%t/remote-approval/seat.sock
+FileDescriptorName=seat
+SocketMode=0600
+DirectoryMode=0700
+Service=remote-approval-proxy.service
+
+[Install]
+WantedBy=sockets.target

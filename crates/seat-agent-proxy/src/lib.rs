@@ -24,6 +24,7 @@
 //! when it comes (the release touch, or the key's own timeout) the "still waiting" notice
 //! closes.
 
+pub mod activation;
 pub mod auth;
 mod binds;
 mod card;
