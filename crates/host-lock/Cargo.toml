@@ -1,0 +1,16 @@
+[package]
+name = "host-lock"
+description = "Whether this host's screen is locked, from Hyprland's socket."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json = "1.0.154"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"
