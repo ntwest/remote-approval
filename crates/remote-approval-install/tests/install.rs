@@ -479,3 +479,63 @@ fn the_helper_may_write_used_notes() {
         "{tmpfiles}"
     );
 }
+
+#[test]
+fn agent_skills_are_installed_for_claude_and_codex() {
+    let e = env();
+    target::install_user(&e.p, &mut quiet()).expect("user");
+    for home in [".claude/skills", ".codex/skills"] {
+        for skill in ["seat", "approval-seat"] {
+            let dir = e.p.user(&format!("{home}/{skill}"));
+            let text = fs::read_to_string(dir.join("SKILL.md")).expect("skill");
+            assert!(text.starts_with(&format!("---\nname: {skill}\n")), "{text}");
+            assert!(dir.join(target::SKILL_MARK).is_file(), "{}", dir.display());
+        }
+    }
+    // Codex: the seat command is never picked up by the model on its own.
+    let codex =
+        fs::read_to_string(e.p.user(".codex/skills/seat/agents/openai.yaml")).expect("yaml");
+    assert!(codex.contains("allow_implicit_invocation: false"));
+    // Claude: the user's command runs approval-seat with what they typed, and nothing else.
+    let seat = fs::read_to_string(e.p.user(".claude/skills/seat/SKILL.md")).expect("seat");
+    assert!(seat.contains("disable-model-invocation: true\n"));
+    assert!(seat.contains("allowed-tools: Bash(approval-seat *)\n"));
+    assert!(seat.contains("!`approval-seat $ARGUMENTS`"));
+    assert!(
+        doctor::target(&e.p)
+            .iter()
+            .any(|c| c.what == "agent skills installed" && c.status == doctor::Status::Ok)
+    );
+}
+
+#[test]
+fn a_skill_folder_that_is_not_ours_stops_the_install_before_any_write() {
+    let e = env();
+    let theirs = e.p.user(".codex/skills/seat");
+    fs::create_dir_all(&theirs).expect("dir");
+    fs::write(theirs.join("SKILL.md"), "someone else's").expect("skill");
+    let err = target::install_user(&e.p, &mut quiet()).expect_err("refuses");
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(
+        fs::read_to_string(theirs.join("SKILL.md")).expect("skill"),
+        "someone else's"
+    );
+    assert!(!e.p.user(".ssh/rc").exists(), "nothing else written");
+    assert!(!e.p.user(".claude/skills/seat").exists());
+}
+
+#[test]
+fn uninstall_removes_only_our_skills() {
+    let e = env();
+    target::install_user(&e.p, &mut quiet()).expect("user");
+    let other = e.p.user(".claude/skills/other");
+    fs::create_dir_all(&other).expect("dir");
+    fs::write(other.join("SKILL.md"), "x").expect("skill");
+    target::uninstall_user(&e.p, &mut quiet()).expect("uninstall");
+    for home in [".claude/skills", ".codex/skills"] {
+        for skill in ["seat", "approval-seat"] {
+            assert!(!e.p.user(&format!("{home}/{skill}")).exists());
+        }
+    }
+    assert!(other.join("SKILL.md").is_file());
+}

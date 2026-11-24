@@ -206,12 +206,54 @@ fn without_our_line(text: &str) -> String {
         .collect()
 }
 
-/// User part: `session-agent` and the `~/.ssh/rc` that starts it.
+/// Marks a skill folder as installed by this program, so it is replaced and removed only when ours.
+pub const SKILL_MARK: &str = ".installed-by-remote-approval";
+
+/// Where agents read skills: Claude, and Grok through it; and Codex.
+const SKILL_HOMES: [&str; 2] = [".claude/skills", ".codex/skills"];
+
+/// The agent skills, each with its files: `seat`, the command the user types, and
+/// `approval-seat`, which the agent uses when asked to change or show the seat.
+const SKILLS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "seat",
+        &[
+            ("SKILL.md", include_str!("../assets/skills/seat/SKILL.md")),
+            (
+                "agents/openai.yaml",
+                include_str!("../assets/skills/seat/agents/openai.yaml"),
+            ),
+        ],
+    ),
+    (
+        "approval-seat",
+        &[(
+            "SKILL.md",
+            include_str!("../assets/skills/approval-seat/SKILL.md"),
+        )],
+    ),
+];
+
+/// Every skill folder this program owns, in every agent's skill home.
+fn skill_dirs(p: &Paths) -> Vec<std::path::PathBuf> {
+    SKILL_HOMES
+        .iter()
+        .flat_map(|home| {
+            SKILLS
+                .iter()
+                .map(move |(name, _)| p.user(&format!("{home}/{name}")))
+        })
+        .collect()
+}
+
+/// User part: `session-agent` and the `~/.ssh/rc` that starts it, `approval-seat`, and the
+/// agent skills that run it.
 ///
 /// # Errors
 ///
 /// `AlreadyExists` when `~/.ssh/rc` exists and is not ours; any file error.
 pub fn install_user(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
+    // Every check and every read first, so a refusal or a missing binary writes nothing.
     let rc = p.user(".ssh/rc");
     if let Ok(text) = fs::read_to_string(&rc)
         && !text.starts_with(RC_MARK)
@@ -224,13 +266,35 @@ pub fn install_user(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
             ),
         ));
     }
+    for dir in skill_dirs(p) {
+        if dir.exists() && !dir.join(SKILL_MARK).is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} exists and is not ours; remove or rename it",
+                    dir.display()
+                ),
+            ));
+        }
+    }
+    let agent_bytes = fs::read(p.bin_dir.join("session-agent"))?;
+    let seat_bytes = fs::read(p.bin_dir.join("approval-seat"))?;
+
     let agent = p.user(".local/lib/remote-approval/session-agent");
-    let bytes = fs::read(p.bin_dir.join("session-agent"))?;
-    put(&agent, &bytes, 0o755, log)?;
+    put(&agent, &agent_bytes, 0o755, log)?;
     let body = format!("{RC_MARK}\n\"{}\"\n", agent.display());
     put(&rc, body.as_bytes(), 0o644, log)?;
-    let seat = fs::read(p.bin_dir.join("approval-seat"))?;
-    put(&p.user(".local/bin/approval-seat"), &seat, 0o755, log)
+    put(&p.user(".local/bin/approval-seat"), &seat_bytes, 0o755, log)?;
+    for home in SKILL_HOMES {
+        for (name, files) in SKILLS {
+            let dir = p.user(&format!("{home}/{name}"));
+            for (file, text) in *files {
+                put(&dir.join(file), text.as_bytes(), 0o644, log)?;
+            }
+            put(&dir.join(SKILL_MARK), b"", 0o644, log)?;
+        }
+    }
+    Ok(())
 }
 
 /// Removes the user part. A `~/.ssh/rc` that is not ours stays.
@@ -245,6 +309,11 @@ pub fn uninstall_user(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     }
     remove(&p.user(".local/lib/remote-approval/session-agent"), log)?;
     remove(&p.user(".local/bin/approval-seat"), log)?;
+    for dir in skill_dirs(p) {
+        if dir.join(SKILL_MARK).is_file() {
+            remove(&dir, log)?;
+        }
+    }
     remove_empty(&p.user(".local/lib/remote-approval"))
 }
 
