@@ -1,15 +1,12 @@
-#[path = "../../seat/tests/support/fake_agent.rs"]
-mod fake_agent;
-
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use approve_pam::{Config, Host, Verdict, run};
-use fake_agent::{Mode, serve};
 use host_lock::Lock;
 use requester::{Record, write_record};
+use seat::testkit::{Mode, serve};
 use socket_resolver::testkit::FakeSessions;
 use socket_resolver::{SeatFile, SshSession};
 use trust::testkit::SoftSkKey;

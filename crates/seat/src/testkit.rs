@@ -1,12 +1,14 @@
-//! A fake ssh-agent on one end of a socket pair, signing with testkit keys.
+//! A fake ssh-agent on one end of a socket pair, signing with testkit keys. For tests of
+//! `seat` and the crates built on it.
 #![allow(
-    dead_code,
-    reason = "shared with approve-pam tests, which use other variants"
+    clippy::missing_panics_doc,
+    reason = "test fakes; a panic is a failed test"
 )]
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use trust::testkit::SoftSkKey;
 
@@ -30,6 +32,8 @@ pub enum Mode {
     Huge,
     /// Offer a garbage identity with a non-UTF-8 comment before these keys.
     GarbageFirst(Vec<SoftSkKey>),
+    /// Like `Keys`, but each signature comes only after this long, as a touch would.
+    SignAfter(Duration, Vec<SoftSkKey>),
 }
 
 fn put_string(out: &mut Vec<u8>, b: &[u8]) {
@@ -62,6 +66,8 @@ fn take_string<'a>(b: &mut &'a [u8]) -> &'a [u8] {
     s
 }
 
+/// A fake agent serving `mode` on a new thread; the returned end is the client's.
+#[must_use]
 pub fn spawn(mode: Mode) -> (UnixStream, JoinHandle<()>) {
     let (client, server) = UnixStream::pair().expect("pair");
     let handle = std::thread::spawn(move || serve(server, &mode));
@@ -69,6 +75,7 @@ pub fn spawn(mode: Mode) -> (UnixStream, JoinHandle<()>) {
 }
 
 /// Answers requests on `server` until it closes.
+#[allow(clippy::needless_pass_by_value, reason = "the thread owns its end")]
 pub fn serve(mut server: UnixStream, mode: &Mode) {
     while let Some(msg) = read_msg(&mut server) {
         match &mode {
@@ -97,7 +104,8 @@ pub fn serve(mut server: UnixStream, mode: &Mode) {
             | Mode::KeysNoTouch(keys)
             | Mode::GarbageFirst(keys)
             | Mode::RefuseSign(keys)
-            | Mode::FailSign(keys) => match msg[0] {
+            | Mode::FailSign(keys)
+            | Mode::SignAfter(_, keys) => match msg[0] {
                 11 => {
                     let mut out = vec![12];
                     out.extend_from_slice(&u32::try_from(keys.len()).expect("fits").to_be_bytes());
@@ -114,6 +122,9 @@ pub fn serve(mut server: UnixStream, mode: &Mode) {
                     let key = keys
                         .iter()
                         .find(|k| k.public().to_bytes().expect("encodes") == blob);
+                    if let Mode::SignAfter(after, _) = mode {
+                        std::thread::sleep(*after);
+                    }
                     if let Some(k) = key {
                         let mut out = vec![14];
                         let flags = u8::from(!matches!(mode, Mode::KeysNoTouch(_)));

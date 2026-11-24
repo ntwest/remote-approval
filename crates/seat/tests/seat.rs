@@ -1,10 +1,8 @@
-mod support;
-
 use std::time::{Duration, Instant};
 
 use approval_msg::Challenge;
+use seat::testkit::{Mode, spawn};
 use seat::{Outcome, ask};
-use support::fake_agent::{Mode, spawn};
 use trust::testkit::SoftSkKey;
 use trust::{CredentialKind, TrustedCredential, issue, verify};
 

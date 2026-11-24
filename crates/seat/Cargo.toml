@@ -11,7 +11,11 @@ agent-wire = { version = "0.1.0", path = "../agent-wire" }
 ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
 trust = { path = "../trust" }
 
+[features]
+testkit = ["trust/testkit"]
+
 [dev-dependencies]
+seat = { path = ".", features = ["testkit"] }
 trust = { path = "../trust", features = ["testkit"] }
 approval-msg = { path = "../approval-msg" }
 

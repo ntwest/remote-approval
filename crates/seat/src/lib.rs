@@ -5,10 +5,13 @@
 
 use agent_wire as wire;
 
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
+
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
-use trust::TrustedCredential;
+pub use trust::TrustedCredential;
 
 /// What one seat answered.
 #[derive(Debug)]
