@@ -1190,6 +1190,7 @@ dependencies = [
  "card-client",
  "classify",
  "ed25519-dalek 3.0.0",
+ "host-lock",
  "layout",
  "rustix",
  "serde_json",

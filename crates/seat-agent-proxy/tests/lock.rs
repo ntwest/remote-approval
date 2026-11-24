@@ -1,35 +1,46 @@
-//! The lock check runs an outside program; one that hangs must not hold a request open.
+//! The seat's lock check reads Hyprland's socket, as the target's does. Unknown counts as locked:
+//! here that refuses, which is the safe side.
 
-use std::os::unix::fs::PermissionsExt;
-use std::time::{Duration, Instant};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixListener;
+use std::path::Path;
 
-use seat_agent_proxy::{CommandLock, LockState};
+use seat_agent_proxy::{HyprlandLock, LockState};
 
-fn script(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-    let path = dir.join("check");
-    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
-    path
+fn me() -> u32 {
+    rustix::process::getuid().as_raw()
+}
+
+/// A Hyprland instance under `runtime` answering `reply` to `j/monitors`.
+fn hyprland(runtime: &Path, reply: &'static str) {
+    let dir = runtime.join("hypr/live");
+    std::fs::create_dir_all(&dir).expect("dir");
+    let listener = UnixListener::bind(dir.join(".socket.sock")).expect("bind");
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let mut buf = [0u8; 64];
+            let _ = s.read(&mut buf);
+            let _ = s.write_all(reply.as_bytes());
+        }
+    });
 }
 
 #[test]
-fn exit_1_is_unlocked_and_exit_0_is_locked() {
+fn a_locked_session_is_locked() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let unlocked = script(tmp.path(), "exit 1");
-    assert!(!CommandLock::new(&unlocked, Duration::from_secs(2)).locked());
-    let locked = script(tmp.path(), "exit 0");
-    assert!(CommandLock::new(&locked, Duration::from_secs(2)).locked());
+    hyprland(tmp.path(), r#"[{"solitaryBlockedBy":["LOCK"]}]"#);
+    assert!(HyprlandLock::new(tmp.path(), me()).locked());
 }
 
 #[test]
-fn a_hung_check_counts_as_locked_after_the_timeout() {
+fn an_unlocked_session_is_unlocked() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let hung = script(tmp.path(), "exec sleep 30");
-    let start = Instant::now();
-    assert!(CommandLock::new(&hung, Duration::from_millis(300)).locked());
-    assert!(
-        start.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        start.elapsed()
-    );
+    hyprland(tmp.path(), r#"[{"solitaryBlockedBy":["WINDOWED"]}]"#);
+    assert!(!HyprlandLock::new(tmp.path(), me()).locked());
+}
+
+#[test]
+fn an_unknown_state_counts_as_locked() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    assert!(HyprlandLock::new(tmp.path(), me()).locked());
 }

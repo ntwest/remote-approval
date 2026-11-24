@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use card_client::OmarchyShell;
-use seat_agent_proxy::{AuthTurn, CommandLock, Deps, Limits, serve};
+use seat_agent_proxy::{AuthTurn, Deps, HyprlandLock, Limits, serve};
 
 fn main() -> ExitCode {
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) else {
@@ -18,6 +18,7 @@ fn main() -> ExitCode {
     };
     let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
     let dir = runtime.join(layout::RUNTIME_SUBDIR);
+    let lock = HyprlandLock::new(&runtime, rustix::process::getuid().as_raw());
     let socket = dir.join(layout::SEAT_SOCKET);
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
@@ -37,7 +38,7 @@ fn main() -> ExitCode {
         queue: Arc::new(AuthTurn {
             tool: home.join(".local/bin/auth-turn"),
         }),
-        lock: Arc::new(CommandLock::omarchy()),
+        lock: Arc::new(lock),
         log,
         reset_signer: Arc::new(reset_signer),
         notify: Arc::new(notify),
