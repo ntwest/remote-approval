@@ -143,6 +143,7 @@ fn rig(peers: PinPeers, card_secs: u64) -> Rig {
         auth: auth.clone(),
         keys: Arc::new(RwLock::new(vec![enrolled(&key, 0x05)])),
         runtime_dir: tmp.path().to_owned(),
+        hosts: Arc::default(),
         known_hosts: tmp.path().join("known_hosts"),
         shell: shell.clone(),
         queue: Arc::new(FreeQueue),

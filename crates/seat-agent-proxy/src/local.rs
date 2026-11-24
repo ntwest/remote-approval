@@ -10,7 +10,8 @@ use crate::pin::{runs, stat};
 const TAKES_ARGUMENT: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 
 /// `-o` options that make ssh load a library or run a program which could talk to the key, or
-/// say which host is reached, in its place; ssh compares them without case.
+/// say which host is reached, in its place; ssh compares them without case. `-I` sets one, and
+/// `-F` names a config file that may set any of them.
 const OVERRIDES: [&str; 3] = ["SecurityKeyProvider", "PKCS11Provider", "ProxyCommand"];
 
 /// The process on the other end of a local connection.
@@ -19,14 +20,20 @@ pub struct Caller {
     pub pid: i32,
     /// Its start time, which tells it apart from a later process with its pid.
     pub start: u64,
-    /// Whether it is the configured ssh, of this user, with none of [`OVERRIDES`], and still
-    /// the same process once all of that was read.
+    /// Whether it is the configured ssh, of this user, with none of [`OVERRIDES`] and no `-F`
+    /// on its command line, no `LD_` loader variable in its environment, and still the same
+    /// process once all of that was read.
     pub verified: bool,
     /// The host its command line names, for a plain `publickey` login, which names none.
     pub destination: Option<String>,
 }
 
 /// Who is on the other end of `stream`, where `ssh_exe` is the seat's ssh.
+///
+/// Verified means only what `/proc/<pid>` shows. Accepted limits, which a same-user process
+/// can use: a `ProxyCommand`, `PKCS11Provider` or `SecurityKeyProvider` in `~/.ssh/config` or
+/// a file it includes; a process that connects, then has the connecting process exec ssh while
+/// a child it forked talks on the socket; and ptrace of a running ssh by the same user.
 pub(crate) fn caller(stream: &UnixStream, ssh_exe: &Path) -> Caller {
     let mut c = Caller {
         pid: 0,
@@ -50,11 +57,14 @@ pub(crate) fn caller(stream: &UnixStream, ssh_exe: &Path) -> Caller {
         .map(|a| String::from_utf8_lossy(a).into_owned())
         .collect();
     let line = parse(&args);
+    // The loader reads these before ssh runs; an unreadable environment counts as one.
+    let loader_free = std::fs::read(format!("/proc/{}/environ", c.pid))
+        .is_ok_and(|env| !env.split(|&b| b == 0).any(|v| v.starts_with(b"LD_")));
     // A pid taken over by another process meanwhile: what was read belongs to neither.
     if stat(c.pid).map(|(_, s)| s) != Some(start) {
         return c;
     }
-    c.verified = is_ssh && !line.overridden;
+    c.verified = is_ssh && loader_free && !line.overridden;
     c.destination = line.host;
     c
 }
@@ -96,8 +106,8 @@ fn parse(args: &[String]) -> SshLine {
             } else {
                 rest
             };
-            // `-I` is PKCS11Provider's own flag.
-            line.overridden |= flag == 'I' || (flag == 'o' && overrides(value));
+            // `-I` is PKCS11Provider's own flag; `-F` names a config file that may set any.
+            line.overridden |= matches!(flag, 'I' | 'F') || (flag == 'o' && overrides(value));
             break;
         }
     }
@@ -174,6 +184,9 @@ mod tests {
             &["-Cvo", "SecurityKeyProvider=x", "h"],
             &["-Ix.so", "h"],
             &["h", "-o", "ProxyCommand=x"],
+            &["-F", "evil.conf", "h"],
+            &["-Fevil.conf", "h"],
+            &["-CvF", "evil.conf", "h"],
         ] {
             assert!(line(args).overridden, "{args:?}");
         }

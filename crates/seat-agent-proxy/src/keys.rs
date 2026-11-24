@@ -1,6 +1,8 @@
 //! The security-key handles the seat config names: what the service signs with. A handle file
 //! holds no secret, only the credential id, the application, the flags and the public key.
 
+use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::path::Path;
 use std::sync::{PoisonError, RwLock};
 
@@ -60,15 +62,17 @@ pub fn load_keys(cfg: &SeatConfig) -> Result<Vec<EnrolledKey>, String> {
     cfg.keys.iter().map(load_key).collect()
 }
 
-/// Reads `seat.toml` at `config` and every key file it names, then puts those keys in `keys`;
-/// `~` in the config is `home`. Returns how many keys were loaded.
+/// Reads `seat.toml` at `config` and every key file it names, then puts those keys in `keys`
+/// and its `[[host]]` aliases, each to its host, in `hosts`; `~` in the config is `home`.
+/// Returns how many keys were loaded.
 ///
 /// # Errors
 ///
 /// The config or key file that could not be read or is invalid, named in the message. `keys`
-/// is then left as it was.
-pub fn reload_keys(
+/// and `hosts` are then left as they were.
+pub fn reload_keys<S: BuildHasher + Default>(
     keys: &RwLock<Vec<EnrolledKey>>,
+    hosts: &RwLock<HashMap<String, String, S>>,
     config: &Path,
     home: &Path,
 ) -> Result<usize, String> {
@@ -78,6 +82,8 @@ pub fn reload_keys(
     let loaded = load_keys(&seat)?;
     let count = loaded.len();
     *keys.write().unwrap_or_else(PoisonError::into_inner) = loaded;
+    *hosts.write().unwrap_or_else(PoisonError::into_inner) =
+        seat.hosts.into_iter().map(|h| (h.alias, h.host)).collect();
     Ok(count)
 }
 

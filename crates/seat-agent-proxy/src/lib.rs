@@ -5,9 +5,10 @@
 //!
 //! It has two front doors. The socket SSH forwards serves remote requests, as above. The local
 //! socket serves the seat's own ssh (see [`serve_local`]): it lists only login keys, refuses
-//! approvals, and takes a plain `publickey` login's destination from its caller's command line.
-//! A caller that is not the configured ssh, or an ssh told to load a key provider or run a
-//! proxy command, is shown as unverified, and its requests for a PIN key are refused.
+//! approvals, and takes a plain `publickey` login's destination from its caller's command line,
+//! through the seat config's `[[host]]` aliases. A caller that is not the configured ssh, or an
+//! ssh told to load a key provider, run a proxy command or read another config file, or started
+//! with a loader variable, is shown as unverified, and its requests for a PIN key are refused.
 //!
 //! A sign request goes, in order: the request's own checks; the allowed check, where the key
 //! must be listed for this purpose and, for a login, for this user and destination; the seat's
@@ -37,6 +38,7 @@ pub mod sksig;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 
+use std::collections::HashMap;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -95,6 +97,9 @@ pub struct Deps {
     pub auth: Arc<dyn Authenticator>,
     /// The keys `seat.toml` lists, replaced on a reload.
     pub keys: Arc<RwLock<Vec<EnrolledKey>>>,
+    /// `seat.toml`'s `[[host]]` aliases, each to the host name `logins` use; replaced on a
+    /// reload. A local plain `publickey` login's reported alias is matched as its host.
+    pub hosts: Arc<RwLock<HashMap<String, String>>>,
     pub runtime_dir: PathBuf,
     /// The seat user's `~/.ssh/known_hosts`, read for each request to name hosts: a login's
     /// destination name is matched against the seat config's `logins`.

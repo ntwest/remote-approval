@@ -1,6 +1,7 @@
 //! The signing core against the fake authenticator: signature format, one sign per device,
 //! cancel, a key that ignores cancel, PIN failures and the key store. No real key is touched.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -325,7 +326,9 @@ fn seat_toml(dir: &Path, soft: &SoftSkKey) -> std::path::PathBuf {
     std::fs::write(
         &config,
         format!(
-            "[[key]]\nfile = \"{}\"\npurposes = [\"approval\"]\n",
+            "[[key]]\nfile = \"{}\"\npurposes = [\"approval\"]\n\n\
+             [[host]]\nalias = \"basement-root\"\nhost = \"basement\"\n\n\
+             [[host]]\nalias = \"laptop\"\n",
             file.display()
         ),
     )
@@ -334,14 +337,21 @@ fn seat_toml(dir: &Path, soft: &SoftSkKey) -> std::path::PathBuf {
 }
 
 #[test]
-fn reload_replaces_the_keys() {
+fn reload_replaces_the_keys_and_host_names() {
     let soft = SoftSkKey::generate();
     let dir = tempfile::tempdir().expect("tempdir");
     let config = seat_toml(dir.path(), &soft);
     let keys = std::sync::RwLock::new(Vec::new());
-    assert_eq!(reload_keys(&keys, &config, dir.path()), Ok(1));
+    let hosts = std::sync::RwLock::new(HashMap::from([("old".to_owned(), "gone".to_owned())]));
+    assert_eq!(reload_keys(&keys, &hosts, &config, dir.path()), Ok(1));
     let keys = keys.read().expect("keys");
     assert_eq!(keys.first().map(|k| &k.public), Some(&soft.public()));
+    let hosts = hosts.read().expect("hosts");
+    let want = HashMap::from([
+        ("basement-root".to_owned(), "basement".to_owned()),
+        ("laptop".to_owned(), "laptop".to_owned()),
+    ]);
+    assert_eq!(*hosts, want);
 }
 
 #[test]
@@ -350,12 +360,18 @@ fn a_failed_reload_keeps_the_old_keys() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = seat_toml(dir.path(), &soft);
     let keys = std::sync::RwLock::new(vec![enrolled(&soft, 0x01)]);
+    let hosts = std::sync::RwLock::new(HashMap::from([("a".to_owned(), "b".to_owned())]));
     std::fs::write(&config, "[[key]]\nfile = ").expect("break seat.toml");
-    let err = reload_keys(&keys, &config, dir.path()).expect_err("broken config refused");
+    let err = reload_keys(&keys, &hosts, &config, dir.path()).expect_err("broken config refused");
     assert!(err.contains("seat.toml"), "{err}");
     std::fs::remove_file(&config).expect("remove seat.toml");
-    assert!(reload_keys(&keys, &config, dir.path()).is_err());
+    assert!(reload_keys(&keys, &hosts, &config, dir.path()).is_err());
     assert_eq!(keys.read().expect("keys").len(), 1, "the old keys stay");
+    assert_eq!(
+        hosts.read().expect("hosts").len(),
+        1,
+        "the old host names stay"
+    );
 }
 
 #[test]

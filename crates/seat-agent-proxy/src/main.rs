@@ -4,6 +4,7 @@
 //! the `remote-approval-proxy` user unit. `SIGHUP` reloads the keys. It never sets
 //! `SSH_ASKPASS` for anything.
 
+use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -29,13 +30,20 @@ fn main() -> ExitCode {
     };
     let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
     let keys = Arc::new(RwLock::new(Vec::new()));
+    let hosts = Arc::default();
     let config = home.join(layout::SEAT_CONFIG);
     // Watched before the first load, so a SIGHUP sent meanwhile is not lost or fatal.
-    if let Err(e) = reload_on_sighup(Arc::clone(&keys), config.clone(), home.clone()) {
+    let watched = reload_on_sighup(
+        Arc::clone(&keys),
+        Arc::clone(&hosts),
+        config.clone(),
+        home.clone(),
+    );
+    if let Err(e) = watched {
         log(&format!("cannot watch for SIGHUP: {e}"));
         return ExitCode::FAILURE;
     }
-    reload(&keys, &config, &home);
+    reload(&keys, &hosts, &config, &home);
     let dir = runtime.join(layout::RUNTIME_SUBDIR);
     let lock = HyprlandLock::new(&runtime, rustix::process::getuid().as_raw());
     let _ = std::fs::create_dir_all(&dir);
@@ -46,6 +54,7 @@ fn main() -> ExitCode {
     let deps = Deps {
         auth: Arc::new(Libfido2::default()),
         keys,
+        hosts,
         runtime_dir: runtime,
         known_hosts: home.join(".ssh/known_hosts"),
         shell: Arc::new(OmarchyShell),
@@ -95,25 +104,30 @@ fn listen(dir: &Path) -> Option<(UnixListener, UnixListener)> {
     Some((bind(layout::SEAT_SOCKET)?, bind(layout::LOCAL_SOCKET)?))
 }
 
-/// Loads the keys `config` lists into `keys`. On an error the keys loaded before stay, and the
-/// error is logged; at start that means no keys until a good reload.
-fn reload(keys: &RwLock<Vec<EnrolledKey>>, config: &Path, home: &Path) {
-    match reload_keys(keys, config, home) {
+/// The `[[host]]` aliases `seat.toml` lists, each to its host.
+type HostNames = RwLock<HashMap<String, String>>;
+
+/// Loads the keys and host aliases `config` lists into `keys` and `hosts`. On an error those
+/// loaded before stay, and the error is logged; at start that means no keys until a good
+/// reload.
+fn reload(keys: &RwLock<Vec<EnrolledKey>>, hosts: &HostNames, config: &Path, home: &Path) {
+    match reload_keys(keys, hosts, config, home) {
         Ok(n) => log(&format!("loaded {n} keys from {}", config.display())),
         Err(e) => log(&format!("kept the keys loaded before: {e}")),
     }
 }
 
-/// Reloads the keys on every `SIGHUP`, on a thread of its own.
+/// Reloads the keys and host aliases on every `SIGHUP`, on a thread of its own.
 fn reload_on_sighup(
     keys: Arc<RwLock<Vec<EnrolledKey>>>,
+    hosts: Arc<HostNames>,
     config: PathBuf,
     home: PathBuf,
 ) -> std::io::Result<()> {
     let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGHUP])?;
     std::thread::spawn(move || {
         for _ in signals.forever() {
-            reload(&keys, &config, &home);
+            reload(&keys, &hosts, &config, &home);
         }
     });
     Ok(())

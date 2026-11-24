@@ -280,6 +280,7 @@ fn rig_in(
         auth: auth.clone(),
         keys: Arc::clone(&keys),
         runtime_dir: tmp.path().to_owned(),
+        hosts: Arc::default(),
         known_hosts: tmp.path().join("known_hosts"),
         shell: shell.clone(),
         queue: queue.clone(),

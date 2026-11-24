@@ -12,12 +12,12 @@ use card_client::{Card, CardState, PinPrompt, Reply, Shown};
 use classify::{Kind, KnownHosts, Login, Target, classify, login_target};
 use fido::{FidoError, PinBuf};
 
-use crate::State;
 use crate::binds::Binds;
 use crate::card::{self, Dest, Request};
 use crate::keys::EnrolledKey;
 use crate::local::Caller;
 use crate::pin::{self, PinChannel};
+use crate::{Deps, State};
 
 /// How long the proxy waits for the next message on an idle connection.
 const IDLE: Duration = Duration::from_secs(3600);
@@ -135,7 +135,7 @@ fn sign(
     let now = unix_now();
     let known =
         KnownHosts::parse(&std::fs::read_to_string(&state.deps.known_hosts).unwrap_or_default());
-    let Some(request) = checked_request(data, blob, binds, front, now, log) else {
+    let Some(request) = checked_request(data, blob, binds, front, now, &state.deps) else {
         return vec![wire::FAILURE];
     };
     let Some(key) = allowed_key(&state.deps.keys, blob, &request, &known, log) else {
@@ -213,15 +213,16 @@ fn sign(
 /// The request in sign data `data` for key blob `key`, once it may be shown: an approval still
 /// valid at `now`, on the forwarded socket; or a login tied to a verified host on this
 /// connection, or on the local socket a plain `publickey` login to the host its caller's
-/// command line names. `None` is logged.
+/// command line names, through the seat config's `[[host]]` aliases. `None` is logged.
 fn checked_request(
     data: &[u8],
     key: &[u8],
     binds: &Binds,
     front: &Front,
     now: u64,
-    log: fn(&str),
+    deps: &Deps,
 ) -> Option<Request> {
+    let log = deps.log;
     Some(match classify(data) {
         Kind::Approval(_) if matches!(front, Front::Local(_)) => {
             log("refused: an approval challenge on the local socket");
@@ -237,11 +238,17 @@ fn checked_request(
         Kind::Login(l) => {
             let dest = match front {
                 Front::Local(c) if l.host_key_blob.is_none() => {
-                    let Some(host) = &c.destination else {
+                    let Some(typed) = &c.destination else {
                         log("refused: a plain publickey login from a caller naming no host");
                         return None;
                     };
-                    Dest::Reported(host.clone())
+                    let hosts = deps.hosts.read().unwrap_or_else(PoisonError::into_inner);
+                    // An alias the seat config does not list stays as typed.
+                    let host = hosts.get(typed).unwrap_or(typed).clone();
+                    Dest::Reported {
+                        typed: typed.clone(),
+                        host,
+                    }
                 }
                 _ => Dest::Verified(verified_target(&l, binds, log)?),
             };
@@ -305,7 +312,7 @@ fn allowed_key(
                     };
                     host
                 }
-                Dest::Reported(host) => host.clone(),
+                Dest::Reported { host, .. } => host.clone(),
             };
             if !key.logins.iter().any(|uh| uh.matches(&l.user, &host)) {
                 // The user comes from the far end; Debug escapes anything odd in it.

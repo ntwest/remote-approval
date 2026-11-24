@@ -19,8 +19,9 @@ pub(crate) enum Request {
 pub(crate) enum Dest {
     /// Tied to a host by the connection's verified binds.
     Verified(Target),
-    /// Named only by the local caller's command line, for a plain `publickey` login.
-    Reported(String),
+    /// Named only by the local caller's command line, for a plain `publickey` login: the host
+    /// as typed, and the host the seat config's `[[host]]` alias names, or the same.
+    Reported { typed: String, host: String },
 }
 
 /// The label for the seat's turn queue.
@@ -33,7 +34,9 @@ pub(crate) fn label(r: &Request) -> String {
         Request::Login(l, Dest::Verified(t)) => {
             format!("Log in as {} to {}", l.user, fingerprint(&t.destination))
         }
-        Request::Login(l, Dest::Reported(host)) => format!("Log in as {} to {host}", l.user),
+        Request::Login(l, Dest::Reported { host, .. }) => {
+            format!("Log in as {} to {host}", l.user)
+        }
     }
 }
 
@@ -124,8 +127,13 @@ fn login_card(
             let hops: Vec<String> = t.hops.iter().map(|h| host_label(h, known).0).collect();
             (name, rows, hops)
         }
-        Dest::Reported(host) => {
-            let rows = vec![row("Destination", host.clone(), RowKind::Reported)];
+        Dest::Reported { typed, host } => {
+            let shown = if typed == host {
+                host.clone()
+            } else {
+                format!("{typed} → {host}")
+            };
+            let rows = vec![row("Destination", shown, RowKind::Reported)];
             (host.clone(), rows, Vec::new())
         }
     };

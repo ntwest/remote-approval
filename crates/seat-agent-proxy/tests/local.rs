@@ -5,6 +5,7 @@
 //! binary run again with an ssh-like command line, relaying its stdin and stdout to the socket.
 //! libtest would refuse those arguments, so this binary runs its own tests (`harness = false`).
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -113,13 +114,14 @@ fn logins(list: &[&str]) -> Vec<UserHost> {
 
 fn login_key(k: &SoftSkKey, flags: u8) -> EnrolledKey {
     EnrolledKey {
-        logins: logins(&["ntw@laptop", "root@laptop"]),
+        logins: logins(&["ntw@laptop", "root@laptop", "root@basement"]),
         ..enrolled(k, flags)
     }
 }
 
 /// A local socket whose ssh is `ssh_exe`, listing a touch key and a PIN key for logging in as
-/// ntw or root to laptop, and an approval-only key.
+/// ntw or root to laptop and as root to basement, and an approval-only key. The seat config's
+/// `[[host]]` alias `basement-root` is host `basement`.
 fn rig(ssh_exe: &Path) -> Rig {
     let tmp = tempfile::tempdir().expect("tmp");
     let socket = tmp.path().join("local.sock");
@@ -147,6 +149,10 @@ fn rig(ssh_exe: &Path) -> Rig {
     let deps = Deps {
         auth,
         keys: Arc::new(RwLock::new(keys)),
+        hosts: Arc::new(RwLock::new(HashMap::from([(
+            "basement-root".to_owned(),
+            "basement".to_owned(),
+        )]))),
         runtime_dir: tmp.path().to_owned(),
         known_hosts: tmp.path().join("known_hosts"),
         shell: shell.clone(),
@@ -200,13 +206,32 @@ impl Drop for Peer {
 }
 
 fn peer(r: &Rig, args: &[&str]) -> Peer {
+    peer_with(r, args, &[])
+}
+
+/// A caller run with `args` and, besides a clean environment, `env`. cargo sets loader
+/// variables such as `LD_LIBRARY_PATH` for tests; a clean caller has none.
+fn peer_with(r: &Rig, args: &[&str], env: &[(&str, &str)]) -> Peer {
     let (conn, theirs) = UnixStream::pair().expect("pair");
     let out = OwnedFd::from(theirs.try_clone().expect("clone"));
-    let child = Command::new(this_exe())
+    let mut cmd = Command::new(this_exe());
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"LD_") {
+            cmd.env_remove(name);
+        }
+    }
+    let child = cmd
         .args(args)
+        .envs(env.iter().copied())
         .env(PEER_SOCKET, &r.socket)
         .stdin(Stdio::from(OwnedFd::from(theirs)))
         .stdout(Stdio::from(out))
+        // The loader warns there about the missing libraries the tests name.
+        .stderr(if env.is_empty() {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
         .spawn()
         .expect("spawn peer");
     Peer { conn, child }
@@ -333,7 +358,7 @@ fn non_ssh_caller_unverified_and_pin_key_refused() {
 }
 
 fn ssh_with_security_key_provider_override_unverified() {
-    let spellings: [&[&str]; 8] = [
+    let spellings: [&[&str]; 10] = [
         &["-oSecurityKeyProvider=/tmp/evil.so", "laptop"],
         &["-o", "SecurityKeyProvider /tmp/evil.so", "laptop"],
         &["-o", "PKCS11Provider=/tmp/evil.so", "laptop"],
@@ -342,6 +367,8 @@ fn ssh_with_security_key_provider_override_unverified() {
         &["-oproxycommand=nc", "laptop"],
         &["-vo", " ProxyCommand = nc", "laptop"],
         &["laptop", "-o", "PROXYCOMMAND=nc"],
+        &["-F", "/tmp/evil.conf", "laptop"],
+        &["-vF/tmp/evil.conf", "laptop"],
     ];
     let r = rig(&this_exe());
     for args in spellings {
@@ -360,6 +387,44 @@ fn ssh_with_security_key_provider_override_unverified() {
     let reply = send(&p, &plain_login(&r.touch, "ntw"));
     assert_eq!(reply[0], wire::SIGN_RESPONSE);
     assert_eq!(row(&first_card(&r), "Caller")["kind"], "observed");
+}
+
+fn loader_variables_make_a_caller_unverified() {
+    let r = rig(&this_exe());
+    for var in ["LD_PRELOAD", "LD_AUDIT"] {
+        let p = peer_with(&r, &["laptop"], &[(var, "/nonexistent/evil.so")]);
+        let refusals = log_count("unverified caller");
+        assert_eq!(
+            send(&p, &plain_login(&r.pin, "ntw")),
+            vec![wire::FAILURE],
+            "{var}"
+        );
+        assert_eq!(log_count("unverified caller"), refusals + 1, "{var}");
+    }
+    assert_eq!(cards(&r).len(), 0, "no card");
+    // The same ssh with a clean environment is verified.
+    let p = peer_with(&r, &["laptop"], &[("LANG", "C")]);
+    let reply = send(&p, &plain_login(&r.touch, "ntw"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE);
+    assert_eq!(row(&first_card(&r), "Caller")["kind"], "observed");
+}
+
+fn a_reported_alias_is_matched_as_its_host() {
+    let r = rig(&this_exe());
+    let p = peer(&r, &["basement-root"]);
+    let reply = send(&p, &plain_login(&r.touch, "root"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed");
+    let card = first_card(&r);
+    assert_eq!(card["title"], "Log in to basement as root", "{card}");
+    let dest = row(&card, "Destination");
+    assert_eq!(dest["value"], "basement-root → basement", "{card}");
+    assert_eq!(dest["kind"], "reported", "{card}");
+    // An alias the seat config does not list stays as typed.
+    let p = peer(&r, &["root-basement"]);
+    assert_eq!(
+        send(&p, &plain_login(&r.touch, "root")),
+        vec![wire::FAILURE]
+    );
 }
 
 fn plain_publickey_login_shows_reported_destination() {
@@ -466,7 +531,7 @@ fn main() {
         relay(&socket);
         return;
     }
-    let tests: [(&str, fn()); 8] = [
+    let tests: [(&str, fn()); 10] = [
         ("verified_ssh_caller", verified_ssh_caller),
         (
             "non_ssh_caller_unverified_and_pin_key_refused",
@@ -495,6 +560,14 @@ fn main() {
         (
             "listing_offers_login_keys_only",
             listing_offers_login_keys_only,
+        ),
+        (
+            "loader_variables_make_a_caller_unverified",
+            loader_variables_make_a_caller_unverified,
+        ),
+        (
+            "a_reported_alias_is_matched_as_its_host",
+            a_reported_alias_is_matched_as_its_host,
         ),
     ];
     // Arguments not starting with '-' filter by name, as libtest's do.
