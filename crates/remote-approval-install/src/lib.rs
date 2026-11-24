@@ -3,7 +3,9 @@
 //! change is reported through `log` before it is made, and running a step twice is safe.
 
 pub mod doctor;
+mod pam;
 pub mod seat;
+mod skills;
 pub mod target;
 
 use std::fs;

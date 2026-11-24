@@ -81,15 +81,7 @@ pub fn target(p: &Paths) -> Vec<Check> {
             file(&p.user(layout::USER_BIN_APPROVAL_SEAT)),
             "approval-seat installed",
         ),
-        check(
-            [".claude/skills", ".codex/skills"].iter().all(|home| {
-                ["seat", "approval-seat"].iter().all(|name| {
-                    p.user(&format!("{home}/{name}/{}", crate::target::SKILL_MARK))
-                        .is_file()
-                })
-            }),
-            "agent skills installed",
-        ),
+        check(crate::skills::installed(p), "agent skills installed"),
     ];
     if p.live() {
         let protect = Command::new("systemctl")

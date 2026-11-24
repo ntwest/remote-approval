@@ -539,3 +539,21 @@ fn uninstall_removes_only_our_skills() {
     }
     assert!(other.join("SKILL.md").is_file());
 }
+
+#[test]
+fn doctor_checks_every_installed_skill() {
+    let e = env();
+    target::install_user(&e.p, &mut quiet()).expect("user");
+    let ok = |e: &Env| {
+        doctor::target(&e.p)
+            .iter()
+            .any(|c| c.what == "agent skills installed" && c.status == doctor::Status::Ok)
+    };
+    assert!(ok(&e));
+    fs::remove_file(e.p.user(&format!(
+        ".codex/skills/approval-seat/{}",
+        target::SKILL_MARK
+    )))
+    .expect("rm");
+    assert!(!ok(&e));
+}
