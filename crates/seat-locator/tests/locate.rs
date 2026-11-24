@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use host_lock::Lock;
-use seat_choice::{Scope, note_used, store};
+use seat_choice::{ChoiceStore, Scope, note_used, store};
 use seat_locator::{Located, NoSeat, Requester, Source, locate};
 use socket_resolver::{SeatFile, SshSession};
 
@@ -76,16 +76,9 @@ fn dirs() -> Dirs {
 
 fn go(d: &Dirs, now: u64, remote: &str) -> Result<Located, NoSeat> {
     let r = Requester::read(&d.proc_root, 4300);
-    locate(
-        &r,
-        &d.choices,
-        &d.used,
-        uid(),
-        now,
-        &sessions(remote),
-        &seats(),
-        &|| Lock::Unlocked,
-    )
+    locate(&r, &choices(d), now, &sessions(remote), &seats(), &|| {
+        Lock::Unlocked
+    })
 }
 
 #[test]
@@ -211,12 +204,7 @@ fn ancestry_stops_at_64() {
         uid: UID,
     }];
     // Past 64 the leader is out of sight, so this reads as a desktop request.
-    assert!(
-        locate(&r, &d.choices, &d.used, uid(), 1000, &s, &seats(), &|| {
-            Lock::Unlocked
-        })
-        .is_err()
-    );
+    assert!(locate(&r, &choices(&d), 1000, &s, &seats(), &|| { Lock::Unlocked }).is_err());
 }
 
 #[test]
@@ -246,16 +234,7 @@ fn desktop(
         asked.set(asked.get() + 1);
         lock
     };
-    locate(
-        &r,
-        &d.choices,
-        &d.used,
-        uid(),
-        1000,
-        sessions,
-        &seats(),
-        &host_lock,
-    )
+    locate(&r, &choices(d), 1000, sessions, &seats(), &host_lock)
 }
 
 fn session_from(leader: u32, ip: &str) -> SshSession {
@@ -378,9 +357,7 @@ fn ssh_and_herdr_requests_never_ask_the_lock() {
         let r = Requester::read(&d.proc_root, 4300);
         let _ = locate(
             &r,
-            &d.choices,
-            &d.used,
-            uid(),
+            &choices(&d),
             1000,
             &sessions("100.64.0.10"),
             &seats(),
@@ -388,4 +365,12 @@ fn ssh_and_herdr_requests_never_ask_the_lock() {
         );
     }
     assert_eq!(asked.get(), 0);
+}
+
+fn choices(d: &Dirs) -> ChoiceStore {
+    ChoiceStore {
+        dir: d.choices.clone(),
+        used: d.used.clone(),
+        uid: uid(),
+    }
 }

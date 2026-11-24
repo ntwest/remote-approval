@@ -40,10 +40,8 @@ pub trait Sessions {
 pub trait SeatAddresses {
     fn addresses(&self, seat: &str) -> Vec<IpAddr>;
 
-    /// The seat an address belongs to. None by default: only the seats file knows.
-    fn seat_for(&self, _ip: IpAddr) -> Option<String> {
-        None
-    }
+    /// The seat an address belongs to.
+    fn seat_for(&self, ip: IpAddr) -> Option<String>;
 }
 
 /// A checked, connected forwarded agent socket.
@@ -68,7 +66,15 @@ pub fn resolve(
     sessions: &dyn Sessions,
     addrs: &dyn SeatAddresses,
 ) -> Option<Resolved> {
-    resolve_from(seat, None, uid, home, Path::new("/proc"), sessions, addrs)
+    resolve_from(
+        seat,
+        None,
+        uid,
+        home,
+        Path::new("/proc"),
+        &sessions.ssh_sessions(uid),
+        addrs,
+    )
 }
 
 /// As [`resolve`], but with `Some(leader)` only that SSH session's socket qualifies: the one the
@@ -80,7 +86,7 @@ pub fn resolve_from(
     uid: u32,
     home: &Path,
     proc_root: &Path,
-    sessions: &dyn Sessions,
+    sessions: &[SshSession],
     addrs: &dyn SeatAddresses,
 ) -> Option<Resolved> {
     let seat_addrs = addrs.addresses(seat);
@@ -88,8 +94,7 @@ pub fn resolve_from(
         return None;
     }
     let leaders: Vec<u32> = sessions
-        .ssh_sessions(uid)
-        .into_iter()
+        .iter()
         .filter(|s| s.uid == uid)
         .filter(|s| {
             s.remote_host

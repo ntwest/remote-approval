@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use approve_pam::{Config, DEADLINE, Verdict, journal, run};
+use approve_pam::{Config, DEADLINE, Host, Verdict, journal, run};
 use nix::unistd::User;
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use socket_resolver::{Logind, SeatFile};
@@ -58,15 +58,19 @@ fn main() -> ExitCode {
         deadline: DEADLINE,
     };
     let seats = SeatFile::read(std::path::Path::new(layout::SEATS_FILE));
+    let host_lock = || host_lock::hyprland(&cfg.runtime_dir, uid);
+    let host = Host {
+        sessions: &Logind,
+        addrs: &seats,
+        lock: &host_lock,
+    };
     let verdict = run(
         &cfg,
         &user.name,
         uid,
-        &Logind,
-        &seats,
+        &host,
         &mut watch_requester,
         &mut journal::send,
-        &|| host_lock::hyprland(&cfg.runtime_dir, uid),
     );
     match verdict {
         Verdict::Approved => ExitCode::SUCCESS,

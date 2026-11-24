@@ -23,6 +23,10 @@ impl SeatAddresses for FakeAddrs {
             _ => vec![],
         }
     }
+
+    fn seat_for(&self, _ip: IpAddr) -> Option<String> {
+        None
+    }
 }
 
 fn me() -> u32 {
@@ -181,7 +185,7 @@ fn a_named_leader_only_takes_its_own_sessions_socket() {
         real_uid(),
         home.path(),
         Path::new("/proc"),
-        &s,
+        &s.0,
         &FakeAddrs,
     )
     .expect("our session's socket");
@@ -193,7 +197,7 @@ fn a_named_leader_only_takes_its_own_sessions_socket() {
             real_uid(),
             home.path(),
             Path::new("/proc"),
-            &s,
+            &s.0,
             &FakeAddrs
         )
         .is_none(),
@@ -206,7 +210,7 @@ fn a_named_leader_only_takes_its_own_sessions_socket() {
             real_uid(),
             home.path(),
             Path::new("/proc"),
-            &s,
+            &s.0,
             &FakeAddrs
         )
         .is_some()
@@ -229,7 +233,7 @@ fn resolve_from_reads_parents_under_proc_root() {
         real_uid(),
         home.path(),
         proc_root.path(),
-        &s,
+        &s.0,
         &FakeAddrs,
     )
     .expect("found through the fake tree");

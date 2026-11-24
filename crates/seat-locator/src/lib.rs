@@ -9,10 +9,9 @@
 mod proc;
 
 use std::net::IpAddr;
-use std::path::Path;
 
 use host_lock::Lock;
-use seat_choice::{Scope, live_seat, load, used_unix};
+use seat_choice::{ChoiceStore, Scope};
 use socket_resolver::{SeatAddresses, SshSession};
 
 pub use proc::Requester;
@@ -48,6 +47,27 @@ pub struct Located {
     pub source: Source,
 }
 
+impl Located {
+    /// The choice this seat came from, whose clock an approval restarts.
+    #[must_use]
+    pub fn choice_scope(&self) -> Option<Scope> {
+        match &self.source {
+            Source::Pane(scope) => Some(scope.clone()),
+            Source::All => Some(Scope::All),
+            Source::SshSession { .. } | Source::Desktop => None,
+        }
+    }
+
+    /// The SSH session whose socket should be used, when the seat came from one.
+    #[must_use]
+    pub fn leader(&self) -> Option<u32> {
+        match self.source {
+            Source::SshSession { leader_pid } => Some(leader_pid),
+            _ => None,
+        }
+    }
+}
+
 /// Why no seat was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoSeat {
@@ -78,29 +98,21 @@ impl std::fmt::Display for NoSeat {
     }
 }
 
-/// The seat for requester `r` of user `uid`. `host_lock` is asked only for a desktop request.
+/// The seat for requester `r`, whose choices are in `store`. `host_lock` is asked only for a desktop request.
 ///
 /// # Errors
 ///
 /// [`NoSeat`] says why there is none.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each is one input the spec's sources read; a struct would only rename them"
-)]
 pub fn locate(
     r: &Requester,
-    choices: &Path,
-    used: &Path,
-    uid: u32,
+    store: &ChoiceStore,
     now: u64,
     sessions: &[SshSession],
     seats: &dyn SeatAddresses,
     host_lock: &dyn Fn() -> Lock,
 ) -> Result<Located, NoSeat> {
-    let chosen = |scope: &Scope| {
-        let c = load(choices, uid, scope)?;
-        live_seat(&c, used_unix(used, uid, scope), now).map(str::to_owned)
-    };
+    let uid = store.uid;
+    let chosen = |scope: &Scope| store.live(scope, now);
     if let Some(pane) = &r.pane
         && let Some(seat) = chosen(pane)
     {

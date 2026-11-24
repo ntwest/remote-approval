@@ -220,3 +220,26 @@ pub fn parse_duration(s: &str) -> Option<u64> {
     let secs = digits.parse::<u64>().ok()?.checked_mul(unit)?;
     (1..=MAX_IDLE_SECS).contains(&secs).then_some(secs)
 }
+
+/// One user's choices as `approve-pam` reads them: the choice folder, the root-owned use notes,
+/// and whose they are.
+#[derive(Debug, Clone)]
+pub struct ChoiceStore {
+    pub dir: std::path::PathBuf,
+    pub used: std::path::PathBuf,
+    pub uid: u32,
+}
+
+impl ChoiceStore {
+    /// The seat chosen for `scope`, while the choice is live.
+    #[must_use]
+    pub fn live(&self, scope: &Scope, now: u64) -> Option<String> {
+        let c = load(&self.dir, self.uid, scope)?;
+        live_seat(&c, used_unix(&self.used, self.uid, scope), now).map(str::to_owned)
+    }
+
+    /// Notes that an approval used the choice for `scope`.
+    pub fn note_used(&self, scope: &Scope) {
+        note_used(&self.used, self.uid, scope);
+    }
+}

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use approve_pam::{Config, Verdict, run};
+use approve_pam::{Config, Host, Verdict, run};
 use fake_agent::{Mode, serve};
 use host_lock::Lock;
 use requester::{Record, write_record};
@@ -182,16 +182,15 @@ fn go_verdict(e: &Env) -> (Verdict, Vec<String>) {
 /// Runs with this host's lock state as `lock`.
 fn go_locked(e: &Env, lock: Lock) -> (Verdict, Vec<String>) {
     let mut lines = Vec::new();
-    let verdict = run(
-        &e.cfg,
-        "ntw",
-        uid(),
-        &e.sessions,
-        &FakeAddrs,
-        &mut |_| {},
-        &mut |l| lines.push(l.to_owned()),
-        &|| lock,
-    );
+    let host_lock = || lock;
+    let host = Host {
+        sessions: &e.sessions,
+        addrs: &FakeAddrs,
+        lock: &host_lock,
+    };
+    let verdict = run(&e.cfg, "ntw", uid(), &host, &mut |_| {}, &mut |l| {
+        lines.push(l.to_owned());
+    });
     (verdict, lines)
 }
 

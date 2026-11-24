@@ -13,7 +13,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use approval_msg::Challenge;
 use requester::{Match, consume, find_for_user_at, reported_chain};
 use seat::{Outcome, ask};
-use seat_locator::{Requester, Source, locate};
+use seat_choice::ChoiceStore;
+use seat_locator::{Requester, locate};
 use sha2::{Digest, Sha256};
 use socket_resolver::{SeatAddresses, Sessions, resolve_from};
 use trust::{NonceLedger, issue, load_trusted, verify};
@@ -40,28 +41,29 @@ pub const CHALLENGE_SECS: u64 = approval_msg::CHALLENGE_SECS;
 /// `approve-pam`'s overall deadline from start: the challenge's whole life.
 pub const DEADLINE: Duration = Duration::from_secs(CHALLENGE_SECS);
 
+/// What `approve-pam` reads about the host it runs on; tests replace each part.
+pub struct Host<'a> {
+    /// The user's SSH sessions (logind).
+    pub sessions: &'a dyn Sessions,
+    /// Seat names and their addresses (the seats file).
+    pub addrs: &'a dyn SeatAddresses,
+    /// Whether this host is locked; asked only for a request from its own desktop.
+    pub lock: &'a dyn Fn() -> host_lock::Lock,
+}
+
 /// Approves `user`'s current polkit request through the chosen seat. `watch` is called with
 /// the requester's pid once it is known, so the caller can stop when it exits. Every step
-/// writes one line to `log`. `host_lock` says whether this host is locked; it is asked only for
-/// a request from this host's own desktop.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each is one piece of the host's surroundings that tests replace"
-)]
+/// writes one line to `log`.
 pub fn run(
     cfg: &Config,
     user: &str,
     uid: u32,
-    sessions: &dyn Sessions,
-    addrs: &dyn SeatAddresses,
+    host: &Host,
     watch: &mut dyn FnMut(u32),
     log: &mut dyn FnMut(&str),
-    host_lock: &dyn Fn() -> host_lock::Lock,
 ) -> Verdict {
     let deadline = Instant::now() + cfg.deadline;
-    match approve(
-        cfg, user, uid, sessions, addrs, watch, log, host_lock, deadline,
-    ) {
+    match approve(cfg, user, uid, host, watch, log, deadline) {
         Ok(()) => Verdict::Approved,
         Err(Ended::Refused) => {
             log("refused by the seat");
@@ -103,19 +105,13 @@ pub enum Verdict {
     StepAside,
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "private glue; run's signature is the contract"
-)]
 fn approve(
     cfg: &Config,
     user: &str,
     uid: u32,
-    sessions: &dyn Sessions,
-    addrs: &dyn SeatAddresses,
+    host: &Host,
     watch: &mut dyn FnMut(u32),
     log: &mut dyn FnMut(&str),
-    host_lock: &dyn Fn() -> host_lock::Lock,
     deadline: Instant,
 ) -> Result<(), Ended> {
     let now = unix_now();
@@ -130,35 +126,36 @@ fn approve(
         record.action_id, record.subject_pid, record.program, record.command_line
     ));
 
+    // logind is asked once; the locator and the resolver see the same sessions.
+    let sessions = host.sessions.ssh_sessions(uid);
+    let choices = ChoiceStore {
+        dir: cfg.choices.clone(),
+        used: cfg.used.clone(),
+        uid,
+    };
     let located = locate(
         &Requester::read(&cfg.proc_root, record.subject_pid),
-        &cfg.choices,
-        &cfg.used,
-        uid,
+        &choices,
         now,
-        &sessions.ssh_sessions(uid),
-        addrs,
-        host_lock,
+        &sessions,
+        host.addrs,
+        host.lock,
     )
     .map_err(|why| why.to_string())?;
     let seat_name = located.seat.as_str();
     log(&format!("seat {seat_name} ({})", located.source));
-    let leader = match located.source {
-        Source::SshSession { leader_pid } => Some(leader_pid),
-        Source::Pane(_) | Source::All | Source::Desktop => None,
-    };
 
     let trusted_text = fs::read_to_string(&cfg.trusted).map_err(|_| "no trusted list")?;
     let trusted = load_trusted(&trusted_text).map_err(|e| format!("trusted list: {e}"))?;
 
     let resolved = resolve_from(
         seat_name,
-        leader,
+        located.leader(),
         uid,
         &cfg.home,
         &cfg.proc_root,
-        sessions,
-        addrs,
+        &sessions,
+        host.addrs,
     )
     .ok_or_else(|| format!("no session from seat {seat_name}"))?;
     log(&format!("socket {}", resolved.socket.display()));
@@ -192,10 +189,8 @@ fn approve(
     )
     .map_err(|e| format!("bad signature: {e}"))?;
     log("verified");
-    match &located.source {
-        Source::Pane(scope) => seat_choice::note_used(&cfg.used, uid, scope),
-        Source::All => seat_choice::note_used(&cfg.used, uid, &seat_choice::Scope::All),
-        Source::SshSession { .. } | Source::Desktop => {}
+    if let Some(scope) = located.choice_scope() {
+        choices.note_used(&scope);
     }
     // A record that cannot be removed expires after the window anyway.
     let _ = consume(&path);
