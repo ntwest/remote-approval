@@ -82,10 +82,12 @@ fn login_card(l: &Login, t: &Target, known: &KnownHosts, via: &str, deadline_uni
         RowKind::Warning
     };
     let hops: Vec<String> = t.hops.iter().map(|h| host_label(h, known).0).collect();
+    // Without a forwarding bind nobody said where the login came from; the seat's own ssh
+    // always binds its hop, so this is never claimed as local.
     let first = hops
         .first()
         .cloned()
-        .unwrap_or_else(|| "this seat".to_owned());
+        .unwrap_or_else(|| "an unknown first hop".to_owned());
     let key = ssh_key::PublicKey::from_bytes(&l.key_blob)
         .map_or_else(|_| l.algorithm.clone(), |k| fingerprint(&k));
     let mut rows = vec![
@@ -102,7 +104,9 @@ fn login_card(l: &Login, t: &Target, known: &KnownHosts, via: &str, deadline_uni
         row("User", l.user.clone(), RowKind::Reported),
         row("Key", key, RowKind::Reported),
     ];
-    if !hops.is_empty() {
+    if hops.is_empty() {
+        rows.push(row("Hops", "none verified".to_owned(), RowKind::Warning));
+    } else {
         rows.push(row("Hops", hops.join(" → "), RowKind::Observed));
     }
     rows.push(row("Via", via.to_owned(), RowKind::Observed));

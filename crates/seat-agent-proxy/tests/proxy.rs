@@ -1348,3 +1348,27 @@ fn a_two_hop_login_lists_both_hops() {
         .clone();
     assert_eq!(hops["value"], "legion → basement", "{card}");
 }
+
+#[test]
+fn a_login_with_no_first_hop_bind_warns() {
+    // Only the login's own bind: no forwarder said where it came from.
+    let r = rig(None, 0, limits());
+    let c = host(2);
+    name_hosts(&r, &[("laptop", &c)]);
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(send(&s, &bind_as(&c, b"sid-bc", false)), vec![6]);
+    let _ = send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c)));
+    let card = first_card(&r);
+    assert_eq!(
+        card["subtitle"], "asked from an unknown first hop",
+        "{card}"
+    );
+    let hops = card["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["label"] == "Hops")
+        .expect("hops row")
+        .clone();
+    assert_eq!(hops["kind"], "warning", "{card}");
+}
