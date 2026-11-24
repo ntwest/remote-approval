@@ -730,3 +730,62 @@ fn seat_uninstall_keeps_seat_toml_and_doctor_reports_seat_drift() {
     seat::uninstall(&e.p, &mut quiet()).expect("uninstall");
     assert!(toml.is_file());
 }
+
+#[test]
+fn install_with_no_hosts_strips_the_old_block() {
+    let (e, mut o) = seat_env();
+    seat::install(&e.p, &o, &mut quiet()).expect("seat");
+    assert!(
+        fs::read_to_string(e.p.user(".ssh/config"))
+            .expect("config")
+            .contains("ForwardAgent")
+    );
+    o.cfg.hosts.clear();
+    seat::install(&e.p, &o, &mut quiet()).expect("again");
+    assert_eq!(
+        fs::read_to_string(e.p.user(".ssh/config")).expect("config"),
+        "Host laptop\n    User ntw\n"
+    );
+    fs::write(
+        e.p.user(layout::SEAT_CONFIG),
+        "[[key]]\nfile = \"/x\"\npurposes = [\"approval\"]\n",
+    )
+    .expect("toml");
+    let drift: Vec<_> = doctor::seat(&e.p)
+        .into_iter()
+        .filter(|c| c.what.contains("block"))
+        .collect();
+    assert!(
+        drift.iter().all(|c| c.status == doctor::Status::Ok),
+        "{drift:?}"
+    );
+}
+
+#[test]
+fn the_old_plugin_id_is_migrated_on_install_and_uninstall() {
+    let legacy = "ntw.auth-cards";
+    let setup = |e: &Env| {
+        let plugins = e.p.user(".config/omarchy/plugins");
+        fs::create_dir_all(&plugins).expect("dir");
+        std::os::unix::fs::symlink("/old/plugin", plugins.join(legacy)).expect("link");
+        fs::write(
+            e.p.user(".config/omarchy/shell.json"),
+            format!("{{\"plugins\": [{{\"id\": \"{legacy}\"}}, {{\"id\": \"keep\"}}]}}\n"),
+        )
+        .expect("json");
+    };
+    let (e, o) = seat_env();
+    setup(&e);
+    seat::install(&e.p, &o, &mut quiet()).expect("seat");
+    let json = fs::read_to_string(e.p.user(".config/omarchy/shell.json")).expect("json");
+    assert!(!json.contains(legacy) && json.contains("keep"), "{json}");
+    assert!(json.contains("remote-approval.auth-cards"));
+    assert!(fs::symlink_metadata(e.p.user(".config/omarchy/plugins/ntw.auth-cards")).is_err());
+
+    let (e, _) = seat_env();
+    setup(&e);
+    seat::uninstall(&e.p, &mut quiet()).expect("uninstall");
+    let json = fs::read_to_string(e.p.user(".config/omarchy/shell.json")).expect("json");
+    assert!(!json.contains(legacy) && json.contains("keep"), "{json}");
+    assert!(fs::symlink_metadata(e.p.user(".config/omarchy/plugins/ntw.auth-cards")).is_err());
+}

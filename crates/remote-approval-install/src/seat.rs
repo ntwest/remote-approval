@@ -13,6 +13,8 @@ use crate::{Paths, put, remove, run};
 const SIGNER_UNIT: &[u8] = include_bytes!("../assets/remote-approval-signer.service");
 const PROXY_UNIT: &[u8] = include_bytes!("../assets/remote-approval-proxy.service");
 const PLUGIN_ID: &str = layout::CARDS_PLUGIN_ID;
+/// The plugin id before the rename; used only to clean up an older install.
+const LEGACY_CARDS_PLUGIN_ID: &str = "ntw.auth-cards";
 pub const BLOCK_BEGIN: &str = "# >>> remote-approval (managed; remote-approval-install) >>>";
 pub const BLOCK_END: &str = "# <<< remote-approval <<<";
 
@@ -38,12 +40,15 @@ pub fn keys_file(cfg: &SeatConfig) -> String {
         .fold(head + "\n", |out, k| out + &k.file.to_string_lossy() + "\n")
 }
 
-/// The managed block for `~/.ssh/config`, markers included: one `Host` per `[[host]]`, offering
+/// The managed block for `~/.ssh/config`, markers included, or an empty string with no hosts: one `Host` per `[[host]]`, offering
 /// the public files of the login keys whose `logins` name that alias. `runtime` is how the
 /// runtime directory is written in the file, `${XDG_RUNTIME_DIR}`.
 #[must_use]
 pub fn ssh_block(cfg: &SeatConfig, runtime: &str) -> String {
     let sock = |name: &str| format!("{runtime}/{}/{name}", layout::RUNTIME_SUBDIR);
+    if cfg.hosts.is_empty() {
+        return String::new();
+    }
     let mut lines = vec![BLOCK_BEGIN.to_owned()];
     for h in &cfg.hosts {
         lines.push(format!("Host {}", h.alias));
@@ -125,9 +130,7 @@ pub fn install(p: &Paths, o: &SeatOptions, log: &mut dyn FnMut(&str)) -> io::Res
     if let Some(plugin) = &o.cards_plugin {
         link_plugin(p, plugin, log)?;
     }
-    if !o.cfg.hosts.is_empty() {
-        write_ssh_block(p, &o.cfg, log)?;
-    }
+    write_ssh_block(p, &o.cfg, log)?;
     for argv in START_SERVICES {
         run(p, argv, log);
     }
@@ -139,6 +142,10 @@ pub fn install(p: &Paths, o: &SeatOptions, log: &mut dyn FnMut(&str)) -> io::Res
 }
 
 fn link_plugin(p: &Paths, plugin: &Path, log: &mut dyn FnMut(&str)) -> io::Result<()> {
+    remove(
+        &p.user(&format!(".config/omarchy/plugins/{LEGACY_CARDS_PLUGIN_ID}")),
+        log,
+    )?;
     let link = p.user(&format!(".config/omarchy/plugins/{PLUGIN_ID}"));
     if fs::read_link(&link).ok().as_deref() != Some(plugin) {
         remove(&link, log)?;
@@ -151,7 +158,8 @@ fn link_plugin(p: &Paths, plugin: &Path, log: &mut dyn FnMut(&str)) -> io::Resul
     edit_shell_json(p, true, log)
 }
 
-/// Adds or removes the plugin in `~/.config/omarchy/shell.json`'s `plugins` list.
+/// Adds or removes the plugin in `~/.config/omarchy/shell.json`'s `plugins` list. An entry with
+/// the legacy id is always removed.
 fn edit_shell_json(p: &Paths, enable: bool, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     let path = p.user(".config/omarchy/shell.json");
     let Ok(text) = fs::read_to_string(&path) else {
@@ -161,15 +169,18 @@ fn edit_shell_json(p: &Paths, enable: bool, log: &mut dyn FnMut(&str)) -> io::Re
     let Some(list) = v.get_mut("plugins").and_then(|l| l.as_array_mut()) else {
         return Ok(());
     };
+    let before = list.len();
+    list.retain(|e| e.get("id").and_then(|i| i.as_str()) != Some(LEGACY_CARDS_PLUGIN_ID));
+    let migrated = list.len() != before;
     let present = list
         .iter()
         .any(|e| e.get("id").and_then(|i| i.as_str()) == Some(PLUGIN_ID));
-    if present == enable {
+    if present == enable && !migrated {
         return Ok(());
     }
-    if enable {
+    if enable && !present {
         list.push(serde_json::json!({ "id": PLUGIN_ID }));
-    } else {
+    } else if !enable {
         list.retain(|e| e.get("id").and_then(|i| i.as_str()) != Some(PLUGIN_ID));
     }
     let out = serde_json::to_string_pretty(&v).map_err(io::Error::other)? + "\n";
@@ -185,8 +196,17 @@ fn edit_shell_json(p: &Paths, enable: bool, log: &mut dyn FnMut(&str)) -> io::Re
 fn write_ssh_block(p: &Paths, cfg: &SeatConfig, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     let path = p.user(".ssh/config");
     let text = fs::read_to_string(&path).unwrap_or_default();
-    let block = ssh_block(cfg, "${XDG_RUNTIME_DIR}") + "\n";
-    put(&path, (block + &strip_block(&text)).as_bytes(), 0o600, log)
+    let block = ssh_block(cfg, "${XDG_RUNTIME_DIR}");
+    let rest = strip_block(&text);
+    let out = if block.is_empty() {
+        rest
+    } else {
+        block + "\n" + &rest
+    };
+    if out == text {
+        return Ok(());
+    }
+    put(&path, out.as_bytes(), 0o600, log)
 }
 
 /// The managed block as it stands in `~/.ssh/config`, markers and trailing newline included.
@@ -239,10 +259,9 @@ pub fn uninstall(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
         }
     }
     edit_shell_json(p, false, log)?;
-    remove(
-        &p.user(&format!(".config/omarchy/plugins/{PLUGIN_ID}")),
-        log,
-    )?;
+    for id in [PLUGIN_ID, LEGACY_CARDS_PLUGIN_ID] {
+        remove(&p.user(&format!(".config/omarchy/plugins/{id}")), log)?;
+    }
     for f in [
         ".config/systemd/user/remote-approval-signer.service",
         ".config/systemd/user/remote-approval-proxy.service",

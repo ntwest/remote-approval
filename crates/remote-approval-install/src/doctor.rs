@@ -139,20 +139,15 @@ pub fn seat(p: &Paths) -> Vec<Check> {
             .exists(),
             "auth-cards plugin linked",
         ),
-        check(
-            fs::read_to_string(p.user(".ssh/config"))
-                .is_ok_and(|t| t.contains(crate::seat::BLOCK_BEGIN)),
-            "SSH forwarding block present",
-        ),
     ];
     if let Some(cfg) = fs::read_to_string(p.user(layout::SEAT_CONFIG))
         .ok()
         .and_then(|t| machine_config::load_seat(&t, &p.home).ok())
     {
         let text = fs::read_to_string(p.user(".ssh/config")).unwrap_or_default();
+        let want = crate::seat::ssh_block(&cfg, "${XDG_RUNTIME_DIR}");
         out.push(check(
-            crate::seat::current_block(&text)
-                == Some(crate::seat::ssh_block(&cfg, "${XDG_RUNTIME_DIR}").as_str()),
+            crate::seat::current_block(&text) == (!want.is_empty()).then_some(want.as_str()),
             "~/.ssh/config block matches seat.toml",
         ));
         let keys = fs::read_to_string(p.user(".config/remote-approval/keys")).unwrap_or_default();
