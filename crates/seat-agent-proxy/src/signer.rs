@@ -164,6 +164,18 @@ pub(crate) fn ask_key(state: &Arc<State>, msg: &[u8], deadline: Instant) -> KeyA
     }
 }
 
+impl Signer {
+    /// The cancelled request the key is still waiting out at `now`, until its wait is over.
+    pub(crate) fn held_by(&self, now: Instant) -> Option<String> {
+        self.key_held
+            .lock()
+            .ok()
+            .and_then(|h| h.clone())
+            .filter(|(_, until)| now < *until)
+            .map(|(command, _)| command)
+    }
+}
+
 /// Ends a request's sign that is still at the key: restarts the agent, in the background and with
 /// no sign sent meanwhile, notes which request holds the key, and tells the owner.
 pub(crate) fn end_stuck_sign(state: &Arc<State>, command: &str) {
@@ -194,4 +206,24 @@ pub(crate) fn note_signed(state: &State) {
         *h = None;
     }
     (state.deps.clear_notice)();
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::Signer;
+
+    #[test]
+    fn a_held_key_is_named_only_until_its_wait_is_over() {
+        let s = Signer::default();
+        assert_eq!(s.held_by(Instant::now()), None);
+        let until = Instant::now() + Duration::from_secs(5);
+        *s.key_held.lock().expect("lock") = Some(("/usr/bin/true X".to_owned(), until));
+        assert_eq!(
+            s.held_by(Instant::now()),
+            Some("/usr/bin/true X".to_owned())
+        );
+        assert_eq!(s.held_by(until + Duration::from_secs(1)), None);
+    }
 }

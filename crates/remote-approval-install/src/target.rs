@@ -131,7 +131,7 @@ pub fn uninstall_user(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     )?;
     remove(&p.user(layout::USER_BIN_APPROVAL_SEAT), log)?;
     crate::skills::uninstall(p, log)?;
-    remove_empty(&p.user(".local/lib/remote-approval"))
+    remove_empty(&p.user(layout::USER_LIB_SUBDIR))
 }
 
 pub(crate) fn remove_empty(dir: &Path) -> io::Result<()> {

@@ -941,7 +941,7 @@ fn default_limits_order() {
     let l = Limits::default();
     // A card closes before the agent's own limit, and the key's wait outlasts both.
     assert!(l.card_secs < l.sign_secs, "{l:?}");
-    assert!(seat_agent_proxy::KEY_WAIT > Duration::from_secs(seat_agent_proxy::KEY_TOUCH_SECS));
+    assert!(seat_agent_proxy::KEY_WAIT > Duration::from_secs(l.sign_secs));
     assert!(
         seat_agent_proxy::still_waiting_body("x")
             .contains(&format!("wait ~{} s", seat_agent_proxy::KEY_TOUCH_SECS))

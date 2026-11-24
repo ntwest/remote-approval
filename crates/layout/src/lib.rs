@@ -64,6 +64,8 @@ pub const USER_BIN_APPROVAL_SEAT: &str = ".local/bin/approval-seat";
 pub const RUNTIME_SUBDIR: &str = "remote-approval";
 /// Under the runtime subdirectory: seat choices.
 pub const CHOICES_SUBDIR: &str = "choices";
+/// Under the runtime subdirectory, on a seat: the cards' reply FIFOs.
+pub const CARDS_SUBDIR: &str = "cards";
 /// Under the runtime subdirectory, on a seat: the proxy's socket that SSH forwards.
 pub const SEAT_SOCKET: &str = "seat.sock";
 /// Under the runtime subdirectory, on a seat: the dedicated agent's socket.

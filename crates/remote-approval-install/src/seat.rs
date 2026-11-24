@@ -148,7 +148,11 @@ fn write_ssh_block(p: &Paths, hosts: &[String], log: &mut dyn FnMut(&str)) -> io
     let path = p.user(".ssh/config");
     let text = fs::read_to_string(&path).unwrap_or_default();
     let rest = strip_block(&text);
-    let sock = "${XDG_RUNTIME_DIR}/remote-approval/seat.sock";
+    let sock = format!(
+        "${{XDG_RUNTIME_DIR}}/{}/{}",
+        layout::RUNTIME_SUBDIR,
+        layout::SEAT_SOCKET
+    );
     let block = format!(
         "{BLOCK_BEGIN}\nHost {}\n    IdentityAgent {sock}\n    ForwardAgent {sock}\n{BLOCK_END}\n\n",
         hosts.join(" ")
@@ -203,12 +207,12 @@ pub fn uninstall(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     for f in [
         ".config/systemd/user/remote-approval-signer.service",
         ".config/systemd/user/remote-approval-proxy.service",
-        ".local/lib/remote-approval/seat-agent-proxy",
+        &format!("{}/seat-agent-proxy", layout::USER_LIB_SUBDIR),
         ".config/remote-approval",
     ] {
         remove(&p.user(f), log)?;
     }
-    remove_empty(&p.user(".local/lib/remote-approval"))?;
+    remove_empty(&p.user(layout::USER_LIB_SUBDIR))?;
     run(p, &["systemctl", "--user", "daemon-reload"], log);
     Ok(())
 }

@@ -199,13 +199,7 @@ fn wait_for_key(
         };
         showing = next;
         let held_by = if next == CardState::Busy {
-            state
-                .signer
-                .key_held
-                .lock()
-                .ok()
-                .and_then(|h| h.clone())
-                .map(|(c, _)| c)
+            state.signer.held_by(Instant::now())
         } else {
             asked.key_busy.store(false, Ordering::SeqCst);
             if let Ok(mut h) = state.signer.key_held.lock() {

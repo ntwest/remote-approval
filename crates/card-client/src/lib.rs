@@ -190,7 +190,9 @@ pub struct Shown {
 ///
 /// Any error creating the directory or FIFO, reading randomness, or a shell that refuses.
 pub fn open(shell: &dyn Shell, runtime_dir: &Path, card: &Card) -> std::io::Result<Shown> {
-    let dir = runtime_dir.join("remote-approval/cards");
+    let dir = runtime_dir
+        .join(layout::RUNTIME_SUBDIR)
+        .join(layout::CARDS_SUBDIR);
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
