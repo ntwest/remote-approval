@@ -107,6 +107,42 @@ fn known_hosts_prefers_a_name_over_an_address() {
 }
 
 #[test]
+fn known_hosts_keeps_every_name_of_a_key() {
+    let (k, other) = (host_key(), other_host_key());
+    let kh = known_hosts(&[
+        ("100.64.0.7,omarchy-legion-laptop", &k),
+        ("laptop,!blocked", &k),
+        ("omarchy-legion-laptop", &k),
+        ("basement", &other),
+    ]);
+    assert_eq!(
+        kh.names(&fingerprint(&k)),
+        ["100.64.0.7", "omarchy-legion-laptop", "laptop"],
+        "every name, once, no negated pattern"
+    );
+    // What a card shows is still the first name that is not an address.
+    assert_eq!(
+        kh.name(&fingerprint(&k)).as_deref(),
+        Some("omarchy-legion-laptop")
+    );
+    assert_eq!(kh.names("SHA256:nobody"), &[] as &[String]);
+    assert!(kh.knows_name("laptop") && kh.knows_name("basement"));
+    assert!(!kh.knows_name("blocked") && !kh.knows_name("printer"));
+}
+
+#[test]
+fn known_hosts_counts_hashed_lines() {
+    let k = host_key();
+    let line = ssh_key::PublicKey::from_bytes(&host_blob(&k))
+        .expect("key")
+        .to_openssh()
+        .expect("line");
+    let kh = KnownHosts::parse(&format!("|1|c2FsdA==|aGFzaA== {line}\nlaptop {line}\n"));
+    assert_eq!(kh.hashed(), 1);
+    assert!(kh.knows_name("laptop"));
+}
+
+#[test]
 fn host_rows_match_names_the_host() {
     let k = host_key();
     let kh = known_hosts(&[("omarchy-legion-laptop", &k)]);

@@ -15,6 +15,8 @@ pub enum Status {
     Fail,
     /// This user may not look, for example at a root-only directory.
     Unknown,
+    /// Worth a look, but not a failure.
+    Warning,
 }
 
 /// One check's result.
@@ -150,6 +152,7 @@ pub fn seat(p: &Paths) -> Vec<Check> {
             crate::seat::current_block(&text) == (!want.is_empty()).then_some(want.as_str()),
             "~/.ssh/config block matches seat.toml",
         ));
+        out.extend(logins_hosts(p, &cfg));
     }
     if p.live() {
         // The service itself runs only while a socket has work for it.
@@ -165,4 +168,34 @@ pub fn seat(p: &Paths) -> Vec<Check> {
         }
     }
     out
+}
+
+/// A warning for each `logins` host that no key in `~/.ssh/known_hosts` appears under: a login
+/// verified to such a host is always refused. Hashed entries cannot be read, so a host named
+/// only by one is reported too, and the warning says so.
+fn logins_hosts(p: &Paths, cfg: &machine_config::SeatConfig) -> Vec<Check> {
+    let text = fs::read_to_string(p.user(".ssh/known_hosts")).unwrap_or_default();
+    let known = classify::KnownHosts::parse(&text);
+    let hashed = match known.hashed() {
+        0 => String::new(),
+        n => format!(" ({n} hashed entries can't be checked)"),
+    };
+    let mut hosts: Vec<&str> = cfg
+        .keys
+        .iter()
+        .flat_map(|k| &k.logins)
+        .map(|uh| uh.host.as_str())
+        .collect();
+    hosts.sort_unstable();
+    hosts.dedup();
+    hosts
+        .into_iter()
+        .filter(|h| !known.knows_name(h))
+        .map(|h| {
+            with(
+                Status::Warning,
+                &format!("logins host {h} is not in ~/.ssh/known_hosts{hashed}"),
+            )
+        })
+        .collect()
 }

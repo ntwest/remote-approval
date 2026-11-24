@@ -1126,6 +1126,25 @@ fn an_onward_login_shows_a_login_card_and_signs_on_touch() {
 }
 
 #[test]
+fn a_login_matches_any_name_the_host_key_has_in_known_hosts() {
+    let r = rig(None, 0, limits());
+    let (b, c) = (host(1), host(2));
+    // The key's first name is not the one `logins` uses ("ntw@laptop"); a later line has it.
+    name_hosts(
+        &r,
+        &[
+            ("legion", &b),
+            ("omarchy-legion-laptop,100.64.0.9", &c),
+            ("laptop", &c),
+        ],
+    );
+    let s = onward(&r, &b, &c);
+    let reply = send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c)));
+    assert_eq!(reply[0], 14, "signed");
+    assert_eq!(r.signs(), 1);
+}
+
+#[test]
 fn a_login_without_a_bind_is_refused_without_a_card() {
     let r = rig(None, 0, limits());
     let data = login_data(&r, b"sid-bc", &host(2));

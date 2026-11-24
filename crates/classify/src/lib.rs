@@ -58,21 +58,24 @@ fn looks_like_userauth(data: &[u8]) -> bool {
 /// Host key fingerprints to the names this seat connects with, from `~/.ssh/known_hosts`.
 #[derive(Debug, Clone, Default)]
 pub struct KnownHosts {
-    by_fingerprint: std::collections::HashMap<String, String>,
+    /// Every name each key appears under, in file order, without repeats.
+    by_fingerprint: std::collections::HashMap<String, Vec<String>>,
+    /// How many lines name their hosts only as hashes.
+    hashed: usize,
 }
 
 impl KnownHosts {
-    /// Parses `known_hosts` text. Hashed names, markers and unparsable lines are skipped. For
-    /// each key the first name that is not an IP address wins, else the first address.
+    /// Parses `known_hosts` text. Hashed names, negated patterns, markers and unparsable lines
+    /// are skipped; a key listed on several lines keeps the names of all of them.
     #[must_use]
     pub fn parse(text: &str) -> Self {
-        let mut by_fingerprint = std::collections::HashMap::new();
+        let mut known = Self::default();
         for line in text.lines().map(str::trim) {
-            if line.is_empty()
-                || line.starts_with('#')
-                || line.starts_with('@')
-                || line.starts_with('|')
-            {
+            if line.starts_with('|') {
+                known.hashed += 1;
+                continue;
+            }
+            if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
                 continue;
             }
             let Some((hosts, key)) = line.split_once(char::is_whitespace) else {
@@ -81,24 +84,54 @@ impl KnownHosts {
             let Ok(key) = ssh_key::PublicKey::from_openssh(key.trim()) else {
                 continue;
             };
-            let names: Vec<&str> = hosts.split(',').collect();
-            let pick = names
-                .iter()
-                .find(|n| n.parse::<std::net::IpAddr>().is_err() && !n.starts_with('['))
-                .or_else(|| names.first());
-            let Some(name) = pick else { continue };
             let fp = key.fingerprint(ssh_key::HashAlg::Sha256).to_string();
-            by_fingerprint
-                .entry(fp)
-                .or_insert_with(|| (*name).to_owned());
+            let names = known.by_fingerprint.entry(fp).or_default();
+            for name in hosts
+                .split(',')
+                .filter(|n| !n.is_empty() && !n.starts_with('!'))
+            {
+                if !names.iter().any(|n| n == name) {
+                    names.push(name.to_owned());
+                }
+            }
         }
-        Self { by_fingerprint }
+        known.by_fingerprint.retain(|_, names| !names.is_empty());
+        known
     }
 
-    /// The name for a `SHA256:` fingerprint, if this seat knows the key.
+    /// The name to show for a `SHA256:` fingerprint, if this seat knows the key: its first
+    /// name that is not an IP address, else its first address.
     #[must_use]
     pub fn name(&self, fingerprint: &str) -> Option<String> {
-        self.by_fingerprint.get(fingerprint).cloned()
+        let names = self.names(fingerprint);
+        names
+            .iter()
+            .find(|n| n.parse::<std::net::IpAddr>().is_err() && !n.starts_with('['))
+            .or_else(|| names.first())
+            .cloned()
+    }
+
+    /// Every name a `SHA256:` fingerprint's key appears under; empty if this seat does not
+    /// know it.
+    #[must_use]
+    pub fn names(&self, fingerprint: &str) -> &[String] {
+        self.by_fingerprint
+            .get(fingerprint)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether any key appears under `name`. Hashed entries cannot be checked.
+    #[must_use]
+    pub fn knows_name(&self, name: &str) -> bool {
+        self.by_fingerprint
+            .values()
+            .any(|names| names.iter().any(|n| n == name))
+    }
+
+    /// How many lines name their hosts only as hashes, which [`Self::knows_name`] cannot read.
+    #[must_use]
+    pub fn hashed(&self) -> usize {
+        self.hashed
     }
 }
 

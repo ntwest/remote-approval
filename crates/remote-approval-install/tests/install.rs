@@ -10,6 +10,10 @@ const PAM: &str = "auth      [success=1 default=ignore]  pam_exec.so quiet quiet
 
 const SK_KEY: &str = "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gAAAABHNzaDo=";
 
+/// A host key line, as `known_hosts` holds one.
+const HOST_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g";
+
 fn tcfg() -> TargetConfig {
     load_target(&format!(
         "trusted = [\"{SK_KEY} approval-a\"]\nseats = [\"main\"]\n"
@@ -197,6 +201,11 @@ fn seat_env() -> (Env, SeatOptions) {
     let e = env();
     fs::create_dir_all(e.p.user(".ssh")).expect("dir");
     fs::write(e.p.user(".ssh/config"), "Host laptop\n    User ntw\n").expect("config");
+    fs::write(
+        e.p.user(".ssh/known_hosts"),
+        format!("100.64.0.9,laptop {HOST_KEY}\n"),
+    )
+    .expect("known_hosts");
     // Where the owner's seat.toml lives; the install itself writes nothing there.
     fs::create_dir_all(e.p.user(".config/remote-approval")).expect("dir");
     fs::create_dir_all(e.p.user(".config/omarchy")).expect("dir");
@@ -248,6 +257,44 @@ fn seat_install_writes_units_and_ssh_block() {
     assert_eq!(config.matches(BLOCK_BEGIN).count(), 1);
     let json = fs::read_to_string(e.p.user(".config/omarchy/shell.json")).expect("json");
     assert_eq!(json.matches("remote-approval.auth-cards").count(), 1);
+}
+
+#[test]
+fn doctor_warns_of_a_logins_host_known_hosts_does_not_name() {
+    let (e, o) = seat_env();
+    seat::install(&e.p, &o, &mut quiet()).expect("seat");
+    // seat_env's config, with a second logins host.
+    fs::write(
+        e.p.user(layout::SEAT_CONFIG),
+        format!(
+            "[[key]]\nfile = \"{}\"\npurposes = [\"login\"]\nlogins = [\"root@laptop\", \"ntw@printer\"]\n\
+             [[host]]\nalias = \"laptop\"\nforward = true\n\
+             [[host]]\nalias = \"omarchy-legion-laptop\"\n",
+            e.p.user(".ssh/id_test_sk").display()
+        ),
+    )
+    .expect("seat.toml");
+    // Only `laptop` is named; `printer` hides behind a hashed entry, if anywhere.
+    fs::write(
+        e.p.user(".ssh/known_hosts"),
+        format!("laptop {HOST_KEY}\n|1|c2FsdA==|aGFzaA== {HOST_KEY}\n"),
+    )
+    .expect("known_hosts");
+    let checks = doctor::seat(&e.p);
+    let warnings: Vec<_> = checks
+        .iter()
+        .filter(|c| c.status == doctor::Status::Warning)
+        .map(|c| c.what.as_str())
+        .collect();
+    assert_eq!(
+        warnings,
+        ["logins host printer is not in ~/.ssh/known_hosts (1 hashed entries can't be checked)"],
+        "{checks:?}"
+    );
+    assert!(
+        checks.iter().all(|c| c.status != doctor::Status::Fail),
+        "a warning, not a failure: {checks:?}"
+    );
 }
 
 #[test]

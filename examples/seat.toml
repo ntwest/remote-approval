@@ -11,7 +11,8 @@ logins = ["root@server-a", "admin@server-b"] # user@host it may log in as
 
 [[host]]
 alias = "server-a-root"   # ssh alias
-host = "server-a"         # name used in logins; defaults to the alias
+host = "server-a"         # name used in logins: the name ssh records in known_hosts for
+                          # this host (its HostName or HostKeyAlias); defaults to the alias
 forward = true            # also forward the seat socket here, for remote approval
 
 [[host]]

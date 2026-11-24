@@ -11,6 +11,7 @@ use agent_wire as wire;
 use card_client::{Card, CardState, PinPrompt, Reply, Shown};
 use classify::{Kind, KnownHosts, Login, Target, classify, login_target};
 use fido::{FidoError, PinBuf};
+use machine_config::UserHost;
 
 use crate::binds::Binds;
 use crate::card::{self, Dest, Request};
@@ -280,7 +281,8 @@ fn verified_target(l: &Login, binds: &Binds, log: fn(&str)) -> Option<Target> {
 
 /// The listed key with blob `blob`, if the seat config lets it sign `request`: an approval
 /// needs the approval purpose; a login needs the login purpose and a `logins` entry naming its
-/// user and its destination: a verified host's `known_hosts` name, or the reported host.
+/// user and its destination: any name a verified host's key has in `known_hosts`, or the
+/// reported host.
 /// `None` is logged.
 fn allowed_key(
     keys: &RwLock<Vec<EnrolledKey>>,
@@ -301,24 +303,32 @@ fn allowed_key(
         Request::Approval(_) => key.purposes.approval,
         Request::Login(..) if !key.purposes.login => false,
         Request::Login(l, dest) => {
-            let host = match dest {
+            let reported;
+            let hosts = match dest {
                 Dest::Verified(t) => {
                     let fp = card::fingerprint(&t.destination);
-                    let Some(host) = known.name(&fp) else {
+                    let names = known.names(&fp);
+                    if names.is_empty() {
                         log(&format!(
                             "refused: no known_hosts name for the destination host key {fp}"
                         ));
                         return None;
-                    };
-                    host
+                    }
+                    names
                 }
-                Dest::Reported { host, .. } => host.clone(),
+                Dest::Reported { host, .. } => {
+                    reported = [host.clone()];
+                    &reported[..]
+                }
             };
-            if !key.logins.iter().any(|uh| uh.matches(&l.user, &host)) {
-                // The user comes from the far end; Debug escapes anything odd in it.
+            let named = |uh: &UserHost| hosts.iter().any(|h| uh.matches(&l.user, h));
+            if !key.logins.iter().any(named) {
+                // The user comes from the far end; Debug escapes anything odd in it. A host
+                // with several names lists them all, split by `|`.
                 log(&format!(
-                    "refused: no logins entry of this key is {:?}@{host}",
-                    l.user
+                    "refused: no logins entry of this key is {:?}@{}",
+                    l.user,
+                    hosts.join("|")
                 ));
                 return None;
             }

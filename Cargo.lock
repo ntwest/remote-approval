@@ -1158,6 +1158,7 @@ dependencies = [
 name = "remote-approval-install"
 version = "0.1.0"
 dependencies = [
+ "classify",
  "layout",
  "machine-config",
  "serde_json",

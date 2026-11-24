@@ -140,6 +140,7 @@ fn print_checks(checks: &[doctor::Check]) -> std::io::Result<()> {
             doctor::Status::Ok => "ok  ",
             doctor::Status::Fail => "FAIL",
             doctor::Status::Unknown => "??  ",
+            doctor::Status::Warning => "warn",
         };
         let note = if c.status == doctor::Status::Unknown {
             " (can't check as this user)"
