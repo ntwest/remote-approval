@@ -15,7 +15,7 @@ use host_lock::Lock;
 use seat_choice::{Scope, live_seat, load, used_unix};
 use socket_resolver::{SeatAddresses, SshSession};
 
-pub use proc::{Requester, requester};
+pub use proc::Requester;
 
 /// Where the seat came from.
 #[derive(Debug, Clone, PartialEq, Eq)]

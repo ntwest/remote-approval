@@ -180,6 +180,7 @@ fn a_named_leader_only_takes_its_own_sessions_socket() {
         Some(parent()),
         real_uid(),
         home.path(),
+        Path::new("/proc"),
         &s,
         &FakeAddrs,
     )
@@ -191,11 +192,50 @@ fn a_named_leader_only_takes_its_own_sessions_socket() {
             Some(other),
             real_uid(),
             home.path(),
+            Path::new("/proc"),
             &s,
             &FakeAddrs
         )
         .is_none(),
         "the other session has no socket, and ours must not stand in for it"
     );
-    assert!(resolve_from("laptop", None, real_uid(), home.path(), &s, &FakeAddrs).is_some());
+    assert!(
+        resolve_from(
+            "laptop",
+            None,
+            real_uid(),
+            home.path(),
+            Path::new("/proc"),
+            &s,
+            &FakeAddrs
+        )
+        .is_some()
+    );
+}
+
+#[test]
+fn resolve_from_reads_parents_under_proc_root() {
+    let home = tempfile::tempdir().expect("home");
+    let (_l, path) = bind(home.path(), me(), "a");
+    // In this fake tree we are the child of leader 777, which only it knows about.
+    let proc_root = tempfile::tempdir().expect("proc");
+    let dir = proc_root.path().join(me().to_string());
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("stat"), format!("{} (t) S 777 1 1\n", me())).expect("stat");
+    let s = sessions_for(777, SEAT_IP);
+    let got = resolve_from(
+        "laptop",
+        None,
+        real_uid(),
+        home.path(),
+        proc_root.path(),
+        &s,
+        &FakeAddrs,
+    )
+    .expect("found through the fake tree");
+    assert_eq!(got.socket, path);
+    assert!(
+        resolve("laptop", real_uid(), home.path(), &s, &FakeAddrs).is_none(),
+        "real /proc disagrees"
+    );
 }

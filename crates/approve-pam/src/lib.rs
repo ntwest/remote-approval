@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use approval_msg::Challenge;
 use requester::{Match, consume, find_for_user_at, reported_chain};
 use seat::{Outcome, ask};
-use seat_locator::{Source, locate, requester};
+use seat_locator::{Requester, Source, locate};
 use sha2::{Digest, Sha256};
 use socket_resolver::{SeatAddresses, Sessions, resolve_from};
 use trust::{NonceLedger, issue, load_trusted, verify};
@@ -128,7 +128,7 @@ fn approve(
     ));
 
     let located = locate(
-        &requester(&cfg.proc_root, record.subject_pid),
+        &Requester::read(&cfg.proc_root, record.subject_pid),
         &cfg.choices,
         &cfg.used,
         uid,
@@ -148,8 +148,16 @@ fn approve(
     let trusted_text = fs::read_to_string(&cfg.trusted).map_err(|_| "no trusted list")?;
     let trusted = load_trusted(&trusted_text).map_err(|e| format!("trusted list: {e}"))?;
 
-    let resolved = resolve_from(seat_name, leader, uid, &cfg.home, sessions, addrs)
-        .ok_or_else(|| format!("no session from seat {seat_name}"))?;
+    let resolved = resolve_from(
+        seat_name,
+        leader,
+        uid,
+        &cfg.home,
+        &cfg.proc_root,
+        sessions,
+        addrs,
+    )
+    .ok_or_else(|| format!("no session from seat {seat_name}"))?;
     log(&format!("socket {}", resolved.socket.display()));
 
     let challenge = Challenge {

@@ -133,6 +133,14 @@ fn env(key: &SoftSkKey, seat: Option<&str>, records: u32, mode: Mode, session_ip
         .join(".ssh/agent")
         .join(format!("s.t.sshd.{}.x", std::process::id()));
     let listener = UnixListener::bind(&sock).expect("bind");
+    // The socket's owner, this test process, as the fake session leader's child in the fake tree
+    // the resolver reads.
+    fake_proc_under(
+        &proc_root,
+        std::process::id(),
+        1,
+        std::os::unix::process::parent_id(),
+    );
     let mode = Arc::new(mode);
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {

@@ -127,16 +127,11 @@ pub fn consume(path: &Path) -> io::Result<()> {
     fs::remove_file(path)
 }
 
-/// The fields of `/proc/<pid>/stat` after the command name, which may itself hold spaces or
-/// parentheses.
-pub(crate) fn stat_fields(proc_root: &Path, pid: u32) -> Option<Vec<String>> {
-    let text = fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).ok()?;
-    let rest = &text[text.rfind(')')? + 1..];
-    Some(rest.split_whitespace().map(str::to_owned).collect())
-}
-
 /// A process's start time in clock ticks: field 22 of `/proc/<pid>/stat`.
 #[must_use]
 pub fn start_time(proc_root: &Path, pid: u32) -> Option<u64> {
-    stat_fields(proc_root, pid)?.get(19)?.parse().ok()
+    crate::process::stat_fields(proc_root, pid)?
+        .get(19)?
+        .parse()
+        .ok()
 }

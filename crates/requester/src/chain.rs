@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::record::stat_fields;
+use crate::process::parent_of;
 
 /// Longest chain reported: the subject and 7 ancestors.
 const MAX_CHAIN: usize = 8;
@@ -19,9 +19,7 @@ pub fn reported_chain(pid: u32, proc_root: &Path) -> Vec<String> {
             break;
         };
         chain.push(comm.trim_end().to_owned());
-        let Some(parent) = stat_fields(proc_root, current)
-            .and_then(|f| f.get(1).and_then(|p| p.parse::<u32>().ok()))
-        else {
+        let Some(parent) = parent_of(proc_root, current) else {
             break;
         };
         current = parent;

@@ -4,7 +4,7 @@ use std::path::Path;
 
 use host_lock::Lock;
 use seat_choice::{Scope, note_used, store};
-use seat_locator::{Located, NoSeat, Source, locate, requester};
+use seat_locator::{Located, NoSeat, Requester, Source, locate};
 use socket_resolver::{SeatFile, SshSession};
 
 const UID: u32 = 1000;
@@ -75,7 +75,7 @@ fn dirs() -> Dirs {
 }
 
 fn go(d: &Dirs, now: u64, remote: &str) -> Result<Located, NoSeat> {
-    let r = requester(&d.proc_root, 4300);
+    let r = Requester::read(&d.proc_root, 4300);
     locate(
         &r,
         &d.choices,
@@ -169,7 +169,7 @@ fn inside_a_herdr_pane_the_ssh_session_is_not_used() {
 fn a_bad_pane_id_is_no_pane_but_still_inside_herdr() {
     let d = dirs();
     ssh_tree(&d.proc_root, Some("../../etc"));
-    let r = requester(&d.proc_root, 4300);
+    let r = Requester::read(&d.proc_root, 4300);
     assert_eq!(r.pane, None);
     assert!(r.in_herdr);
     // Inside herdr the SSH session never counts, even when the pane id is unusable.
@@ -185,7 +185,7 @@ fn a_requester_that_cleared_its_environment_is_still_inside_herdr() {
     proc_entry(&d.proc_root, 4100, LEADER, "sshd-session", None);
     proc_entry(&d.proc_root, 4200, 4100, "bash", Some("w1:p1"));
     proc_entry(&d.proc_root, 4300, 4200, "pkexec", None);
-    let r = requester(&d.proc_root, 4300);
+    let r = Requester::read(&d.proc_root, 4300);
     assert!(r.in_herdr);
     assert_eq!(
         r.pane,
@@ -203,7 +203,7 @@ fn ancestry_stops_at_64() {
         proc_entry(&d.proc_root, 10_000 + pid, 10_000 + pid + 1, "sh", None);
     }
     proc_entry(&d.proc_root, 10_102, 1, "sshd-session", None);
-    let r = requester(&d.proc_root, 10_002);
+    let r = Requester::read(&d.proc_root, 10_002);
     assert_eq!(r.ancestors.len(), 64);
     let s = vec![SshSession {
         leader_pid: 10_102,
@@ -222,7 +222,7 @@ fn ancestry_stops_at_64() {
 #[test]
 fn a_missing_process_has_no_pane_and_no_ancestors_past_itself() {
     let d = dirs();
-    let r = requester(&d.proc_root, 4300);
+    let r = Requester::read(&d.proc_root, 4300);
     assert_eq!(r.pane, None);
     assert_eq!(r.ancestors, vec![4300]);
 }
@@ -241,7 +241,7 @@ fn desktop(
     lock: Lock,
     asked: &std::cell::Cell<u32>,
 ) -> Result<Located, NoSeat> {
-    let r = requester(&d.proc_root, 2200);
+    let r = Requester::read(&d.proc_root, 2200);
     let host_lock = || {
         asked.set(asked.get() + 1);
         lock
@@ -375,7 +375,7 @@ fn ssh_and_herdr_requests_never_ask_the_lock() {
     for pane in [None, Some("w1:p1")] {
         let d = dirs();
         ssh_tree(&d.proc_root, pane);
-        let r = requester(&d.proc_root, 4300);
+        let r = Requester::read(&d.proc_root, 4300);
         let _ = locate(
             &r,
             &d.choices,

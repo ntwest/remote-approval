@@ -68,17 +68,18 @@ pub fn resolve(
     sessions: &dyn Sessions,
     addrs: &dyn SeatAddresses,
 ) -> Option<Resolved> {
-    resolve_from(seat, None, uid, home, sessions, addrs)
+    resolve_from(seat, None, uid, home, Path::new("/proc"), sessions, addrs)
 }
 
 /// As [`resolve`], but with `Some(leader)` only that SSH session's socket qualifies: the one the
-/// request came through.
+/// request came through. Parents are read under `proc_root`.
 #[must_use]
 pub fn resolve_from(
     seat: &str,
     leader: Option<u32>,
     uid: u32,
     home: &Path,
+    proc_root: &Path,
     sessions: &dyn Sessions,
     addrs: &dyn SeatAddresses,
 ) -> Option<Resolved> {
@@ -108,7 +109,7 @@ pub fn resolve_from(
                     return None;
                 }
                 let owner = owner_of(&e.file_name().to_string_lossy())?;
-                let leader = parent_of(owner)?;
+                let leader = requester::parent_of(proc_root, owner)?;
                 leaders
                     .contains(&leader)
                     .then(|| Some((meta.modified().ok()?, e.path(), leader, owner)))?
@@ -117,14 +118,7 @@ pub fn resolve_from(
     candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
     candidates
         .into_iter()
-        .find_map(|(_, path, leader, owner)| check(path, leader, owner, uid))
-}
-
-/// The parent pid of `pid`, from `/proc/<pid>/stat`.
-fn parent_of(pid: u32) -> Option<u32> {
-    let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = &text[text.rfind(')')? + 1..];
-    rest.split_whitespace().nth(1)?.parse().ok()
+        .find_map(|(_, path, leader, owner)| check(path, leader, owner, uid, proc_root))
 }
 
 /// The owner pid in an OpenSSH forwarded-socket name, `s.<r>.sshd.<pid>.<r>`.
@@ -136,7 +130,13 @@ fn owner_of(name: &str) -> Option<u32> {
     }
 }
 
-fn check(socket: PathBuf, leader_pid: u32, owner_pid: u32, uid: u32) -> Option<Resolved> {
+fn check(
+    socket: PathBuf,
+    leader_pid: u32,
+    owner_pid: u32,
+    uid: u32,
+    proc_root: &Path,
+) -> Option<Resolved> {
     let pid = Pid::from_raw(i32::try_from(owner_pid).ok()?)?;
     let pidfd = pidfd_open(pid, PidfdFlags::empty()).ok()?;
     let stream = UnixStream::connect(&socket).ok()?;
@@ -147,7 +147,7 @@ fn check(socket: PathBuf, leader_pid: u32, owner_pid: u32, uid: u32) -> Option<R
     }
     // The owner must still be alive and still the leader's child: a pidfd turns readable once
     // its process exits, and a reused pid would have another parent.
-    if !alive(&pidfd) || parent_of(owner_pid) != Some(leader_pid) {
+    if !alive(&pidfd) || requester::parent_of(proc_root, owner_pid) != Some(leader_pid) {
         return None;
     }
     Some(Resolved {
