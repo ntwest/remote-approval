@@ -1,0 +1,16 @@
+[package]
+name = "fido"
+description = "The few libfido2 calls the seat key service needs, and a locked, wiped PIN buffer."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+layout = { path = "../layout" }
+machine-config = { path = "../machine-config" }
+rustix = { version = "1", features = ["mm"] }
+ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
+
+[lints]
+workspace = true
