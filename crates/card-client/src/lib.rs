@@ -76,11 +76,11 @@ impl Serialize for CardState {
 }
 
 /// Where a card in the PIN state gets its text and sends the PIN: the key service's socket for
-/// this card, and the helper the card runs on it.
+/// this card. The card runs its own installed helper on it; a payload never names a program,
+/// since any process of the owner can summon a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinPrompt {
     pub socket: PathBuf,
-    pub helper: PathBuf,
 }
 
 /// What a card shows.
@@ -167,8 +167,6 @@ struct ShowPayload<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pin_socket: Option<&'a Path>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pin_helper: Option<&'a Path>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pin_tries: Option<u32>,
 }
 
@@ -210,7 +208,6 @@ pub fn payload(card: &Card, request_key: &str, reply: &str) -> String {
         deadline_unix: card.deadline_unix,
         reply,
         pin_socket: pin.map(|p| p.socket.as_path()),
-        pin_helper: pin.map(|p| p.helper.as_path()),
         pin_tries,
     })
     .unwrap_or_default()

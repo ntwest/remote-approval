@@ -320,10 +320,9 @@ fn pin_ask(state: &State, card: &mut Card, tries: Option<u32>) -> Option<PinAsk>
         }
     };
     card.state = CardState::Pin { tries };
-    // The card's payload carries both paths.
+    // The card's payload carries only the socket; the card runs its own installed helper.
     card.pin = Some(PinPrompt {
         socket: channel.path().to_owned(),
-        helper: peers.card_pin.clone(),
     });
     Some(PinAsk { channel, tries })
 }

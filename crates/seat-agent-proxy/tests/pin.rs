@@ -275,9 +275,9 @@ fn pin_from_the_card_signs() {
     let reply = r.ask();
     let card = r.pin_card(0);
     assert_eq!(card["pinTries"], 8, "tries asked before the card");
-    assert_eq!(
-        card["pinHelper"],
-        this_process_peers().card_pin.to_str().expect("utf-8")
+    assert!(
+        card.get("pinHelper").is_none(),
+        "the card picks its own helper"
     );
     let socket = socket_of(&card);
     let name = socket.file_name().and_then(|n| n.to_str()).expect("name");

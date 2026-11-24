@@ -91,7 +91,6 @@ fn pin_payload_matches_contract_example() {
         held_by: None,
         pin: Some(PinPrompt {
             socket: "/run/user/1000/remote-approval/pin/p1p2p3p4p5p6.sock".into(),
-            helper: "/home/user/.local/lib/remote-approval/card-pin".into(),
         }),
     };
     let got: serde_json::Value = serde_json::from_str(&payload(
@@ -259,7 +258,6 @@ fn pin_fields_only_in_the_pin_state() {
     c.rows = vec![row("PIN", "Wrong PIN, 7 tries left", RowKind::Warning)];
     c.pin = Some(PinPrompt {
         socket: "/run/user/1000/remote-approval/pin/abcdef0123456789.sock".into(),
-        helper: "/home/u/.local/lib/remote-approval/card-pin".into(),
     });
     let touch: serde_json::Value =
         serde_json::from_str(&payload(&c, "k1k2k3k4", "/r")).expect("json");
@@ -275,10 +273,8 @@ fn pin_fields_only_in_the_pin_state() {
         pin["pinSocket"],
         "/run/user/1000/remote-approval/pin/abcdef0123456789.sock"
     );
-    assert_eq!(
-        pin["pinHelper"],
-        "/home/u/.local/lib/remote-approval/card-pin"
-    );
+    // The card runs its own helper; a payload never names one.
+    assert!(pin.get("pinHelper").is_none());
     assert_eq!(pin["pinTries"], 7);
     c.state = CardState::Pin { tries: None };
     let unknown: serde_json::Value =
