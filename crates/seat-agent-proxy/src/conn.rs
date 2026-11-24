@@ -159,11 +159,15 @@ fn sign(
     }
     let _pending = Pending(state);
 
+    let card_secs = if key.needs_pin() {
+        state.limits.pin_card_secs
+    } else {
+        state.limits.card_secs
+    };
     let secs_left = match &request {
-        Request::Approval(c) => c.expires_unix.saturating_sub(now),
-        Request::Login(..) => state.limits.card_secs,
-    }
-    .min(state.limits.card_secs);
+        Request::Approval(c) => c.expires_unix.saturating_sub(now).min(card_secs),
+        Request::Login(..) => card_secs,
+    };
     let deadline = Instant::now() + Duration::from_secs(secs_left);
     let label = card::label(&request);
     let asker_here = || !peer_gone(stream);

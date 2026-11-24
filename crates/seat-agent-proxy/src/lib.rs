@@ -68,8 +68,12 @@ pub struct Limits {
     /// Requests waiting or showing a card across all connections. One by default: a second
     /// request is refused at once, so a flood cannot hold the seat's turn queue.
     pub total: usize,
-    /// Seconds a card waits for an answer.
+    /// Seconds a card for a touch key waits for an answer. Shorter than [`KEY_WAIT`], so the
+    /// card closes before the key's own wait for a touch is over.
     pub card_secs: u64,
+    /// Seconds a card for a PIN key waits: the PIN, any retries, then the touch. Never past an
+    /// approval challenge's own expiry.
+    pub pin_card_secs: u64,
     /// Connections served at once, on each socket. Past this a new connection is closed at
     /// once, so anything on B that reaches the socket cannot start threads without limit.
     pub connections: usize,
@@ -82,6 +86,7 @@ impl Default for Limits {
         Self {
             total: 1,
             card_secs: 20,
+            pin_card_secs: 45,
             connections: 16,
             hello_secs: 30,
         }

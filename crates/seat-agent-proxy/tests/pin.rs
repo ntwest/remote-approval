@@ -128,8 +128,22 @@ struct Rig {
     auth: Arc<FakeAuthenticator>,
 }
 
-/// A service whose one listed key needs its PIN and a touch, with the PIN [`PIN`].
+/// A service whose one listed key needs its PIN and a touch, with the PIN [`PIN`], and whose
+/// cards wait `card_secs`.
 fn rig(peers: PinPeers, card_secs: u64) -> Rig {
+    rig_with(
+        peers,
+        Limits {
+            total: 4,
+            card_secs,
+            pin_card_secs: card_secs,
+            connections: 16,
+            hello_secs: 30,
+        },
+    )
+}
+
+fn rig_with(peers: PinPeers, limits: Limits) -> Rig {
     let tmp = tempfile::tempdir().expect("tmp");
     let proxy = tmp.path().join("seat.sock");
     let key = SoftSkKey::generate();
@@ -153,12 +167,6 @@ fn rig(peers: PinPeers, card_secs: u64) -> Rig {
         clear_notice: Arc::new(|| {}),
         pin_peers: peers,
         ssh_exe: PathBuf::from("/nonexistent/ssh"),
-    };
-    let limits = Limits {
-        total: 4,
-        card_secs,
-        connections: 16,
-        hello_secs: 30,
     };
     std::thread::spawn(move || serve(&listener, deps, limits));
     Rig {
@@ -303,6 +311,49 @@ fn pin_from_the_card_signs() {
     assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
     assert_eq!(r.auth.signs(DEV), 1);
     assert!(!socket.exists(), "socket removed");
+}
+
+/// Seconds from now to a card's deadline.
+fn deadline_in(card: &serde_json::Value) -> u64 {
+    card["deadlineUnix"]
+        .as_u64()
+        .expect("deadlineUnix")
+        .saturating_sub(now())
+}
+
+#[test]
+fn a_pin_key_card_waits_longer_than_a_touch_key_card() {
+    let r = rig_with(
+        this_process_peers(),
+        Limits {
+            card_secs: 2,
+            pin_card_secs: 9,
+            ..Limits::default()
+        },
+    );
+    let reply = r.ask();
+    let card = r.pin_card(0);
+    // The PIN key's own deadline, rounded up by at most a second, not the touch key's.
+    assert!((8..=10).contains(&deadline_in(&card)), "{card}");
+    assert!(send_pin(&socket_of(&card), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+}
+
+#[test]
+fn a_pin_key_card_never_outlives_its_challenge() {
+    // The challenge expires 25 s from now; the PIN key's card would wait 40.
+    let r = rig_with(
+        this_process_peers(),
+        Limits {
+            pin_card_secs: 40,
+            ..Limits::default()
+        },
+    );
+    let reply = r.ask();
+    let card = r.pin_card(0);
+    assert!((24..=26).contains(&deadline_in(&card)), "{card}");
+    assert!(send_pin(&socket_of(&card), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
 }
 
 #[test]

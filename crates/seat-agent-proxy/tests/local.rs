@@ -170,6 +170,7 @@ fn rig(ssh_exe: &Path) -> Rig {
     let limits = Limits {
         total: 4,
         card_secs: 3,
+        pin_card_secs: 45,
         connections: 16,
         hello_secs: 30,
     };

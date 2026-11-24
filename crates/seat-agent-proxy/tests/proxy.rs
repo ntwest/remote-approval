@@ -324,6 +324,7 @@ fn limits() -> Limits {
     Limits {
         total: 4,
         card_secs: 3,
+        pin_card_secs: 45,
         connections: 16,
         hello_secs: 30,
     }
@@ -570,6 +571,7 @@ fn a_card_never_reported_on_screen_never_asks_the_key() {
         0,
         Limits {
             card_secs: 1,
+            pin_card_secs: 45,
             ..limits()
         },
     );
@@ -765,6 +767,7 @@ fn a_cancel_at_the_key_says_the_key_is_still_waiting() {
 fn a_card_while_the_key_is_held_says_so_then_asks_for_the_touch() {
     let long = Limits {
         card_secs: 8,
+        pin_card_secs: 45,
         ..limits()
     };
     // The cancelled sign keeps the key until 2.5 s.
@@ -819,6 +822,7 @@ fn a_timeout_is_not_the_owners_no() {
     );
     let short = Limits {
         card_secs: 1,
+        pin_card_secs: 45,
         ..limits()
     };
     let r = rig_touch(None, 0, short, Duration::from_millis(3000));
@@ -926,6 +930,20 @@ fn the_still_waiting_notice_cannot_be_rewritten_by_the_command() {
 }
 
 #[test]
+fn a_touch_key_card_keeps_the_touch_deadline() {
+    // limits(): 3 s for a touch key's card, 45 for a PIN key's.
+    let r = rig(None, 0, limits());
+    let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert_eq!(reply[0], 14, "signed");
+    let card = first_card(&r);
+    let left = card["deadlineUnix"]
+        .as_u64()
+        .expect("deadlineUnix")
+        .saturating_sub(now());
+    assert!((2..=4).contains(&left), "{card}");
+}
+
+#[test]
 fn default_limits_order() {
     let l = Limits::default();
     // A card closes before the key's own wait for a touch is over, and a held key is named
@@ -934,6 +952,8 @@ fn default_limits_order() {
         Duration::from_secs(l.card_secs) < seat_agent_proxy::KEY_WAIT,
         "{l:?}"
     );
+    // A PIN key's card also takes the PIN, so it waits longer.
+    assert_eq!((l.card_secs, l.pin_card_secs), (20, 45));
     assert!(seat_agent_proxy::KEY_WAIT > Duration::from_secs(seat_agent_proxy::KEY_TOUCH_SECS));
     assert!(
         seat_agent_proxy::still_waiting_body("x")
@@ -1363,6 +1383,7 @@ fn a_login_with_no_first_hop_bind_warns() {
 fn a_busy_card_asks_for_the_touch_as_soon_as_its_sign_is_at_the_key() {
     let long = Limits {
         card_secs: 8,
+        pin_card_secs: 45,
         ..limits()
     };
     // The cancelled sign holds the key until 1.5 s; the next sign then waits 1.5 s for a touch.
@@ -1553,6 +1574,12 @@ fn three_keys_one_plugged_one_card() {
         .collect();
     assert_eq!(replies, [5, 14, 5]);
     assert_eq!(shows(&r), 1, "exactly one card");
+    // The probe runs in the seat's turn: one turn per offered key.
+    assert_eq!(
+        r.queue.taken.load(Ordering::SeqCst),
+        3,
+        "one turn per offered key"
+    );
     assert_eq!(
         r.queue.active.load(Ordering::SeqCst),
         0,
