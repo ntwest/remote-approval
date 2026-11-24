@@ -184,23 +184,19 @@ impl PinChannel {
             (self.log)(&format!("PIN channel: refused a connection: {why}"));
             return None;
         }
-        let wait = deadline
-            .saturating_duration_since(Instant::now())
-            .min(CONNECTION_WAIT);
-        if wait.is_zero()
-            || stream.set_read_timeout(Some(wait)).is_err()
-            || stream.set_write_timeout(Some(wait)).is_err()
-        {
-            return None;
-        }
+        // The whole connection, not each read, ends at the deadline or after CONNECTION_WAIT.
+        let mut conn = Bounded {
+            stream,
+            until: deadline.min(Instant::now() + CONNECTION_WAIT),
+        };
         loop {
-            match read_command(stream) {
+            match read_command(&mut conn) {
                 Command::Fetch => {
-                    if (&*stream).write_all(self.text.as_bytes()).is_err() {
+                    if conn.write_all(self.text.as_bytes()).is_err() {
                         return None;
                     }
                 }
-                Command::Pin => return self.read_pin(stream, keep_going),
+                Command::Pin => return self.read_pin(&mut conn, deadline, keep_going),
                 Command::End => return None,
                 Command::Other => {
                     (self.log)("PIN channel: closed a connection: a message outside the protocol");
@@ -210,15 +206,22 @@ impl PinChannel {
         }
     }
 
-    /// The PIN line, unless the request ended first, in which case it is never read.
-    fn read_pin(&self, stream: &UnixStream, keep_going: &dyn Fn() -> bool) -> Option<PinBuf> {
+    /// The PIN line, unless the request ended or its deadline passed first, in which case it
+    /// is never read; one finished after either is discarded.
+    fn read_pin(
+        &self,
+        conn: &mut Bounded,
+        deadline: Instant,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Option<PinBuf> {
         let discarded = "PIN channel: a PIN came after the request ended, and was discarded";
-        if !keep_going() {
+        let still_on = || Instant::now() < deadline && keep_going();
+        if !still_on() {
             (self.log)(discarded);
             return None;
         }
-        match PinBuf::from_reader(&mut &*stream) {
-            Ok(pin) if keep_going() => Some(pin),
+        match PinBuf::from_reader(conn) {
+            Ok(pin) if still_on() => Some(pin),
             Ok(_) => {
                 (self.log)(discarded);
                 None
@@ -269,8 +272,44 @@ impl Drop for PinChannel {
     }
 }
 
+/// A served connection whose every read and write ends by `until`, however the peer paces it.
+struct Bounded<'a> {
+    stream: &'a UnixStream,
+    until: Instant,
+}
+
+impl Bounded<'_> {
+    /// Time left, armed as the socket's timeout; an error once none is left.
+    fn arm(&self) -> io::Result<()> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.set_write_timeout(Some(left))
+    }
+}
+
+impl Read for Bounded<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.arm()?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Bounded<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.arm()?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The next command line, read a byte at a time so nothing after it is taken.
-fn read_command(mut stream: &UnixStream) -> Command {
+fn read_command(stream: &mut impl Read) -> Command {
     let mut line = [0u8; LONGEST_COMMAND];
     let mut len = 0;
     loop {

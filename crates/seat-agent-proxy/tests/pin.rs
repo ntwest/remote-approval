@@ -680,3 +680,67 @@ fn pin_never_logged() {
         );
     }
 }
+
+#[test]
+fn a_pin_finished_after_the_deadline_is_discarded() {
+    // An accepted helper trickles the PIN a byte at a time, finishing after the deadline.
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ch = channel(tmp.path(), &this_process_peers());
+    let path = ch.path().to_owned();
+    let client = std::thread::spawn(move || {
+        let mut s = UnixStream::connect(&path).expect("connect");
+        s.write_all(b"PIN\n").expect("write");
+        for b in format!("{PIN}\n").bytes() {
+            std::thread::sleep(Duration::from_millis(120));
+            if s.write_all(&[b]).is_err() {
+                break;
+            }
+        }
+        let mut reply = Vec::new();
+        let _ = s.read_to_end(&mut reply);
+        reply
+    });
+    let start = Instant::now();
+    let got = ch.take(start + Duration::from_millis(500), &|| true);
+    assert!(got.is_none(), "no PIN after the deadline");
+    assert!(
+        start.elapsed() < Duration::from_millis(800),
+        "take ended at the deadline, not when the helper finished: {:?}",
+        start.elapsed()
+    );
+    drop(ch);
+    assert_eq!(client.join().expect("client"), b"", "no OK");
+}
+
+#[test]
+fn repeated_fetch_cannot_hold_take_past_the_deadline() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ch = channel(tmp.path(), &this_process_peers());
+    let path = ch.path().to_owned();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_there = Arc::clone(&stop);
+    let client = std::thread::spawn(move || {
+        let mut s = UnixStream::connect(&path).expect("connect");
+        let mut fetched = 0;
+        while !stop_there.load(Ordering::SeqCst) {
+            if s.write_all(b"FETCH\n").is_err() {
+                break;
+            }
+            fetched += 1;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        fetched
+    });
+    let start = Instant::now();
+    let got = ch.take(start + Duration::from_millis(500), &|| true);
+    let took = start.elapsed();
+    stop.store(true, Ordering::SeqCst);
+    drop(ch);
+    let fetched = client.join().expect("client");
+    assert!(got.is_none());
+    assert!(fetched >= 2, "the helper was served: {fetched}");
+    assert!(
+        took < Duration::from_millis(800),
+        "take ended at the deadline: {took:?}"
+    );
+}
