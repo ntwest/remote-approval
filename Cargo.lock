@@ -723,6 +723,7 @@ dependencies = [
 name = "host-lock"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "serde_json",
  "tempfile",
 ]

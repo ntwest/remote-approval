@@ -70,7 +70,7 @@ fn main() -> ExitCode {
         &seats,
         &mut watch_requester,
         &mut journal::send,
-        &|| host_lock::hyprland(&cfg.runtime_dir),
+        &|| host_lock::hyprland(&cfg.runtime_dir, uid),
     );
     match verdict {
         Verdict::Approved => ExitCode::SUCCESS,
