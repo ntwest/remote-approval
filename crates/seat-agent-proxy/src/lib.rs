@@ -1,7 +1,13 @@
-//! `seat-agent-proxy`: the seat's key service, on the socket SSH forwards. It signs with the
-//! security keys itself, through libfido2, using the key handles `seat.toml` lists. It lists
-//! those keys, records each connection's verified `session-bind`s, and refuses every sign
-//! request except an `approval-msg` challenge or an onward login tied to a verified host.
+//! `seat-agent-proxy`: the seat's key service. It signs with the security keys itself, through
+//! libfido2, using the key handles `seat.toml` lists. It lists those keys, records each
+//! connection's verified `session-bind`s, and refuses every sign request except an
+//! `approval-msg` challenge or an onward login tied to a verified host.
+//!
+//! It has two front doors. The socket SSH forwards serves remote requests, as above. The local
+//! socket serves the seat's own ssh (see [`serve_local`]): it lists only login keys, refuses
+//! approvals, and takes a plain `publickey` login's destination from its caller's command line.
+//! A caller that is not the configured ssh, or an ssh told to load a key provider or run a
+//! proxy command, is shown as unverified, and its requests for a PIN key are refused.
 //!
 //! A sign request goes, in order: the request's own checks; the allowed check, where the key
 //! must be listed for this purpose and, for a login, for this user and destination; the seat's
@@ -23,6 +29,7 @@ mod card;
 mod conn;
 pub mod keyops;
 pub mod keys;
+mod local;
 mod lock;
 pub mod pin;
 mod queue;
@@ -30,7 +37,7 @@ pub mod sksig;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -38,9 +45,11 @@ use std::sync::{Arc, RwLock};
 use card_client::Shell;
 
 use crate::auth::Authenticator;
+use crate::conn::Front;
 use crate::keyops::KeyOps;
 use crate::keys::EnrolledKey;
 
+pub use local::Caller;
 pub use lock::{HyprlandLock, LockState};
 pub use queue::{AuthTurn, SeatQueue, Turn};
 
@@ -58,8 +67,8 @@ pub struct Limits {
     pub total: usize,
     /// Seconds a card waits for an answer.
     pub card_secs: u64,
-    /// Forwarded connections served at once. Past this a new connection is closed at once, so
-    /// anything on B that reaches the socket cannot start threads without limit.
+    /// Connections served at once, on each socket. Past this a new connection is closed at
+    /// once, so anything on B that reaches the socket cannot start threads without limit.
     pub connections: usize,
     /// Seconds a new connection may take to send its first message.
     pub hello_secs: u64,
@@ -100,14 +109,34 @@ pub struct Deps {
     pub clear_notice: Arc<dyn Fn() + Send + Sync>,
     /// The programs a PIN card's helper must be run by.
     pub pin_peers: pin::PinPeers,
+    /// The seat's ssh: a local caller running anything else is unverified.
+    pub ssh_exe: PathBuf,
 }
 
-/// Shared between connections.
-pub(crate) struct State {
-    pub deps: Deps,
-    pub limits: Limits,
-    pub pending: AtomicUsize,
-    pub keyops: KeyOps,
+/// Shared between connections on both sockets, so the caps and the one sign per device hold
+/// across them.
+pub struct State {
+    pub(crate) deps: Deps,
+    pub(crate) limits: Limits,
+    pub(crate) pending: AtomicUsize,
+    pub(crate) keyops: KeyOps,
+}
+
+impl State {
+    #[must_use]
+    pub fn new(deps: Deps, limits: Limits) -> Arc<State> {
+        let keyops = KeyOps::new(
+            Arc::clone(&deps.auth),
+            deps.log,
+            Arc::clone(&deps.clear_notice),
+        );
+        Arc::new(State {
+            deps,
+            limits,
+            pending: AtomicUsize::new(0),
+            keyops,
+        })
+    }
 }
 
 /// One served connection; frees its place when the thread ends, even by a panic.
@@ -119,20 +148,29 @@ impl Drop for Slot {
     }
 }
 
+/// Serves forwarded connections on `listener` with a state of their own; see
+/// [`serve_forwarded`].
+pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
+    serve_forwarded(listener, &State::new(deps, limits));
+}
+
 /// Serves forwarded connections on `listener` until it fails, one thread per connection, at most
 /// `limits.connections` at once.
-pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
-    let keyops = KeyOps::new(
-        Arc::clone(&deps.auth),
-        deps.log,
-        Arc::clone(&deps.clear_notice),
-    );
-    let state = Arc::new(State {
-        deps,
-        limits,
-        pending: AtomicUsize::new(0),
-        keyops,
+pub fn serve_forwarded(listener: &UnixListener, state: &Arc<State>) {
+    accept(listener, state, |_, _| Front::Forwarded);
+}
+
+/// Serves the seat's own ssh on `listener` until it fails, as [`serve_forwarded`] does; each
+/// connection's caller is identified as it starts.
+pub fn serve_local(listener: &UnixListener, state: &Arc<State>) {
+    accept(listener, state, |s, stream| {
+        Front::Local(local::caller(stream, &s.deps.ssh_exe))
     });
+}
+
+/// One thread per connection on `listener`, at most `limits.connections` at once, each on the
+/// front `front` names.
+fn accept(listener: &UnixListener, state: &Arc<State>, front: fn(&State, &UnixStream) -> Front) {
     let live = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
@@ -141,11 +179,11 @@ pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
             (state.deps.log)("refused: too many connections");
             continue;
         }
-        let s = Arc::clone(&state);
+        let s = Arc::clone(state);
         let slot = Slot(Arc::clone(&live));
         std::thread::spawn(move || {
             let _slot = slot;
-            conn::handle(&s, &stream);
+            conn::handle(&s, &stream, &front(&s, &stream));
         });
     }
 }

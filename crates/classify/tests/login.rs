@@ -40,15 +40,23 @@ fn hostbound_logins_parse() {
     assert_eq!(l.user, "ntw");
     assert_eq!(l.algorithm, SK);
     assert_eq!(l.key_blob, user_key());
-    assert_eq!(l.host_key_blob, host_blob(&key(2)));
+    assert_eq!(l.host_key_blob, Some(host_blob(&key(2))));
 }
 
 #[test]
-fn plain_publickey_is_refused() {
+fn plain_publickey_parses_but_has_no_verified_host() {
     let d = userauth(b"sid", "ntw", SK, &user_key(), None);
+    let Kind::Login(l) = classify(&d) else {
+        panic!("not a login");
+    };
+    assert_eq!(l.user, "ntw");
+    assert_eq!(l.key_blob, user_key());
+    assert_eq!(l.host_key_blob, None);
+    // Even with a matching bind, nothing ties it to that host.
+    let binds = [bind(&key(2), b"sid", false)];
     assert_eq!(
-        classify(&d),
-        Kind::Refuse("SSH login without a host-bound key")
+        login_target(&l, &binds),
+        Err("SSH login without a host-bound key")
     );
 }
 

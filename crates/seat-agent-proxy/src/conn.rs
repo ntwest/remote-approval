@@ -1,4 +1,4 @@
-//! One forwarded connection: read a message, answer it, repeat.
+//! One connection, forwarded or local: read a message, answer it, repeat.
 
 use std::cell::{Cell, RefCell};
 use std::os::unix::net::UnixStream;
@@ -9,13 +9,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_wire as wire;
 use card_client::{Card, CardState, PinPrompt, Reply, Shown};
-use classify::{Kind, KnownHosts, classify, login_target};
+use classify::{Kind, KnownHosts, Login, Target, classify, login_target};
 use fido::{FidoError, PinBuf};
 
 use crate::State;
 use crate::binds::Binds;
-use crate::card::{self, Request};
+use crate::card::{self, Dest, Request};
 use crate::keys::EnrolledKey;
+use crate::local::Caller;
 use crate::pin::{self, PinChannel};
 
 /// How long the proxy waits for the next message on an idle connection.
@@ -35,7 +36,15 @@ const ERROR_SHOWN: Duration = Duration::from_millis(1500);
 /// What a sign answers: the SSH signature blob, or the key's error.
 type Signed = Result<Vec<u8>, FidoError>;
 
-pub fn handle(state: &Arc<State>, stream: &UnixStream) {
+/// The socket a connection came in on.
+pub(crate) enum Front {
+    /// The socket SSH forwards: logins through a hop, and approvals.
+    Forwarded,
+    /// The seat's own ssh: its logins only, with no approvals and only login keys listed.
+    Local(Caller),
+}
+
+pub fn handle(state: &Arc<State>, stream: &UnixStream, front: &Front) {
     let via = peer_description(stream);
     let mut binds = Binds::default();
     // Anything on B can open the socket; one that never speaks must not hold a place for long.
@@ -46,7 +55,7 @@ pub fn handle(state: &Arc<State>, stream: &UnixStream) {
         };
         wait = IDLE;
         let reply = match msg.split_first() {
-            Some((&wire::REQUEST_IDENTITIES, _)) => list_keys(&state.deps.keys),
+            Some((&wire::REQUEST_IDENTITIES, _)) => list_keys(&state.deps.keys, front),
             Some((&wire::EXTENSION, payload)) => {
                 let mut name = payload;
                 let is_bind = wire::take_string(&mut name) == Some(b"session-bind@openssh.com");
@@ -58,7 +67,9 @@ pub fn handle(state: &Arc<State>, stream: &UnixStream) {
                     vec![wire::FAILURE]
                 }
             }
-            Some((&wire::SIGN_REQUEST, payload)) => sign(state, stream, payload, &binds, &via),
+            Some((&wire::SIGN_REQUEST, payload)) => {
+                sign(state, stream, payload, &binds, &via, front)
+            }
             _ => vec![wire::FAILURE],
         };
         if wire::write_message(stream, &reply).is_err() {
@@ -67,11 +78,12 @@ pub fn handle(state: &Arc<State>, stream: &UnixStream) {
     }
 }
 
-/// Every key the seat config lists, with its comment.
-fn list_keys(keys: &RwLock<Vec<EnrolledKey>>) -> Vec<u8> {
+/// Every key the seat config lists, with its comment; on the local socket, the login keys.
+fn list_keys(keys: &RwLock<Vec<EnrolledKey>>, front: &Front) -> Vec<u8> {
     let keys = keys.read().unwrap_or_else(PoisonError::into_inner);
     let entries: Vec<Vec<u8>> = keys
         .iter()
+        .filter(|k| matches!(front, Front::Forwarded) || k.purposes.login)
         .filter_map(|k| {
             let mut entry = Vec::new();
             let blob = k.public.to_bytes().ok()?;
@@ -113,6 +125,7 @@ fn sign(
     payload: &[u8],
     binds: &Binds,
     via: &str,
+    front: &Front,
 ) -> Vec<u8> {
     let log = state.deps.log;
     let mut r = payload;
@@ -122,12 +135,19 @@ fn sign(
     let now = unix_now();
     let known =
         KnownHosts::parse(&std::fs::read_to_string(&state.deps.known_hosts).unwrap_or_default());
-    let Some(request) = checked_request(data, blob, binds, now, log) else {
+    let Some(request) = checked_request(data, blob, binds, front, now, log) else {
         return vec![wire::FAILURE];
     };
     let Some(key) = allowed_key(&state.deps.keys, blob, &request, &known, log) else {
         return vec![wire::FAILURE];
     };
+    if let Front::Local(c) = front
+        && !c.verified
+        && key.needs_pin()
+    {
+        log("refused: a PIN key asked for by an unverified caller");
+        return vec![wire::FAILURE];
+    }
     if refused_locked(state) {
         return vec![wire::FAILURE];
     }
@@ -168,7 +188,7 @@ fn sign(
         return vec![wire::FAILURE];
     };
 
-    let mut card = card::build(&request, binds.first_hop(), &known, via, deadline);
+    let mut card = card::build(&request, binds.first_hop(), &known, via, front, deadline);
     let pin = if key.needs_pin() {
         match first_pin_ask(state, &dev, &mut card) {
             Ok(ask) => Some(ask),
@@ -191,15 +211,22 @@ fn sign(
 }
 
 /// The request in sign data `data` for key blob `key`, once it may be shown: an approval still
-/// valid at `now`, or a login tied to a verified host on this connection. `None` is logged.
+/// valid at `now`, on the forwarded socket; or a login tied to a verified host on this
+/// connection, or on the local socket a plain `publickey` login to the host its caller's
+/// command line names. `None` is logged.
 fn checked_request(
     data: &[u8],
     key: &[u8],
     binds: &Binds,
+    front: &Front,
     now: u64,
     log: fn(&str),
 ) -> Option<Request> {
     Some(match classify(data) {
+        Kind::Approval(_) if matches!(front, Front::Local(_)) => {
+            log("refused: an approval challenge on the local socket");
+            return None;
+        }
         Kind::Approval(c) => {
             if now >= c.expires_unix {
                 log("refused: challenge expired");
@@ -208,24 +235,21 @@ fn checked_request(
             Request::Approval(c)
         }
         Kind::Login(l) => {
-            if let Some(why) = binds.failed {
-                log(&format!(
-                    "refused: login on a connection with an unverified hop: {why}"
-                ));
-                return None;
-            }
-            let target = match login_target(&l, &binds.list) {
-                Ok(t) => t,
-                Err(why) => {
-                    log(&format!("refused: {why}"));
-                    return None;
+            let dest = match front {
+                Front::Local(c) if l.host_key_blob.is_none() => {
+                    let Some(host) = &c.destination else {
+                        log("refused: a plain publickey login from a caller naming no host");
+                        return None;
+                    };
+                    Dest::Reported(host.clone())
                 }
+                _ => Dest::Verified(verified_target(&l, binds, log)?),
             };
             if key != l.key_blob.as_slice() {
                 log("refused: the login names another key than the one asked to sign");
                 return None;
             }
-            Request::Login(l, target)
+            Request::Login(l, dest)
         }
         Kind::Refuse(why) => {
             log(&format!("refused: {why}"));
@@ -234,9 +258,23 @@ fn checked_request(
     })
 }
 
+/// Where login `l` goes, from the connection's verified binds. `None` is logged.
+fn verified_target(l: &Login, binds: &Binds, log: fn(&str)) -> Option<Target> {
+    if let Some(why) = binds.failed {
+        log(&format!(
+            "refused: login on a connection with an unverified hop: {why}"
+        ));
+        return None;
+    }
+    login_target(l, &binds.list)
+        .map_err(|why| log(&format!("refused: {why}")))
+        .ok()
+}
+
 /// The listed key with blob `blob`, if the seat config lets it sign `request`: an approval
 /// needs the approval purpose; a login needs the login purpose and a `logins` entry naming its
-/// user and its destination's `known_hosts` name. `None` is logged.
+/// user and its destination: a verified host's `known_hosts` name, or the reported host.
+/// `None` is logged.
 fn allowed_key(
     keys: &RwLock<Vec<EnrolledKey>>,
     blob: &[u8],
@@ -255,13 +293,19 @@ fn allowed_key(
     let allowed = match request {
         Request::Approval(_) => key.purposes.approval,
         Request::Login(..) if !key.purposes.login => false,
-        Request::Login(l, t) => {
-            let fp = card::fingerprint(&t.destination);
-            let Some(host) = known.name(&fp) else {
-                log(&format!(
-                    "refused: no known_hosts name for the destination host key {fp}"
-                ));
-                return None;
+        Request::Login(l, dest) => {
+            let host = match dest {
+                Dest::Verified(t) => {
+                    let fp = card::fingerprint(&t.destination);
+                    let Some(host) = known.name(&fp) else {
+                        log(&format!(
+                            "refused: no known_hosts name for the destination host key {fp}"
+                        ));
+                        return None;
+                    };
+                    host
+                }
+                Dest::Reported(host) => host.clone(),
             };
             if !key.logins.iter().any(|uh| uh.matches(&l.user, &host)) {
                 // The user comes from the far end; Debug escapes anything odd in it.

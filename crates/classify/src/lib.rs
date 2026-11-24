@@ -1,6 +1,6 @@
-//! Sort what a forwarded connection asks the seat to sign: an `approval-msg` challenge, an onward
-//! SSH login (host-bound, matched to the connection's verified session-binds), or anything else,
-//! which is refused.
+//! Sort what a connection asks the seat to sign: an `approval-msg` challenge, an SSH login
+//! (host-bound, matched to the connection's verified session-binds, or plain `publickey`), or
+//! anything else, which is refused.
 
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
@@ -17,7 +17,9 @@ pub use session_bind::{Bound, parse_session_bind};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Approval(Box<Challenge>),
-    /// SSH user-authentication data; signed only once [`login_target`] ties it to a host.
+    /// SSH user-authentication data. A forwarded connection signs one only once
+    /// [`login_target`] ties it to a host; a plain `publickey` login names none, so only the
+    /// seat's own ssh may ask for one.
     Login(Box<Login>),
     /// Never signed; the reason is for the log.
     Refuse(&'static str),

@@ -1,5 +1,6 @@
-//! `seat-agent-proxy`: listens on `$XDG_RUNTIME_DIR/remote-approval/seat.sock` and signs with
-//! the security keys `~/.config/remote-approval/seat.toml` lists, through libfido2. Started by
+//! `seat-agent-proxy`: listens on `$XDG_RUNTIME_DIR/remote-approval/seat.sock`, the socket SSH
+//! forwards, and `local.sock`, the seat's own ssh's, and signs with the security keys
+//! `~/.config/remote-approval/seat.toml` lists, through libfido2. Started by
 //! the `remote-approval-proxy` user unit. `SIGHUP` reloads the keys. It never sets
 //! `SSH_ASKPASS` for anything.
 
@@ -13,7 +14,9 @@ use card_client::OmarchyShell;
 use seat_agent_proxy::auth::Libfido2;
 use seat_agent_proxy::keys::{EnrolledKey, reload_keys};
 use seat_agent_proxy::pin::PinPeers;
-use seat_agent_proxy::{AuthTurn, Deps, HyprlandLock, Limits, harden_process, serve};
+use seat_agent_proxy::{
+    AuthTurn, Deps, HyprlandLock, Limits, State, harden_process, serve_forwarded, serve_local,
+};
 
 fn main() -> ExitCode {
     if let Err(e) = harden_process() {
@@ -35,16 +38,10 @@ fn main() -> ExitCode {
     reload(&keys, &config, &home);
     let dir = runtime.join(layout::RUNTIME_SUBDIR);
     let lock = HyprlandLock::new(&runtime, rustix::process::getuid().as_raw());
-    let socket = dir.join(layout::SEAT_SOCKET);
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    let _ = std::fs::remove_file(&socket);
-    let listener = match UnixListener::bind(&socket) {
-        Ok(l) => l,
-        Err(e) => {
-            log(&format!("cannot listen on {}: {e}", socket.display()));
-            return ExitCode::FAILURE;
-        }
+    let Some((forwarded, local)) = listen(&dir) else {
+        return ExitCode::FAILURE;
     };
     let deps = Deps {
         auth: Arc::new(Libfido2::default()),
@@ -65,10 +62,37 @@ fn main() -> ExitCode {
                 .join(layout::CARD_PIN_BIN),
             shell: PathBuf::from(layout::DESKTOP_SHELL),
         },
+        ssh_exe: PathBuf::from("/usr/bin/ssh"),
     };
-    log(&format!("listening on {}", socket.display()));
-    serve(&listener, deps, Limits::default());
+    let state = State::new(deps, Limits::default());
+    let local_state = Arc::clone(&state);
+    std::thread::spawn(move || serve_local(&local, &local_state));
+    serve_forwarded(&forwarded, &state);
     ExitCode::FAILURE
+}
+
+/// The forwarded socket and the local one, each mode 0600 in `dir`; `None` once a failure to
+/// bind either is logged.
+fn listen(dir: &Path) -> Option<(UnixListener, UnixListener)> {
+    let bind = |name: &str| {
+        let socket = dir.join(name);
+        let _ = std::fs::remove_file(&socket);
+        let bound = UnixListener::bind(&socket).and_then(|l| {
+            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+            Ok(l)
+        });
+        match bound {
+            Ok(l) => {
+                log(&format!("listening on {}", socket.display()));
+                Some(l)
+            }
+            Err(e) => {
+                log(&format!("cannot listen on {}: {e}", socket.display()));
+                None
+            }
+        }
+    };
+    Some((bind(layout::SEAT_SOCKET)?, bind(layout::LOCAL_SOCKET)?))
 }
 
 /// Loads the keys `config` lists into `keys`. On an error the keys loaded before stay, and the

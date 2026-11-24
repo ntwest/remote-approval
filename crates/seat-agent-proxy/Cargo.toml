@@ -37,3 +37,8 @@ trust = { path = "../trust", features = ["testkit"] }
 
 [lints]
 workspace = true
+
+# Runs its own tests: each test's "ssh" is this binary run with an ssh command line.
+[[test]]
+name = "local"
+harness = false

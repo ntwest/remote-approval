@@ -7,11 +7,20 @@ use card_client::{Card, CardState, Row, RowKind};
 use classify::{Bound, HostKind, KnownHosts, Login, Target, host_name};
 
 use crate::KEY_TOUCH_SECS;
+use crate::conn::Front;
 
-/// What a forwarded connection asks the seat to sign, once classified and checked.
+/// What a connection asks the seat to sign, once classified and checked.
 pub(crate) enum Request {
     Approval(Box<Challenge>),
-    Login(Box<Login>, Target),
+    Login(Box<Login>, Dest),
+}
+
+/// Where a login goes.
+pub(crate) enum Dest {
+    /// Tied to a host by the connection's verified binds.
+    Verified(Target),
+    /// Named only by the local caller's command line, for a plain `publickey` login.
+    Reported(String),
 }
 
 /// The label for the seat's turn queue.
@@ -21,11 +30,15 @@ pub(crate) fn label(r: &Request) -> String {
             "Approve {}@{}: {}",
             c.user, c.host_key_fingerprint, c.program
         ),
-        Request::Login(l, t) => format!("Log in as {} to {}", l.user, fingerprint(&t.destination)),
+        Request::Login(l, Dest::Verified(t)) => {
+            format!("Log in as {} to {}", l.user, fingerprint(&t.destination))
+        }
+        Request::Login(l, Dest::Reported(host)) => format!("Log in as {} to {host}", l.user),
     }
 }
 
-/// The card for `r`, open until `deadline`. `bound` is the seat's own bind to the first hop.
+/// The card for `r`, asked on `front`, open until `deadline`. `bound` is the seat's own bind to
+/// the first hop.
 /// Every card opens asking for the touch. It says the key is busy only once the key has
 /// refused this request's sign, so it never calls a touch harmless while that sign may be
 /// waiting at the key.
@@ -34,6 +47,7 @@ pub(crate) fn build(
     bound: Option<&Bound>,
     known: &KnownHosts,
     via: &str,
+    front: &Front,
     deadline: Instant,
 ) -> Card {
     let now = SystemTime::now()
@@ -52,7 +66,13 @@ pub(crate) fn build(
             held_by: None,
             pin: None,
         },
-        Request::Login(l, t) => login_card(l, t, known, via, deadline_unix),
+        Request::Login(l, dest) => {
+            let local = match front {
+                Front::Forwarded => None,
+                Front::Local(c) => Some(c.verified),
+            };
+            login_card(l, dest, known, via, local, deadline_unix)
+        }
     }
 }
 
@@ -69,20 +89,46 @@ fn host_label(k: &ssh_key::PublicKey, known: &KnownHosts) -> (String, bool) {
     }
 }
 
-/// The card for an onward login: "Log in to <destination> as <user>, asked from <first hop>".
-fn login_card(l: &Login, t: &Target, known: &KnownHosts, via: &str, deadline_unix: u64) -> Card {
+/// The card for a login: "Log in to <destination> as <user>", asked from the first hop, or on
+/// the local socket (`local` says whether the caller is verified) by the seat's own ssh.
+fn login_card(
+    l: &Login,
+    dest: &Dest,
+    known: &KnownHosts,
+    via: &str,
+    local: Option<bool>,
+    deadline_unix: u64,
+) -> Card {
     let row = |label: &str, value: String, kind| Row {
         label: label.to_owned(),
         value,
         kind,
     };
-    let (dest, named) = host_label(&t.destination, known);
-    let dest_kind = if named {
-        RowKind::Trusted
-    } else {
-        RowKind::Warning
+    let (name, mut rows, hops) = match dest {
+        Dest::Verified(t) => {
+            let (name, named) = host_label(&t.destination, known);
+            let kind = if named {
+                RowKind::Trusted
+            } else {
+                RowKind::Warning
+            };
+            let shown = if named {
+                name.clone()
+            } else {
+                format!("unverified host key {name}")
+            };
+            let rows = vec![
+                row("Destination", shown, kind),
+                row("Destination key", fingerprint(&t.destination), kind),
+            ];
+            let hops: Vec<String> = t.hops.iter().map(|h| host_label(h, known).0).collect();
+            (name, rows, hops)
+        }
+        Dest::Reported(host) => {
+            let rows = vec![row("Destination", host.clone(), RowKind::Reported)];
+            (host.clone(), rows, Vec::new())
+        }
     };
-    let hops: Vec<String> = t.hops.iter().map(|h| host_label(h, known).0).collect();
     // Without a forwarding bind nobody said where the login came from; the seat's own ssh
     // always binds its hop, so this is never claimed as local.
     let first = hops
@@ -91,28 +137,35 @@ fn login_card(l: &Login, t: &Target, known: &KnownHosts, via: &str, deadline_uni
         .unwrap_or_else(|| "an unknown first hop".to_owned());
     let key = ssh_key::PublicKey::from_bytes(&l.key_blob)
         .map_or_else(|_| l.algorithm.clone(), |k| fingerprint(&k));
-    let mut rows = vec![
-        row(
-            "Destination",
-            if named {
-                dest.clone()
-            } else {
-                format!("unverified host key {dest}")
-            },
-            dest_kind,
-        ),
-        row("Destination key", fingerprint(&t.destination), dest_kind),
-        row("User", l.user.clone(), RowKind::Reported),
-        row("Key", key, RowKind::Reported),
-    ];
-    if hops.is_empty() {
-        rows.push(row("Hops", "none verified".to_owned(), RowKind::Warning));
-    } else {
-        rows.push(row("Hops", hops.join(" → "), RowKind::Observed));
+    rows.push(row("User", l.user.clone(), RowKind::Reported));
+    rows.push(row("Key", key, RowKind::Reported));
+    // The seat's own ssh going straight to its destination has no hops to name.
+    let through_hops = local.is_none() || !hops.is_empty();
+    if through_hops {
+        let (value, kind) = if hops.is_empty() {
+            ("none verified".to_owned(), RowKind::Warning)
+        } else {
+            (hops.join(" → "), RowKind::Observed)
+        };
+        rows.push(row("Hops", value, kind));
     }
-    rows.push(row("Via", via.to_owned(), RowKind::Observed));
+    let subtitle = match local {
+        None => {
+            rows.push(row("Via", via.to_owned(), RowKind::Observed));
+            format!("asked from {first}")
+        }
+        Some(true) => {
+            rows.push(row("Caller", via.to_owned(), RowKind::Observed));
+            "asked by this seat's ssh".to_owned()
+        }
+        Some(false) => {
+            let value = format!("unverified caller: {via}");
+            rows.push(row("Caller", value, RowKind::Warning));
+            "asked by an unverified caller".to_owned()
+        }
+    };
     // A forwarded login runs its session from the hop: a root login hands the hop root.
-    if l.user == "root" {
+    if through_hops && l.user == "root" {
         rows.push(row(
             "Session",
             format!("{first} will control this root session"),
@@ -120,9 +173,9 @@ fn login_card(l: &Login, t: &Target, known: &KnownHosts, via: &str, deadline_uni
         ));
     }
     Card {
-        title: format!("Log in to {dest} as {}", l.user),
-        subtitle: format!("asked from {first}"),
-        command: format!("ssh {}@{dest}", l.user),
+        title: format!("Log in to {name} as {}", l.user),
+        subtitle,
+        command: format!("ssh {}@{name}", l.user),
         state: CardState::Touch,
         rows,
         deadline_unix,

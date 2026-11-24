@@ -1,0 +1,521 @@
+//! The local socket: the seat's own ssh. Every test runs on the fake authenticator; no security
+//! key is touched.
+//!
+//! The caller is identified by its `/proc/<pid>` entries, so each test's "ssh" is this test
+//! binary run again with an ssh-like command line, relaying its stdin and stdout to the socket.
+//! libtest would refuse those arguments, so this binary runs its own tests (`harness = false`).
+
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use agent_wire as wire;
+use approval_msg::{Challenge, encode};
+use card_client::Shell;
+use classify::testkit::{host_blob, session_bind_with, userauth};
+use machine_config::{Purposes, UserHost};
+use seat_agent_proxy::keys::EnrolledKey;
+use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled};
+use seat_agent_proxy::{Deps, Limits, LockState, SeatQueue, State, Turn, serve_local};
+use trust::testkit::SoftSkKey;
+
+/// Set in a child run as the "ssh": the socket to relay to.
+const PEER_SOCKET: &str = "LOCAL_TEST_PEER_SOCKET";
+
+const DEV: &str = "/dev/fake-key-0";
+const SK: &str = "sk-ssh-ed25519@openssh.com";
+
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn log(line: &str) {
+    LOG.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(line.to_owned());
+}
+
+/// How many log lines so far contain `what`.
+fn log_count(what: &str) -> usize {
+    LOG.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|l| l.contains(what))
+        .count()
+}
+
+/// Reports every shown card on screen, records payloads.
+#[derive(Default)]
+struct FakeShell {
+    seen: Mutex<Vec<serde_json::Value>>,
+}
+
+impl Shell for FakeShell {
+    fn summon(&self, payload: &str) -> bool {
+        let v: serde_json::Value = serde_json::from_str(payload).expect("json");
+        if v["action"] == "show"
+            && let Some(reply) = v["reply"].as_str()
+            && let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(reply)
+        {
+            let _ = f.write_all(b"SHOWN\n");
+        }
+        self.seen.lock().expect("seen").push(v);
+        true
+    }
+}
+
+struct Unlocked;
+impl LockState for Unlocked {
+    fn locked(&self) -> bool {
+        false
+    }
+}
+
+/// Gives every request a turn, counting them.
+#[derive(Default)]
+struct CountingQueue(AtomicUsize);
+struct FreeTurn;
+impl Turn for FreeTurn {}
+impl SeatQueue for CountingQueue {
+    fn take(&self, _: &str, _: Instant, _: &dyn Fn() -> bool) -> Option<Box<dyn Turn>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(FreeTurn))
+    }
+}
+
+struct Rig {
+    tmp: tempfile::TempDir,
+    socket: PathBuf,
+    shell: Arc<FakeShell>,
+    queue: Arc<CountingQueue>,
+    /// Touch only.
+    touch: SoftSkKey,
+    /// PIN and touch.
+    pin: SoftSkKey,
+    /// For approvals only.
+    approval: SoftSkKey,
+}
+
+fn logins(list: &[&str]) -> Vec<UserHost> {
+    list.iter()
+        .map(|uh| {
+            let (user, host) = uh.split_once('@').expect("user@host");
+            UserHost {
+                user: user.to_owned(),
+                host: host.to_owned(),
+            }
+        })
+        .collect()
+}
+
+fn login_key(k: &SoftSkKey, flags: u8) -> EnrolledKey {
+    EnrolledKey {
+        logins: logins(&["ntw@laptop", "root@laptop"]),
+        ..enrolled(k, flags)
+    }
+}
+
+/// A local socket whose ssh is `ssh_exe`, listing a touch key and a PIN key for logging in as
+/// ntw or root to laptop, and an approval-only key.
+fn rig(ssh_exe: &Path) -> Rig {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let socket = tmp.path().join("local.sock");
+    let (touch, pin, approval) = (
+        SoftSkKey::generate(),
+        SoftSkKey::generate(),
+        SoftSkKey::generate(),
+    );
+    let auth = Arc::new(FakeAuthenticator::new());
+    auth.plug(DEV, &[touch.clone(), pin.clone(), approval.clone()]);
+    let approval_only = EnrolledKey {
+        purposes: Purposes {
+            login: false,
+            approval: true,
+        },
+        ..enrolled(&approval, 0x01)
+    };
+    let keys = vec![
+        login_key(&touch, 0x01),
+        login_key(&pin, 0x05),
+        approval_only,
+    ];
+    let shell = Arc::new(FakeShell::default());
+    let queue = Arc::new(CountingQueue::default());
+    let deps = Deps {
+        auth,
+        keys: Arc::new(RwLock::new(keys)),
+        runtime_dir: tmp.path().to_owned(),
+        known_hosts: tmp.path().join("known_hosts"),
+        shell: shell.clone(),
+        queue: queue.clone(),
+        lock: Arc::new(Unlocked),
+        log,
+        notify: Arc::new(|_: &str, _: &str| {}),
+        clear_notice: Arc::new(|| {}),
+        pin_peers: seat_agent_proxy::pin::PinPeers {
+            card_pin: PathBuf::from("/nonexistent/card-pin"),
+            shell: PathBuf::from("/nonexistent/quickshell"),
+        },
+        ssh_exe: ssh_exe.to_owned(),
+    };
+    let limits = Limits {
+        total: 4,
+        card_secs: 3,
+        connections: 16,
+        hello_secs: 30,
+    };
+    let listener = UnixListener::bind(&socket).expect("bind");
+    let state = State::new(deps, limits);
+    std::thread::spawn(move || serve_local(&listener, &state));
+    Rig {
+        tmp,
+        socket,
+        shell,
+        queue,
+        touch,
+        pin,
+        approval,
+    }
+}
+
+/// This test binary: the "ssh" a verified caller runs.
+fn this_exe() -> PathBuf {
+    std::env::current_exe().expect("exe")
+}
+
+/// A caller: this binary run with `args`, connected to the rig's socket. Talk to it on `conn`.
+struct Peer {
+    conn: UnixStream,
+    child: Child,
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn peer(r: &Rig, args: &[&str]) -> Peer {
+    let (conn, theirs) = UnixStream::pair().expect("pair");
+    let out = OwnedFd::from(theirs.try_clone().expect("clone"));
+    let child = Command::new(this_exe())
+        .args(args)
+        .env(PEER_SOCKET, &r.socket)
+        .stdin(Stdio::from(OwnedFd::from(theirs)))
+        .stdout(Stdio::from(out))
+        .spawn()
+        .expect("spawn peer");
+    Peer { conn, child }
+}
+
+/// The child side: relays stdin to the socket and the socket to stdout until either ends.
+fn relay(socket: &std::ffi::OsStr) {
+    let up = UnixStream::connect(socket).expect("connect");
+    let mut down = up.try_clone().expect("clone");
+    std::thread::spawn(move || {
+        let mut out = std::io::stdout();
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = down.read(&mut buf) {
+            let Some(chunk) = buf.get(..n).filter(|c| !c.is_empty()) else {
+                break;
+            };
+            if out.write_all(chunk).and_then(|()| out.flush()).is_err() {
+                break;
+            }
+        }
+        std::process::exit(0);
+    });
+    let _ = std::io::copy(&mut std::io::stdin(), &mut &up);
+    std::process::exit(0);
+}
+
+fn send(p: &Peer, body: &[u8]) -> Vec<u8> {
+    let (t, rest) = body.split_first().expect("type");
+    wire::exchange(&p.conn, *t, rest, Instant::now() + Duration::from_secs(10)).expect("reply")
+}
+
+fn sign_request(key: &SoftSkKey, data: &[u8]) -> Vec<u8> {
+    let mut body = vec![wire::SIGN_REQUEST];
+    wire::put_string(&mut body, &key.public().to_bytes().expect("blob")).expect("put");
+    wire::put_string(&mut body, data).expect("put");
+    body.extend_from_slice(&0u32.to_be_bytes());
+    body
+}
+
+fn blob(k: &SoftSkKey) -> Vec<u8> {
+    k.public().to_bytes().expect("blob")
+}
+
+/// A plain `publickey` login as `user` with `key`.
+fn plain_login(key: &SoftSkKey, user: &str) -> Vec<u8> {
+    sign_request(key, &userauth(b"sid", user, SK, &blob(key), None))
+}
+
+fn host(n: u8) -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[n; 32])
+}
+
+fn name_host(r: &Rig, name: &str, k: &ed25519_dalek::SigningKey) {
+    let key = ssh_key::PublicKey::from_bytes(&host_blob(k)).expect("key");
+    let line = format!("{name} {}\n", key.to_openssh().expect("openssh"));
+    std::fs::write(r.tmp.path().join("known_hosts"), line).expect("known_hosts");
+}
+
+fn cards(r: &Rig) -> Vec<serde_json::Value> {
+    r.shell
+        .seen
+        .lock()
+        .expect("seen")
+        .iter()
+        .filter(|v| v["action"] == "show")
+        .cloned()
+        .collect()
+}
+
+fn first_card(r: &Rig) -> serde_json::Value {
+    cards(r).into_iter().next().expect("a card")
+}
+
+/// The card's row labelled `label`.
+fn row<'a>(card: &'a serde_json::Value, label: &str) -> &'a serde_json::Value {
+    card["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["label"] == label)
+        .unwrap_or_else(|| panic!("no {label} row: {card}"))
+}
+
+fn verified_ssh_caller() {
+    let r = rig(&this_exe());
+    let p = peer(&r, &["laptop"]);
+    let reply = send(&p, &plain_login(&r.touch, "ntw"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed");
+    let card = first_card(&r);
+    assert_eq!(card["subtitle"], "asked by this seat's ssh", "{card}");
+    let caller = row(&card, "Caller");
+    assert_eq!(caller["kind"], "observed", "{card}");
+    assert!(
+        !caller["value"]
+            .as_str()
+            .expect("text")
+            .contains("unverified"),
+        "{card}"
+    );
+}
+
+fn non_ssh_caller_unverified_and_pin_key_refused() {
+    let r = rig(Path::new("/nonexistent/ssh"));
+    let p = peer(&r, &["laptop"]);
+    let refusals = log_count("unverified caller");
+    assert_eq!(send(&p, &plain_login(&r.pin, "ntw")), vec![wire::FAILURE]);
+    assert_eq!(cards(&r).len(), 0, "no card for the PIN key");
+    assert_eq!(r.queue.0.load(Ordering::SeqCst), 0, "no turn taken");
+    assert_eq!(log_count("unverified caller"), refusals + 1);
+    // A touch key still gets a card, and it says the caller is unverified.
+    let reply = send(&p, &plain_login(&r.touch, "ntw"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed on the touch");
+    let card = first_card(&r);
+    assert_eq!(card["subtitle"], "asked by an unverified caller", "{card}");
+    let caller = row(&card, "Caller");
+    assert_eq!(caller["kind"], "warning", "{card}");
+    assert!(
+        caller["value"]
+            .as_str()
+            .expect("text")
+            .starts_with("unverified caller"),
+        "{card}"
+    );
+}
+
+fn ssh_with_security_key_provider_override_unverified() {
+    let spellings: [&[&str]; 8] = [
+        &["-oSecurityKeyProvider=/tmp/evil.so", "laptop"],
+        &["-o", "SecurityKeyProvider /tmp/evil.so", "laptop"],
+        &["-o", "PKCS11Provider=/tmp/evil.so", "laptop"],
+        &["-I", "/tmp/evil.so", "laptop"],
+        &["-o", "ProxyCommand nc %h %p", "laptop"],
+        &["-oproxycommand=nc", "laptop"],
+        &["-vo", " ProxyCommand = nc", "laptop"],
+        &["laptop", "-o", "PROXYCOMMAND=nc"],
+    ];
+    let r = rig(&this_exe());
+    for args in spellings {
+        let p = peer(&r, args);
+        let refusals = log_count("unverified caller");
+        assert_eq!(
+            send(&p, &plain_login(&r.pin, "ntw")),
+            vec![wire::FAILURE],
+            "{args:?}"
+        );
+        assert_eq!(log_count("unverified caller"), refusals + 1, "{args:?}");
+    }
+    assert_eq!(cards(&r).len(), 0, "no card");
+    // A remote command is not an option: this ssh is verified.
+    let p = peer(&r, &["laptop", "echo", "-oProxyCommand=x"]);
+    let reply = send(&p, &plain_login(&r.touch, "ntw"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE);
+    assert_eq!(row(&first_card(&r), "Caller")["kind"], "observed");
+}
+
+fn plain_publickey_login_shows_reported_destination() {
+    let r = rig(&this_exe());
+    let p = peer(&r, &["-p", "2222", "-l", "admin", "ntw@laptop"]);
+    let reply = send(&p, &plain_login(&r.touch, "root"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed");
+    let card = first_card(&r);
+    assert_eq!(card["title"], "Log in to laptop as root", "{card}");
+    let dest = row(&card, "Destination");
+    assert_eq!(dest["value"], "laptop", "{card}");
+    assert_eq!(dest["kind"], "reported", "{card}");
+    // No hop takes the session: it is the seat's own.
+    assert!(
+        !card["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .any(|row| row["label"] == "Session" || row["label"] == "Hops"),
+        "{card}"
+    );
+}
+
+fn hostbound_login_shows_verified_destination() {
+    let r = rig(&this_exe());
+    let dest = host(2);
+    name_host(&r, "laptop", &dest);
+    // The command line names another host; the verified bind decides.
+    let p = peer(&r, &["printer"]);
+    let mut bind = vec![wire::EXTENSION];
+    bind.extend(session_bind_with(&dest, b"sid", b"sid", false));
+    assert_eq!(send(&p, &bind), vec![wire::SUCCESS]);
+    let data = userauth(b"sid", "ntw", SK, &blob(&r.touch), Some(&host_blob(&dest)));
+    let reply = send(&p, &sign_request(&r.touch, &data));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed");
+    let card = first_card(&r);
+    let row = row(&card, "Destination");
+    assert_eq!(row["value"], "laptop", "{card}");
+    assert_eq!(row["kind"], "trusted", "{card}");
+}
+
+fn login_not_in_key_logins_refused_without_card() {
+    let r = rig(&this_exe());
+    let p = peer(&r, &["printer"]);
+    assert_eq!(send(&p, &plain_login(&r.touch, "ntw")), vec![wire::FAILURE]);
+    // A caller whose command line names no host.
+    let p = peer(&r, &["-v"]);
+    assert_eq!(send(&p, &plain_login(&r.touch, "ntw")), vec![wire::FAILURE]);
+    assert_eq!(cards(&r).len(), 0, "no card");
+    assert_eq!(r.queue.0.load(Ordering::SeqCst), 0, "no turn taken");
+}
+
+fn approval_on_local_socket_refused() {
+    let r = rig(&this_exe());
+    let p = peer(&r, &["laptop"]);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    let challenge = encode(&Challenge {
+        host_key_fingerprint: "SHA256:x".to_owned(),
+        user: "ntw".to_owned(),
+        uid: 1000,
+        request_hash: [1; 32],
+        action_id: "org.freedesktop.policykit.exec".to_owned(),
+        program: "/usr/bin/true".to_owned(),
+        argv: vec!["/usr/bin/true".to_owned()],
+        reported_chain: vec![],
+        nonce: [2; 32],
+        expires_unix: now + 25,
+    })
+    .expect("encodes");
+    assert_eq!(
+        send(&p, &sign_request(&r.approval, &challenge)),
+        vec![wire::FAILURE]
+    );
+    assert_eq!(
+        send(&p, &sign_request(&r.touch, &challenge)),
+        vec![wire::FAILURE]
+    );
+    assert_eq!(cards(&r).len(), 0, "no card");
+    assert_eq!(r.queue.0.load(Ordering::SeqCst), 0, "no turn taken");
+}
+
+fn listing_offers_login_keys_only() {
+    let r = rig(&this_exe());
+    let p = peer(&r, &["laptop"]);
+    let reply = send(&p, &[wire::REQUEST_IDENTITIES]);
+    let (&kind, mut rest) = reply.split_first().expect("type");
+    assert_eq!(kind, wire::IDENTITIES_ANSWER);
+    let n = wire::take_u32(&mut rest).expect("count");
+    let blobs: Vec<Vec<u8>> = (0..n)
+        .map(|_| {
+            let b = wire::take_string(&mut rest).expect("blob").to_vec();
+            wire::take_string(&mut rest).expect("comment");
+            b
+        })
+        .collect();
+    assert_eq!(blobs, [blob(&r.touch), blob(&r.pin)]);
+}
+
+fn main() {
+    if let Some(socket) = std::env::var_os(PEER_SOCKET) {
+        relay(&socket);
+        return;
+    }
+    let tests: [(&str, fn()); 8] = [
+        ("verified_ssh_caller", verified_ssh_caller),
+        (
+            "non_ssh_caller_unverified_and_pin_key_refused",
+            non_ssh_caller_unverified_and_pin_key_refused,
+        ),
+        (
+            "ssh_with_security_key_provider_override_unverified",
+            ssh_with_security_key_provider_override_unverified,
+        ),
+        (
+            "plain_publickey_login_shows_reported_destination",
+            plain_publickey_login_shows_reported_destination,
+        ),
+        (
+            "hostbound_login_shows_verified_destination",
+            hostbound_login_shows_verified_destination,
+        ),
+        (
+            "login_not_in_key_logins_refused_without_card",
+            login_not_in_key_logins_refused_without_card,
+        ),
+        (
+            "approval_on_local_socket_refused",
+            approval_on_local_socket_refused,
+        ),
+        (
+            "listing_offers_login_keys_only",
+            listing_offers_login_keys_only,
+        ),
+    ];
+    // Arguments not starting with '-' filter by name, as libtest's do.
+    let filters: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .collect();
+    let mut failed = Vec::new();
+    for (name, test) in tests {
+        if !filters.is_empty() && !filters.iter().any(|f| name.contains(f.as_str())) {
+            continue;
+        }
+        if std::panic::catch_unwind(test).is_ok() {
+            println!("test {name} ... ok");
+        } else {
+            println!("test {name} ... FAILED");
+            failed.push(name);
+        }
+    }
+    if !failed.is_empty() {
+        println!("failed: {failed:?}");
+        std::process::exit(1);
+    }
+}

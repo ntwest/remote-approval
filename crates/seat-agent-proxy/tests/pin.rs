@@ -151,6 +151,7 @@ fn rig(peers: PinPeers, card_secs: u64) -> Rig {
         notify: Arc::new(|_: &str, _: &str| {}),
         clear_notice: Arc::new(|| {}),
         pin_peers: peers,
+        ssh_exe: PathBuf::from("/nonexistent/ssh"),
     };
     let limits = Limits {
         total: 4,

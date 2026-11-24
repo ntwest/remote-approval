@@ -336,13 +336,13 @@ fn read_command(stream: &mut impl Read) -> Command {
 }
 
 /// Whether process `pid` runs the program at `exe`.
-fn runs(pid: i32, exe: &Path) -> bool {
+pub(crate) fn runs(pid: i32, exe: &Path) -> bool {
     let want = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_owned());
     std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|got| got == want)
 }
 
 /// Process `pid`'s parent and start time, from `/proc/<pid>/stat`.
-fn stat(pid: i32) -> Option<Process> {
+pub(crate) fn stat(pid: i32) -> Option<Process> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The name, in parentheses, may hold anything; the fields after the last ')' cannot.
     let (_, fields) = text.rsplit_once(')')?;

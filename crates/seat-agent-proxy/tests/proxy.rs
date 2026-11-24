@@ -302,6 +302,7 @@ fn rig_in(
             card_pin: PathBuf::from("/nonexistent/card-pin"),
             shell: PathBuf::from("/nonexistent/quickshell"),
         },
+        ssh_exe: PathBuf::from("/nonexistent/ssh"),
     };
     std::thread::spawn(move || serve(&listener, deps, limits));
     Rig {
