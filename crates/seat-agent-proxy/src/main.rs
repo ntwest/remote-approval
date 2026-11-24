@@ -21,6 +21,8 @@ use seat_agent_proxy::{
 };
 
 fn main() -> ExitCode {
+    // First, while this is the only thread: taking them changes the environment.
+    let passed = seat_agent_proxy::activation::systemd_listeners();
     if let Err(e) = harden_process() {
         log(&format!("cannot make this process undumpable: {e}"));
         return ExitCode::FAILURE;
@@ -49,7 +51,7 @@ fn main() -> ExitCode {
     let lock = HyprlandLock::new(&runtime, rustix::process::getuid().as_raw());
     let _ = std::fs::create_dir_all(&dir);
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    let Some((forwarded, local)) = listeners(&dir) else {
+    let Some((forwarded, local)) = listeners(passed, &dir) else {
         return ExitCode::FAILURE;
     };
     let deps = Deps {
@@ -81,10 +83,13 @@ fn main() -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// The forwarded socket and the local one: those systemd passed, by name, or else bound here.
+/// The forwarded socket and the local one: those systemd `passed`, by name, or else bound here.
 /// `None` once a failure is logged.
-fn listeners(dir: &Path) -> Option<(UnixListener, UnixListener)> {
-    match seat_agent_proxy::activation::systemd_listeners() {
+fn listeners(
+    passed: std::io::Result<Option<HashMap<String, UnixListener>>>,
+    dir: &Path,
+) -> Option<(UnixListener, UnixListener)> {
+    match passed {
         Ok(None) => listen(dir),
         Ok(Some(mut passed)) => {
             let pair = passed

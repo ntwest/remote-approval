@@ -24,6 +24,7 @@ machine-config = { path = "../machine-config" }
 sha2 = "0.10"
 signal-hook = "0.3.18"
 trust = { path = "../trust", features = ["testkit"], optional = true }
+listenfd = "1"
 
 [dev-dependencies]
 classify = { path = "../classify", features = ["testkit"] }
