@@ -60,7 +60,7 @@ fn main() -> ExitCode {
         proc_root: PathBuf::from("/proc"),
         deadline: DEADLINE,
     };
-    let seats = SeatFile::parse(&std::fs::read_to_string(layout::SEATS_FILE).unwrap_or_default());
+    let seats = SeatFile::read(std::path::Path::new(layout::SEATS_FILE));
     let verdict = run(
         &cfg,
         &user.name,

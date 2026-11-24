@@ -220,3 +220,16 @@ fn setting_a_choice_says_what_is_now_set() {
     assert!(pane.starts_with("this pane (w1:p1): main, "), "{pane}");
     assert_eq!(out(&e.run(None, &["auto", "--all"])), "everything: auto\n");
 }
+
+#[test]
+fn a_seat_line_without_an_address_is_unknown() {
+    let e = Env::new();
+    std::fs::write(e.tmp.path().join("seats"), "main 100.64.0.10\nlaptop\n").expect("seats");
+    let o = e.run(None, &["laptop", "--all"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(
+        err(&o).contains("unknown seat laptop; known: main"),
+        "{}",
+        err(&o)
+    );
+}

@@ -11,13 +11,17 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+mod seats;
+
+pub use seats::SeatFile;
+
 /// How long a choice lasts without use, unless set otherwise: 8 hours.
 pub const DEFAULT_IDLE_SECS: u64 = 8 * 3600;
 
 /// The longest a choice may be set to last: 30 days.
 const MAX_IDLE_SECS: u64 = 30 * 86_400;
 
-/// Longest seat name, as `approve-pam` allows.
+/// Longest seat name.
 const MAX_SEAT_NAME: usize = 64;
 
 /// Longest pane id.
@@ -140,8 +144,39 @@ pub fn load(dir: &Path, uid: u32, scope: &Scope) -> Option<Choice> {
 /// The choice's seat while it is live: until `idle_secs` after it was set or last used.
 #[must_use]
 pub fn live_seat(c: &Choice, used_unix: Option<u64>, now: u64) -> Option<&str> {
+    time_left(c, used_unix, now).map(|_| c.seat.as_str())
+}
+
+/// Seconds the choice has left, while it is live.
+#[must_use]
+pub fn time_left(c: &Choice, used_unix: Option<u64>, now: u64) -> Option<u64> {
     let last = used_unix.map_or(c.set_unix, |u| u.max(c.set_unix));
-    (now < last.saturating_add(c.idle_secs)).then_some(c.seat.as_str())
+    let end = last.saturating_add(c.idle_secs);
+    (now < end).then(|| end - now)
+}
+
+/// The panes with a choice file in `dir`, sorted.
+#[must_use]
+pub fn pane_scopes(dir: &Path) -> Vec<Scope> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut scopes: Vec<Scope> = entries
+        .flatten()
+        .filter_map(|e| {
+            e.file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix("pane-"))
+                .and_then(Scope::pane)
+        })
+        .collect();
+    scopes.sort_by_key(Scope::file_name);
+    scopes
+}
+
+/// Removes the choice for `scope`, if any. A failed removal leaves a choice that expires anyway.
+pub fn forget(dir: &Path, scope: &Scope) {
+    let _ = fs::remove_file(dir.join(scope.file_name()));
 }
 
 fn used_path(used_dir: &Path, uid: u32, scope: &Scope) -> std::path::PathBuf {

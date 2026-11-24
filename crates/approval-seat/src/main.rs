@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use seat_choice::{DEFAULT_IDLE_SECS, Scope, live_seat, load, parse_duration, store, used_unix};
+use seat_choice::{
+    DEFAULT_IDLE_SECS, Scope, SeatFile, forget, load, pane_scopes, parse_duration, store,
+    time_left, used_unix,
+};
 
 const USAGE: &str = "usage: approval-seat [use] <seat|auto> [--all] [--for <duration>] | show";
 
@@ -87,8 +90,9 @@ fn set(paths: &Paths, pane: Option<Scope>, args: &[String]) -> ExitCode {
         }
     };
     if seat != "auto" {
-        let known = seat_names(&paths.seats);
-        if !known.iter().any(|k| k == seat) {
+        let seats = SeatFile::read(&paths.seats);
+        let known = seats.names();
+        if !known.contains(&seat.as_str()) {
             return fail(&format!("unknown seat {seat}; known: {}", known.join(", ")));
         }
     }
@@ -102,28 +106,14 @@ fn set(paths: &Paths, pane: Option<Scope>, args: &[String]) -> ExitCode {
     }
 }
 
-/// The seat names in the seats file: the first word of each line that is not a comment.
-fn seat_names(path: &Path) -> Vec<String> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
-        .collect()
-}
-
 /// `main, 7h 59m left`, or `auto` when there is no live choice for `scope`.
 fn describe(paths: &Paths, scope: &Scope) -> String {
     let uid = rustix::process::getuid().as_raw();
     let now = now();
     load(&paths.choices, uid, scope)
         .and_then(|c| {
-            let used = used_unix(&paths.used, uid, scope);
-            let seat = live_seat(&c, used, now)?.to_owned();
-            let last = used.map_or(c.set_unix, |u| u.max(c.set_unix));
-            let left = last.saturating_add(c.idle_secs).saturating_sub(now);
-            Some(format!("{seat}, {} left", duration(left)))
+            let left = time_left(&c, used_unix(&paths.used, uid, scope), now)?;
+            Some(format!("{}, {} left", c.seat, duration(left)))
         })
         .unwrap_or_else(|| "auto".to_owned())
 }
@@ -141,11 +131,11 @@ fn show(paths: &Paths, pane: Option<&Scope>) {
     if let Some(p) = pane {
         println!("{}", line(paths, p));
     }
-    for id in pane_choices(&paths.choices) {
-        if pane.is_some_and(|p| *p == Scope::Pane(id.clone())) {
+    for scope in pane_scopes(&paths.choices) {
+        if pane == Some(&scope) {
             continue;
         }
-        if let Some(scope) = Scope::pane(&id) {
+        if let Scope::Pane(id) = &scope {
             println!("pane {id}: {}", describe(&scope));
         }
     }
@@ -161,36 +151,20 @@ fn duration(secs: u64) -> String {
     }
 }
 
-/// The pane ids that have a choice file.
-fn pane_choices(dir: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut ids: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| {
-            e.file_name()
-                .to_str()
-                .and_then(|n| n.strip_prefix("pane-"))
-                .map(str::to_owned)
-        })
-        .collect();
-    ids.sort();
-    ids
-}
-
 /// Removes choices for panes herdr no longer lists. If herdr cannot be asked, nothing goes.
 fn drop_closed_panes(dir: &Path) {
-    let chosen = pane_choices(dir);
+    let chosen = pane_scopes(dir);
     if chosen.is_empty() {
         return;
     }
     let Some(open) = open_panes() else {
         return;
     };
-    for id in chosen {
-        if !open.contains(&id) {
-            let _ = std::fs::remove_file(dir.join(format!("pane-{id}")));
+    for scope in chosen {
+        if let Scope::Pane(id) = &scope
+            && !open.contains(id)
+        {
+            forget(dir, &scope);
         }
     }
 }

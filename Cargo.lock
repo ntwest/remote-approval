@@ -1364,6 +1364,7 @@ name = "socket-resolver"
 version = "0.1.0"
 dependencies = [
  "rustix",
+ "seat-choice",
  "tempfile",
  "zbus",
 ]
