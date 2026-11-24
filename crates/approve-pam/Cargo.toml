@@ -16,7 +16,7 @@ socket-resolver = { path = "../socket-resolver" }
 seat-locator = { path = "../seat-locator" }
 host-lock = { path = "../host-lock" }
 seat-choice = { path = "../seat-choice" }
-seat = { path = "../seat" }
+race = { path = "../race" }
 ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
 sha2 = "0.10"
 nix = { version = "0.32.0", features = ["user"] }

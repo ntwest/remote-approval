@@ -40,6 +40,7 @@ dependencies = [
  "layout",
  "nix",
  "polkit-agent",
+ "race",
  "requester",
  "rustix",
  "seat",

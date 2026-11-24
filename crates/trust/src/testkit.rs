@@ -34,6 +34,15 @@ impl SoftSkKey {
         }
     }
 
+    /// The key made from `seed`, with application `ssh:`, so another process can rebuild it.
+    #[must_use]
+    pub fn from_seed(seed: [u8; 32]) -> Self {
+        Self {
+            signing: SigningKey::from_bytes(&seed),
+            application: "ssh:".to_owned(),
+        }
+    }
+
     /// The key as an `sk-ssh-ed25519@openssh.com` public key.
     #[must_use]
     pub fn public(&self) -> ssh_key::PublicKey {

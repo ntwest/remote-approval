@@ -45,6 +45,87 @@ struct Env {
     _tmp: tempfile::TempDir,
     cfg: Config,
     sessions: FakeSessions,
+    /// Fake agents serving another seat from their own process.
+    helpers: Vec<std::process::Child>,
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        for h in &mut self.helpers {
+            let _ = h.kill();
+            let _ = h.wait();
+        }
+    }
+}
+
+/// The seed of the key a helper's agent signs with.
+const HELPER_SEED: [u8; 32] = [7; 32];
+
+/// A fake leader for the helper's SSH session; only the socket's owner must be real.
+const HELPER_LEADER: u32 = 900_001;
+
+/// Serves a fake agent from a process of its own for `seat_helper`, when run as one.
+#[test]
+fn fake_agent_helper() {
+    let (Ok(dir), Ok(mode)) = (
+        std::env::var("RA_HELPER_DIR"),
+        std::env::var("RA_HELPER_MODE"),
+    ) else {
+        return;
+    };
+    let key = SoftSkKey::from_seed(HELPER_SEED);
+    let mode = match mode.as_str() {
+        "keys" => Mode::Keys(vec![key]),
+        "refuse" => Mode::RefuseSign(vec![key]),
+        _ => Mode::Silent,
+    };
+    let sock = Path::new(&dir).join(format!("s.t.sshd.{}.x", std::process::id()));
+    let listener = UnixListener::bind(&sock).expect("bind");
+    let mode = Arc::new(mode);
+    for stream in listener.incoming().flatten() {
+        let m = Arc::clone(&mode);
+        std::thread::spawn(move || serve(stream, &m));
+    }
+}
+
+/// Adds a second seat, `main`, served by a helper process in `mode` ("keys", "refuse" or
+/// "silent") under its own fake SSH session, and trusts the helper's key.
+fn seat_helper(e: &mut Env, mode: &str) {
+    let dir = e.cfg.home.join(".ssh/agent");
+    let child = std::process::Command::new(std::env::current_exe().expect("exe"))
+        .args([
+            "--exact",
+            "fake_agent_helper",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("RA_HELPER_DIR", &dir)
+        .env("RA_HELPER_MODE", mode)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("helper");
+    let pid = child.id();
+    e.helpers.push(child);
+    let sock = dir.join(format!("s.t.sshd.{pid}.x"));
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while !sock.exists() {
+        assert!(std::time::Instant::now() < until, "helper never listened");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    fake_proc_under(&e.cfg.proc_root, pid, 1, HELPER_LEADER);
+    e.sessions.0.push(SshSession {
+        leader_pid: HELPER_LEADER,
+        remote_host: OTHER_IP.to_owned(),
+        uid: uid(),
+    });
+    let helper_key = SoftSkKey::from_seed(HELPER_SEED)
+        .public()
+        .to_openssh()
+        .expect("encodes");
+    let trusted = std::fs::read_to_string(&e.cfg.trusted).expect("trusted");
+    let trusted = format!("{trusted}ssh-sk {helper_key}\n");
+    std::fs::write(&e.cfg.trusted, trusted).expect("trusted");
 }
 
 /// A full fixture: trusted `key`, a seat file naming `seat`, `records` live records, and a
@@ -131,6 +212,7 @@ fn env(key: &SoftSkKey, seat: Option<&str>, records: u32, mode: Mode, session_ip
             deadline: Duration::from_secs(5),
         },
         sessions,
+        helpers: Vec::new(),
         _tmp: tmp,
     }
 }
@@ -444,4 +526,57 @@ fn a_desktop_request_while_locked_is_approved_by_the_connected_seat() {
         ),
         "{lines:?}"
     );
+}
+
+#[test]
+fn desktop_request_races_two_seats_and_the_signer_wins() {
+    let (k, _) = key_pair();
+    let mut e = env(&k, None, 1, Mode::Silent, SEAT_IP);
+    seat_helper(&mut e, "keys");
+    let (verdict, lines) = go_locked(&e, Lock::Locked);
+    assert_eq!(verdict, Verdict::Approved, "{lines:?}");
+    assert!(
+        logged(
+            &lines,
+            "seat laptop, main (a desktop request while this host is locked)"
+        ),
+        "{lines:?}"
+    );
+    assert!(logged(&lines, "racing laptop, main"), "{lines:?}");
+    assert!(logged(&lines, "verified by main"), "{lines:?}");
+    assert!(logged(&lines, "seat laptop: withdrawn"), "{lines:?}");
+}
+
+#[test]
+fn escape_at_either_seat_refuses() {
+    // laptop never answers; main's no ends the request.
+    let (k, _) = key_pair();
+    let mut e = env(&k, None, 1, Mode::Silent, SEAT_IP);
+    seat_helper(&mut e, "refuse");
+    let (verdict, lines) = go_locked(&e, Lock::Locked);
+    assert_eq!(verdict, Verdict::Refused, "{lines:?}");
+    assert!(logged(&lines, "seat main said no"), "{lines:?}");
+
+    let (k, agent_k) = key_pair();
+    let mut e = env(&k, None, 1, Mode::RefuseSign(vec![agent_k]), SEAT_IP);
+    seat_helper(&mut e, "silent");
+    let (verdict, lines) = go_locked(&e, Lock::Locked);
+    assert_eq!(verdict, Verdict::Refused, "{lines:?}");
+    assert!(logged(&lines, "seat laptop said no"), "{lines:?}");
+}
+
+#[test]
+fn a_seat_without_a_session_is_left_out() {
+    let (k, agent_k) = key_pair();
+    let mut e = env(&k, None, 1, Mode::Keys(vec![agent_k]), SEAT_IP);
+    // main has an SSH session but no forwarded socket.
+    e.sessions.0.push(SshSession {
+        leader_pid: HELPER_LEADER,
+        remote_host: OTHER_IP.to_owned(),
+        uid: uid(),
+    });
+    let (verdict, lines) = go_locked(&e, Lock::Locked);
+    assert_eq!(verdict, Verdict::Approved, "{lines:?}");
+    assert!(logged(&lines, "no session from seat main"), "{lines:?}");
+    assert!(logged(&lines, "racing laptop"), "{lines:?}");
 }

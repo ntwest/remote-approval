@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use approval_msg::Challenge;
+use race::{Contender, Finish, race};
 use requester::{Match, consume, find_for_user_at, reported_chain};
-use seat::{Outcome, ask};
 use seat_choice::ChoiceStore;
 use seat_locator::{Requester, locate};
 use sha2::{Digest, Sha256};
@@ -142,23 +142,16 @@ fn approve(
         host.lock,
     )
     .map_err(|why| why.to_string())?;
-    let seat_name = located.seats[0].as_str();
-    log(&format!("seat {seat_name} ({})", located.source));
+    let names = located.seats.join(", ");
+    log(&format!("seat {names} ({})", located.source));
 
     let trusted_text = fs::read_to_string(&cfg.trusted).map_err(|_| "no trusted list")?;
     let trusted = load_trusted(&trusted_text).map_err(|e| format!("trusted list: {e}"))?;
 
-    let resolved = resolve_from(
-        seat_name,
-        located.leader(),
-        uid,
-        &cfg.home,
-        &cfg.proc_root,
-        &sessions,
-        host.addrs,
-    )
-    .ok_or_else(|| format!("no session from seat {seat_name}"))?;
-    log(&format!("socket {}", resolved.socket.display()));
+    let contenders = contenders(cfg, uid, host, &located, &sessions, log);
+    if contenders.is_empty() {
+        return Err(format!("no session from seat {names}").into());
+    }
 
     let challenge = Challenge {
         host_key_fingerprint: host_fingerprint(&cfg.host_key)?,
@@ -174,20 +167,99 @@ fn approve(
     };
     let issued = issue(&challenge).map_err(|e| format!("challenge: {e}"))?;
 
-    let (signer, signature) = match ask(&resolved.stream, &trusted, issued.bytes(), deadline) {
-        Outcome::Signed { signer, signature } => (signer, signature),
-        Outcome::CannotAnswer(why) => return Err(format!("seat cannot answer: {why}").into()),
-        Outcome::Refused => return Err(Ended::Refused),
+    let racing: Vec<&str> = contenders.iter().map(|c| c.seat.as_str()).collect();
+    log(&format!("racing {}", racing.join(", ")));
+    let accept = |signer: &ssh_key::PublicKey, signature: &[u8]| {
+        verify(&trusted, &issued, unix_now(), signer, signature).is_ok()
     };
+    let (seat, signer, signature) = settle(
+        race(&contenders, &trusted, issued.bytes(), deadline, &accept),
+        log,
+    )?;
     verify(&trusted, &issued, unix_now(), &signer, &signature)
         .map_err(|e| format!("bad signature: {e}"))?;
-    log("verified");
+    log(&format!("verified by {seat}"));
     if let Some(scope) = located.choice_scope() {
         choices.note_used(&scope);
     }
     // A record that cannot be removed expires after the window anyway.
     let _ = consume(&path);
     Ok(())
+}
+
+/// Each located seat's forwarded connection; a seat with none is logged and left out.
+fn contenders(
+    cfg: &Config,
+    uid: u32,
+    host: &Host,
+    located: &seat_locator::Located,
+    sessions: &[socket_resolver::SshSession],
+    log: &mut dyn FnMut(&str),
+) -> Vec<Contender> {
+    let mut out = Vec::new();
+    for seat in &located.seats {
+        match resolve_from(
+            seat,
+            located.leader(),
+            uid,
+            &cfg.home,
+            &cfg.proc_root,
+            sessions,
+            host.addrs,
+        ) {
+            Some(resolved) => {
+                log(&format!(
+                    "seat {seat}: socket {}",
+                    resolved.socket.display()
+                ));
+                out.push(Contender {
+                    seat: seat.clone(),
+                    stream: resolved.stream,
+                });
+            }
+            None => log(&format!("no session from seat {seat}")),
+        }
+    }
+    out
+}
+
+/// The winning seat, signer and signature, after logging every other seat's outcome.
+fn settle(
+    finish: Finish,
+    log: &mut dyn FnMut(&str),
+) -> Result<(String, ssh_key::PublicKey, Vec<u8>), Ended> {
+    let mut others_log = |others: &[(String, &'static str)]| {
+        for (seat, why) in others {
+            log(&format!("seat {seat}: {why}"));
+        }
+    };
+    match finish {
+        Finish::Won {
+            seat,
+            signer,
+            signature,
+            others,
+        } => {
+            others_log(&others);
+            Ok((seat, signer, signature))
+        }
+        Finish::Refused { seat, others } => {
+            others_log(&others);
+            log(&format!("seat {seat} said no"));
+            Err(Ended::Refused)
+        }
+        Finish::NoneAnswered(why) => Err(match why.as_slice() {
+            [(_, one)] => format!("seat cannot answer: {one}"),
+            many => format!(
+                "no seat answered ({})",
+                many.iter()
+                    .map(|(s, w)| format!("{s}: {w}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+        .into()),
+    }
 }
 
 fn unix_now() -> u64 {
