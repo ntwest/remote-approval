@@ -289,6 +289,7 @@ version = "0.1.0"
 dependencies = [
  "agent-wire",
  "approval-msg",
+ "classify",
  "ed25519-dalek 3.0.0",
  "ssh-key",
  "trust",
@@ -1116,6 +1117,7 @@ name = "requester"
 version = "0.1.0"
 dependencies = [
  "approval-msg",
+ "requester",
  "serde",
  "serde_json",
  "tempfile",
@@ -1381,6 +1383,7 @@ dependencies = [
  "requester",
  "rustix",
  "seat-choice",
+ "socket-resolver",
  "tempfile",
  "zbus",
 ]

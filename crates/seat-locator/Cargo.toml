@@ -16,4 +16,5 @@ host-lock = { path = "../host-lock" }
 workspace = true
 
 [dev-dependencies]
+requester = { path = "../requester", features = ["testkit"] }
 tempfile = "3.27.0"

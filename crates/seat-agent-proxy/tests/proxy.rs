@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use agent_wire as wire;
 use approval_msg::{Challenge, encode};
 use card_client::Shell;
+use classify::testkit::{fingerprint, host_blob};
 use seat_agent_proxy::{Deps, Limits, LockState, SeatQueue, Turn, serve};
 use trust::testkit::SoftSkKey;
 
@@ -493,36 +494,10 @@ fn expired_challenge_refused_without_card() {
     assert_eq!(shows(&r), 0);
 }
 
-fn put(out: &mut Vec<u8>, b: &[u8]) {
-    wire::put_string(out, b).expect("put");
-}
-
-fn host_blob(k: &ed25519_dalek::SigningKey) -> Vec<u8> {
-    let mut b = Vec::new();
-    put(&mut b, b"ssh-ed25519");
-    put(&mut b, k.verifying_key().as_bytes());
-    b
-}
-
-fn fingerprint(k: &ed25519_dalek::SigningKey) -> String {
-    ssh_key::PublicKey::from_bytes(&host_blob(k))
-        .expect("key")
-        .fingerprint(ssh_key::HashAlg::Sha256)
-        .to_string()
-}
-
 /// A valid session-bind for host `k`, as anyone who connects to that host can make.
 fn bind(k: &ed25519_dalek::SigningKey, sid: &[u8]) -> Vec<u8> {
-    use ed25519_dalek::Signer;
-    let mut sig = Vec::new();
-    put(&mut sig, b"ssh-ed25519");
-    put(&mut sig, &k.sign(sid).to_bytes());
-    let mut body = vec![27];
-    put(&mut body, b"session-bind@openssh.com");
-    put(&mut body, &host_blob(k));
-    put(&mut body, sid);
-    put(&mut body, &sig);
-    body.push(1);
+    let mut body = vec![wire::EXTENSION];
+    body.extend(classify::testkit::session_bind(k, sid, sid));
     body
 }
 

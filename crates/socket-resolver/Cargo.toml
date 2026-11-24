@@ -6,6 +6,9 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+testkit = []
+
 [dependencies]
 rustix = { version = "1", features = ["process", "net", "event"] }
 seat-choice = { path = "../seat-choice" }
@@ -16,4 +19,5 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "a
 workspace = true
 
 [dev-dependencies]
+socket-resolver = { path = ".", features = ["testkit"] }
 tempfile = "3.27.0"

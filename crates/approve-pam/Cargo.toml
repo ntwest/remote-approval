@@ -23,6 +23,8 @@ nix = { version = "0.32.0", features = ["user"] }
 rustix = { version = "1", features = ["process", "event", "fs"] }
 
 [dev-dependencies]
+socket-resolver = { path = "../socket-resolver", features = ["testkit"] }
+requester = { path = "../requester", features = ["testkit"] }
 rustix = { version = "1", features = ["fs", "process"] }
 tempfile = "3.27.0"
 polkit-agent = { path = "../polkit-agent" }

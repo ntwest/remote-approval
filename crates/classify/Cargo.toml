@@ -6,6 +6,9 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+testkit = []
+
 [dependencies]
 agent-wire = { path = "../agent-wire" }
 approval-msg = { version = "0.1.0", path = "../approval-msg" }
@@ -16,4 +19,5 @@ ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", 
 workspace = true
 
 [dev-dependencies]
+classify = { path = ".", features = ["testkit"] }
 trust = { path = "../trust", features = ["testkit"] }

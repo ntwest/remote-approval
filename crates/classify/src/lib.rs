@@ -1,6 +1,9 @@
 //! Sort what a forwarded connection asks the seat to sign. Only an `approval-msg` challenge is
 //! ever shown or signed; SSH logins are a later slice; everything else is refused.
 
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
+
 mod session_bind;
 
 use approval_msg::Challenge;

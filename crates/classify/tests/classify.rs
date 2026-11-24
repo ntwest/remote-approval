@@ -1,6 +1,7 @@
 use approval_msg::{Challenge, encode};
+use classify::testkit::{fingerprint, host_blob, session_bind};
 use classify::{Bound, HostKind, Kind, KnownHosts, classify, host_name, parse_session_bind};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use std::fmt::Write as _;
 
 fn challenge(fp: &str) -> Challenge {
@@ -19,39 +20,11 @@ fn challenge(fp: &str) -> Challenge {
 }
 
 fn put(out: &mut Vec<u8>, b: &[u8]) {
-    out.extend_from_slice(&u32::try_from(b.len()).expect("fits").to_be_bytes());
-    out.extend_from_slice(b);
+    agent_wire::put_string(out, b).expect("put");
 }
 
 fn host_key() -> SigningKey {
     SigningKey::from_bytes(&[7; 32])
-}
-
-fn host_blob(k: &SigningKey) -> Vec<u8> {
-    let mut b = Vec::new();
-    put(&mut b, b"ssh-ed25519");
-    put(&mut b, k.verifying_key().as_bytes());
-    b
-}
-
-fn session_bind(k: &SigningKey, sid: &[u8], sign_over: &[u8]) -> Vec<u8> {
-    let mut sig = Vec::new();
-    put(&mut sig, b"ssh-ed25519");
-    put(&mut sig, &k.sign(sign_over).to_bytes());
-    let mut p = Vec::new();
-    put(&mut p, b"session-bind@openssh.com");
-    put(&mut p, &host_blob(k));
-    put(&mut p, sid);
-    put(&mut p, &sig);
-    p.push(1);
-    p
-}
-
-fn fingerprint(k: &SigningKey) -> String {
-    ssh_key::PublicKey::from_bytes(&host_blob(k))
-        .expect("key")
-        .fingerprint(ssh_key::HashAlg::Sha256)
-        .to_string()
 }
 
 #[test]

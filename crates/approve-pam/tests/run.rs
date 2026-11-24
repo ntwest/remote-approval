@@ -1,7 +1,6 @@
 #[path = "../../seat/tests/support/fake_agent.rs"]
 mod fake_agent;
 
-use std::net::IpAddr;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,42 +10,19 @@ use approve_pam::{Config, Host, Verdict, run};
 use fake_agent::{Mode, serve};
 use host_lock::Lock;
 use requester::{Record, write_record};
-use socket_resolver::{SeatAddresses, Sessions, SshSession};
+use socket_resolver::testkit::FakeSessions;
+use socket_resolver::{SeatFile, SshSession};
 use trust::testkit::SoftSkKey;
 
 const SEAT_IP: &str = "100.64.0.7";
 const SUBJECT: u32 = 4242;
 
-struct FakeSessions(Vec<SshSession>);
-impl Sessions for FakeSessions {
-    fn ssh_sessions(&self, _uid: u32) -> Vec<SshSession> {
-        self.0.clone()
-    }
-}
-
-struct FakeAddrs;
-impl SeatAddresses for FakeAddrs {
-    fn addresses(&self, seat: &str) -> Vec<IpAddr> {
-        match seat {
-            "laptop" => vec![SEAT_IP.parse().expect("ip")],
-            "main" => vec![OTHER_IP.parse().expect("ip")],
-            _ => vec![],
-        }
-    }
-
-    fn seat_for(&self, ip: IpAddr) -> Option<String> {
-        if ip == SEAT_IP.parse::<IpAddr>().expect("ip") {
-            Some("laptop".to_owned())
-        } else if ip == OTHER_IP.parse::<IpAddr>().expect("ip") {
-            Some("main".to_owned())
-        } else {
-            None
-        }
-    }
-}
-
 /// A seat with no session in these tests.
 const OTHER_IP: &str = "100.64.0.9";
+
+fn seats() -> SeatFile {
+    SeatFile::parse(&format!("laptop {SEAT_IP}\nmain {OTHER_IP}\n"))
+}
 
 fn uid() -> u32 {
     rustix::process::getuid().as_raw()
@@ -65,15 +41,7 @@ fn fake_proc(root: &Path, pid: u32, start: u64) {
 
 /// `pid` as a child of `parent`, such as an SSH session's leader.
 fn fake_proc_under(root: &Path, pid: u32, start: u64, parent: u32) {
-    let dir = root.join(pid.to_string());
-    std::fs::create_dir_all(&dir).expect("proc dir");
-    let filler = "0 ".repeat(17);
-    std::fs::write(
-        dir.join("stat"),
-        format!("{pid} (bash) S {parent} {filler}{start} 0 0\n"),
-    )
-    .expect("stat");
-    std::fs::write(dir.join("comm"), "bash\n").expect("comm");
+    requester::testkit::fake_proc(root, pid, parent, "bash", start, None);
 }
 
 struct Env {
@@ -183,9 +151,10 @@ fn go_verdict(e: &Env) -> (Verdict, Vec<String>) {
 fn go_locked(e: &Env, lock: Lock) -> (Verdict, Vec<String>) {
     let mut lines = Vec::new();
     let host_lock = || lock;
+    let seats = seats();
     let host = Host {
         sessions: &e.sessions,
-        addrs: &FakeAddrs,
+        addrs: &seats,
         lock: &host_lock,
     };
     let verdict = run(&e.cfg, "ntw", uid(), &host, &mut |_| {}, &mut |l| {

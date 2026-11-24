@@ -8,6 +8,9 @@
 //! a pidfd for the owner, connects, and checks the listener's peer credentials are the owner
 //! and the requester's uid. A socket a user process made under that name fails the check.
 
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
+
 mod sessions;
 
 use std::fs;

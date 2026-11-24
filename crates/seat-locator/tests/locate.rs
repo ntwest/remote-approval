@@ -17,18 +17,7 @@ fn uid() -> u32 {
 
 /// `pid` with parent `parent` and, optionally, a herdr pane in its environment.
 fn proc_entry(root: &Path, pid: u32, parent: u32, comm: &str, pane: Option<&str>) {
-    let dir = root.join(pid.to_string());
-    std::fs::create_dir_all(&dir).expect("dir");
-    std::fs::write(
-        dir.join("stat"),
-        format!("{pid} ({comm}) S {parent} {pid} {pid} 0 -1 4194560 0 0 0 0\n"),
-    )
-    .expect("stat");
-    let mut env = b"HOME=/home/ntw\0PATH=/usr/bin\0".to_vec();
-    if let Some(p) = pane {
-        env.extend_from_slice(format!("HERDR_PANE_ID={p}\0").as_bytes());
-    }
-    std::fs::write(dir.join("environ"), env).expect("environ");
+    requester::testkit::fake_proc(root, pid, parent, comm, 0, pane);
 }
 
 /// pkexec 4300 ← bash 4200 (a name with a space) ← user sshd-session 4100 ← leader 4000 ← 1.

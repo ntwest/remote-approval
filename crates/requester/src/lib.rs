@@ -4,6 +4,9 @@
 //! root and `polkitd` can write. `approve-pam` finds the one record for its user. Two live
 //! records for the same user are ambiguous, and the caller steps aside rather than guess.
 
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
+
 mod chain;
 mod record;
 

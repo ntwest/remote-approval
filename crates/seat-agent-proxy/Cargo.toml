@@ -17,6 +17,7 @@ classify = { path = "../classify" }
 rustix = { version = "1", features = ["net", "process"] }
 
 [dev-dependencies]
+classify = { path = "../classify", features = ["testkit"] }
 ed25519-dalek = "3"
 serde_json = "1.0.154"
 ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }

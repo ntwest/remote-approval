@@ -1,32 +1,14 @@
-use std::net::IpAddr;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
-use socket_resolver::{SeatAddresses, Sessions, SshSession, resolve, resolve_from};
+use socket_resolver::testkit::FakeSessions;
+use socket_resolver::{SeatFile, SshSession, resolve, resolve_from};
 
 const UID: u32 = 4242;
 const SEAT_IP: &str = "100.64.0.7";
 
-struct FakeSessions(Vec<SshSession>);
-impl Sessions for FakeSessions {
-    fn ssh_sessions(&self, uid: u32) -> Vec<SshSession> {
-        self.0.iter().filter(|s| s.uid == uid).cloned().collect()
-    }
-}
-
-struct FakeAddrs;
-impl SeatAddresses for FakeAddrs {
-    fn addresses(&self, seat: &str) -> Vec<IpAddr> {
-        match seat {
-            "laptop" => vec![SEAT_IP.parse().expect("ip")],
-            "main" => vec!["100.64.0.9".parse().expect("ip")],
-            _ => vec![],
-        }
-    }
-
-    fn seat_for(&self, _ip: IpAddr) -> Option<String> {
-        None
-    }
+fn seats() -> SeatFile {
+    SeatFile::parse("laptop 100.64.0.7\nmain 100.64.0.9\n")
 }
 
 fn me() -> u32 {
@@ -78,7 +60,7 @@ fn finds_socket_of_session_from_named_seat() {
         real_uid(),
         home.path(),
         &sessions_for(parent(), SEAT_IP),
-        &FakeAddrs,
+        &seats(),
     )
     .expect("resolves");
     assert_eq!(got.socket, path);
@@ -92,7 +74,7 @@ fn named_seat_without_session_is_none() {
     let (_l, _p) = bind(home.path(), me(), "a");
     // The only session comes from main's address; laptop has none.
     let s = sessions_for(parent(), "100.64.0.9");
-    assert!(resolve("laptop", real_uid(), home.path(), &s, &FakeAddrs).is_none());
+    assert!(resolve("laptop", real_uid(), home.path(), &s, &seats()).is_none());
 }
 
 #[test]
@@ -105,7 +87,7 @@ fn socket_with_wrong_listener_pid_is_none() {
         .expect("spawn");
     let (_l, _p) = bind(home.path(), child.id(), "a");
     let s = sessions_for(me(), SEAT_IP);
-    let got = resolve("laptop", real_uid(), home.path(), &s, &FakeAddrs);
+    let got = resolve("laptop", real_uid(), home.path(), &s, &seats());
     let _ = child.kill();
     let _ = child.wait();
     assert!(got.is_none());
@@ -116,7 +98,7 @@ fn socket_name_for_other_pid_is_ignored() {
     let home = tempfile::tempdir().expect("home");
     let (_l, _p) = bind(home.path(), me() + 1, "a");
     let s = sessions_for(parent(), SEAT_IP);
-    assert!(resolve("laptop", real_uid(), home.path(), &s, &FakeAddrs).is_none());
+    assert!(resolve("laptop", real_uid(), home.path(), &s, &seats()).is_none());
 }
 
 #[test]
@@ -125,7 +107,7 @@ fn non_socket_file_is_ignored() {
     let path = agent_dir(home.path()).join(format!("s.a.sshd.{}.xa", me()));
     std::fs::write(&path, b"").expect("file");
     let s = sessions_for(parent(), SEAT_IP);
-    assert!(resolve("laptop", real_uid(), home.path(), &s, &FakeAddrs).is_none());
+    assert!(resolve("laptop", real_uid(), home.path(), &s, &seats()).is_none());
 }
 
 #[test]
@@ -134,7 +116,7 @@ fn socket_of_other_uid_session_is_none() {
     let (_l, _p) = bind(home.path(), me(), "a");
     // logind says the session is the requester's (UID), but the listener runs as us.
     let s = FakeSessions(vec![session(parent(), SEAT_IP)]);
-    assert!(resolve("laptop", UID, home.path(), &s, &FakeAddrs).is_none());
+    assert!(resolve("laptop", UID, home.path(), &s, &seats()).is_none());
 }
 
 #[test]
@@ -148,7 +130,7 @@ fn newest_socket_wins_within_session() {
         real_uid(),
         home.path(),
         &sessions_for(parent(), SEAT_IP),
-        &FakeAddrs,
+        &seats(),
     )
     .expect("resolves");
     assert_eq!(got.socket, new);
@@ -160,7 +142,7 @@ fn ssh_agent_own_socket_is_ignored() {
     let path = agent_dir(home.path()).join(format!("s.h.agent.{}.xa", me()));
     let _l = UnixListener::bind(&path).expect("bind");
     let s = sessions_for(parent(), SEAT_IP);
-    assert!(resolve("laptop", real_uid(), home.path(), &s, &FakeAddrs).is_none());
+    assert!(resolve("laptop", real_uid(), home.path(), &s, &seats()).is_none());
 }
 
 #[test]
@@ -186,7 +168,7 @@ fn a_named_leader_only_takes_its_own_sessions_socket() {
         home.path(),
         Path::new("/proc"),
         &s.0,
-        &FakeAddrs,
+        &seats(),
     )
     .expect("our session's socket");
     assert_eq!(ours.socket, path);
@@ -198,7 +180,7 @@ fn a_named_leader_only_takes_its_own_sessions_socket() {
             home.path(),
             Path::new("/proc"),
             &s.0,
-            &FakeAddrs
+            &seats()
         )
         .is_none(),
         "the other session has no socket, and ours must not stand in for it"
@@ -211,7 +193,7 @@ fn a_named_leader_only_takes_its_own_sessions_socket() {
             home.path(),
             Path::new("/proc"),
             &s.0,
-            &FakeAddrs
+            &seats()
         )
         .is_some()
     );
@@ -234,12 +216,12 @@ fn resolve_from_reads_parents_under_proc_root() {
         home.path(),
         proc_root.path(),
         &s.0,
-        &FakeAddrs,
+        &seats(),
     )
     .expect("found through the fake tree");
     assert_eq!(got.socket, path);
     assert!(
-        resolve("laptop", real_uid(), home.path(), &s, &FakeAddrs).is_none(),
+        resolve("laptop", real_uid(), home.path(), &s, &seats()).is_none(),
         "real /proc disagrees"
     );
 }
