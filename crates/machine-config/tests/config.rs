@@ -136,3 +136,16 @@ fn target_trusted_must_be_sk_keys() {
         assert!(e.contains("trusted"), "{e}");
     }
 }
+
+#[test]
+fn host_defaults_to_alias() {
+    let seat = load_seat(
+        "[[host]]\nalias = \"a\"\n[[host]]\nalias = \"b\"\nhost = \"dest\"\n",
+        home(),
+    )
+    .unwrap();
+    assert_eq!(seat.hosts[0].host, "a");
+    assert_eq!(seat.hosts[1].host, "dest");
+    let e = seat_err("[[host]]\nalias = \"a\"\nhost = \"x y\"\n");
+    assert!(e.contains("host"), "{e}");
+}

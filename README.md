@@ -41,7 +41,7 @@ Everything below is rewritten on each install. Do not edit it by hand.
 
 - Seat: the managed block in `~/.ssh/config` and `~/.config/remote-approval/keys`. The block sits
   between the `remote-approval` marker lines. Nothing outside it is touched. A host block offers
-  the public file of each login key whose `logins` name that host alias, and never an
+  the public file of each login key whose `logins` name that host's `host`, and never an
   approval-only key.
 - Target: `/etc/remote-approval/trusted` and `/etc/remote-approval/seats`.
 - Each generated file starts with a comment that names the config it came from.
@@ -64,13 +64,14 @@ logins = ["root@server-a", "admin@server-b"] # user@host it may log in as
 
 [[host]]
 alias = "server-a-root"   # ssh alias
+host = "server-a"         # name used in logins; defaults to the alias
 forward = true            # also forward the seat socket here, for remote approval
 
 [[host]]
 alias = "server-b"
 ```
 
-Each `logins` entry is `user@host`, and the host part is the SSH alias used by a `[[host]]`.
+Each `logins` entry is `user@host`, and the host part is the `host` of a `[[host]]`. That is the destination name, and it defaults to the alias.
 A key with `login` in `purposes` needs at least one entry.
 
 ## Example: target.toml

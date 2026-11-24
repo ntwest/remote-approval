@@ -51,7 +51,7 @@ pub fn ssh_block(cfg: &SeatConfig, runtime: &str) -> String {
         lines.extend(
             cfg.keys
                 .iter()
-                .filter(|k| k.purposes.login && k.logins.iter().any(|l| l.host == h.alias))
+                .filter(|k| k.purposes.login && k.logins.iter().any(|l| l.host == h.host))
                 .map(|k| format!("    IdentityFile {}.pub", k.file.display())),
         );
         lines.push("    IdentitiesOnly yes".to_owned());

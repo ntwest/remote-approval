@@ -596,10 +596,10 @@ fn seat_install_restarts_running_services() {
 fn seat_cfg(forward: bool) -> SeatConfig {
     load_seat(
         &format!(
-            "[[key]]\nfile = \"/k/a\"\npurposes = [\"login\"]\nlogins = [\"root@basement-root\"]\n\
-             [[key]]\nfile = \"/k/b\"\npurposes = [\"login\", \"approval\"]\nlogins = [\"admin@basement-root\"]\n\
+            "[[key]]\nfile = \"/k/a\"\npurposes = [\"login\"]\nlogins = [\"root@basement\"]\n\
+             [[key]]\nfile = \"/k/b\"\npurposes = [\"login\", \"approval\"]\nlogins = [\"admin@basement\"]\n\
              [[key]]\nfile = \"/k/c\"\npurposes = [\"approval\"]\n\
-             [[host]]\nalias = \"basement-root\"\nforward = {forward}\n"
+             [[host]]\nalias = \"basement-root\"\nhost = \"basement\"\nforward = {forward}\n"
         ),
         Path::new("/home/x"),
     )

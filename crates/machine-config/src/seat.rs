@@ -60,6 +60,8 @@ impl UserHost {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostEntry {
     pub alias: String,
+    /// The destination name used in `logins`; the alias when `seat.toml` gives none.
+    pub host: String,
     /// Also forward the seat socket to this host, for remote approval.
     pub forward: bool,
 }
@@ -93,6 +95,7 @@ enum Purpose {
 #[serde(deny_unknown_fields)]
 struct RawHost {
     alias: String,
+    host: Option<String>,
     #[serde(default)]
     forward: bool,
 }
@@ -149,7 +152,7 @@ fn check_key(raw: &RawKey, home: &Path) -> Result<KeyEntry, ConfigError> {
 /// # Errors
 /// [`ConfigError::Parse`] for bad TOML or unknown fields; [`ConfigError::Invalid`] naming the
 /// entry that breaks a rule: empty purposes, `logins` not matching the `login` purpose, a bad
-/// `user@host`, a duplicate key file, or an alias that is empty or has whitespace.
+/// `user@host`, a duplicate key file, or an alias or host that is empty or has whitespace.
 pub fn load_seat(text: &str, home: &Path) -> Result<SeatConfig, ConfigError> {
     let raw: RawSeat = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
     let keys = raw
@@ -168,14 +171,17 @@ pub fn load_seat(text: &str, home: &Path) -> Result<SeatConfig, ConfigError> {
         .hosts
         .into_iter()
         .map(|h| {
-            if h.alias.is_empty() || h.alias.contains(char::is_whitespace) {
-                return Err(ConfigError::Invalid(format!(
-                    "host alias {:?}: must be non-empty with no whitespace",
-                    h.alias
-                )));
+            let host = h.host.unwrap_or_else(|| h.alias.clone());
+            for (what, name) in [("alias", &h.alias), ("host", &host)] {
+                if name.is_empty() || name.contains(char::is_whitespace) {
+                    return Err(ConfigError::Invalid(format!(
+                        "host {what} {name:?}: must be non-empty with no whitespace"
+                    )));
+                }
             }
             Ok(HostEntry {
                 alias: h.alias,
+                host,
                 forward: h.forward,
             })
         })
