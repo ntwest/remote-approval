@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Records older than this many seconds are ignored.
-pub const RECORD_WINDOW_SECS: u64 = 25;
+pub const RECORD_WINDOW_SECS: u64 = approval_msg::CHALLENGE_SECS;
 
 /// Most records kept in the spool; [`prune`] removes the oldest beyond this.
 pub const MAX_RECORDS: usize = 256;

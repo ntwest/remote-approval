@@ -23,6 +23,12 @@ use card_client::Shell;
 pub use lock::{CommandLock, LockState};
 pub use queue::{AuthTurn, SeatQueue, Turn};
 
+/// A security key's own wait for a touch, in seconds: nothing on the computer can end it sooner.
+pub const KEY_TOUCH_SECS: u64 = 30;
+
+/// How long a key may still be waiting for a touch nobody listens for any more, with margin.
+pub const KEY_WAIT: std::time::Duration = std::time::Duration::from_secs(KEY_TOUCH_SECS + 5);
+
 /// Caps that keep a flood of requests from burying the real card or holding the seat.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -156,5 +162,7 @@ pub fn still_waiting_body(command: &str) -> String {
             _ => shown.push(c),
         }
     }
-    format!("Touch to release it (the cancelled request '{shown}' will not run), or wait ~30 s")
+    format!(
+        "Touch to release it (the cancelled request '{shown}' will not run), or wait ~{KEY_TOUCH_SECS} s"
+    )
 }

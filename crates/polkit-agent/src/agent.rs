@@ -15,7 +15,7 @@ use crate::helper::{HelperOutcome, authenticate_on};
 const HELPER_SOCKET: &str = "/run/polkit/agent-helper.socket";
 const OBJECT_PATH: &str = "/org/omarchy/RemoteApproval/SessionAgent";
 /// Longest one authentication may run before this agent gives up on it.
-const AUTH_DEADLINE: Duration = Duration::from_secs(30);
+pub const AUTH_DEADLINE: Duration = Duration::from_secs(30);
 /// How often the agent checks its login session is still open.
 const SESSION_POLL: Duration = Duration::from_secs(5);
 

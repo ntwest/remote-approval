@@ -24,6 +24,7 @@ rustix = { version = "1", features = ["process", "event", "fs"] }
 [dev-dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 tempfile = "3.27.0"
+polkit-agent = { path = "../polkit-agent" }
 trust = { path = "../trust", features = ["testkit"] }
 seat-choice = { path = "../seat-choice" }
 

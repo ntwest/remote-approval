@@ -38,6 +38,7 @@ dependencies = [
  "host-lock",
  "layout",
  "nix",
+ "polkit-agent",
  "requester",
  "rustix",
  "seat",
@@ -1105,6 +1106,7 @@ dependencies = [
 name = "requester"
 version = "0.1.0"
 dependencies = [
+ "approval-msg",
  "serde",
  "serde_json",
  "tempfile",

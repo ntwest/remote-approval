@@ -35,7 +35,10 @@ pub struct Config {
 }
 
 /// Seconds a challenge stays valid.
-pub const CHALLENGE_SECS: u64 = 25;
+pub const CHALLENGE_SECS: u64 = approval_msg::CHALLENGE_SECS;
+
+/// `approve-pam`'s overall deadline from start: the challenge's whole life.
+pub const DEADLINE: Duration = Duration::from_secs(CHALLENGE_SECS);
 
 /// Approves `user`'s current polkit request through the chosen seat. `watch` is called with
 /// the requester's pid once it is known, so the caller can stop when it exits. Every step

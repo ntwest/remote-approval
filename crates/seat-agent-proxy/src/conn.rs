@@ -33,9 +33,6 @@ const CANCEL_IS_TIMEOUT_WITHIN: Duration = Duration::from_millis(1500);
 /// How long after the proxy's own reset an empty key listing means "still loading".
 const RELOAD_GRACE: Duration = Duration::from_secs(10);
 
-/// How long a key waits for a touch nobody is listening for any more, with some margin.
-const KEY_WAIT: Duration = Duration::from_secs(35);
-
 pub fn handle(state: &Arc<State>, stream: &UnixStream) {
     let via = peer_description(stream);
     let mut bound: Option<Bound> = None;
@@ -330,7 +327,7 @@ fn finish(
             s.resetting.store(false, Ordering::SeqCst);
         });
         if let Ok(mut h) = state.key_held.lock() {
-            *h = Some((command.to_owned(), Instant::now() + KEY_WAIT));
+            *h = Some((command.to_owned(), Instant::now() + crate::KEY_WAIT));
         }
         (state.deps.notify)(
             "Security key still waiting",

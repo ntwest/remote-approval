@@ -5,6 +5,6 @@ mod agent;
 mod helper;
 mod lock;
 
-pub use agent::{AgentError, helper_available, run_agent};
+pub use agent::{AUTH_DEADLINE, AgentError, helper_available, run_agent};
 pub use helper::{HelperOutcome, authenticate, authenticate_on};
 pub use lock::SessionLock;

@@ -5,13 +5,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use approve_pam::{Config, Verdict, journal, run};
+use approve_pam::{Config, DEADLINE, Verdict, journal, run};
 use nix::unistd::User;
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use socket_resolver::{Logind, SeatFile};
-
-/// Overall deadline from start.
-const DEADLINE: Duration = Duration::from_secs(25);
 
 fn main() -> ExitCode {
     // The PAM line after ours: exit 0 (which stops the stack) only when this helper's request was

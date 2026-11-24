@@ -5,6 +5,11 @@
 //! Lists are a `u32` count followed by that many strings. Integers are big-endian.
 //! The first prefix byte is `0xFF`, so no SSHSIG blob or SSH session data starts the same way.
 
+/// Seconds a challenge stays valid: the request path's whole budget. A request record is matched
+/// for this long and `approve-pam` ends by then; the timing test in `approve-pam` holds the rest
+/// of the system to it.
+pub const CHALLENGE_SECS: u64 = 25;
+
 use std::fmt;
 
 /// Every encoded challenge starts with these bytes. One version only.
