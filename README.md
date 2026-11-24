@@ -30,19 +30,38 @@ config file, so write that first.
 5. Run `target/release/remote-approval-install install --role target`. The root step runs
    through `pkexec-queued`, and its dialog is named `APPROVE-install-target`.
 6. Run `remote-approval-install doctor --role seat` or `--role target`. It reports each piece as
-   ok or FAIL, and names any generated file that no longer matches its config.
+   ok or FAIL, and names any generated file that no longer matches its config. On a seat it
+   also warns of a `logins` host that no entry in `~/.ssh/known_hosts` names; a hashed entry
+   cannot be read, so a host named only by one is warned of too.
 
 `--config FILE` reads a config from another path. The old flags `--host`, `--key`, `--trusted`
 and `--seats` are gone; use the config file.
+
+A seat install stops a running key service, starts its two sockets, and only then removes the
+stock `ssh-agent` an older install ran. A step that fails stops the install with the command
+named, and leaves the older agent in place.
+
+## Roll back a seat
+
+There is no second signer kept running alongside. To go back to the build before the key
+service, commit `7abb6b8`:
+
+1. Run this build's `remote-approval-install uninstall --role seat`. It stops and removes the
+   key service and its two socket units, which the older build does not know about.
+   `seat.toml` stays.
+2. Check out `7abb6b8`, build it, and run its installer with the old flags:
+   `install --role seat --host ALIAS --key HANDLE`, once per host and key, plus
+   `--cards-plugin DIR`. That brings back its stock agent and its own proxy.
 
 ## What the installer generates
 
 Everything below is rewritten on each install. Do not edit it by hand.
 
-- Seat: the managed block in `~/.ssh/config` and `~/.config/remote-approval/keys`. The block sits
-  between the `remote-approval` marker lines. Nothing outside it is touched. A host block offers
-  the public file of each login key whose `logins` name that host's `host`, and never an
-  approval-only key.
+- Seat: the managed block in `~/.ssh/config`. The block sits between the `remote-approval`
+  marker lines. Nothing outside it is touched. A host block offers the public file of each
+  login key whose `logins` name that host's `host`, and never an approval-only key. The key
+  service reads `seat.toml` itself; the key list an older install wrote,
+  `~/.config/remote-approval/keys`, is removed.
 - Target: `/etc/remote-approval/trusted` and `/etc/remote-approval/seats`.
 - Each generated file starts with a comment that names the config it came from.
 
@@ -64,15 +83,19 @@ logins = ["root@server-a", "admin@server-b"] # user@host it may log in as
 
 [[host]]
 alias = "server-a-root"   # ssh alias
-host = "server-a"         # name used in logins; defaults to the alias
+host = "server-a"         # name used in logins: the name ssh records in known_hosts for
+                          # this host (its HostName or HostKeyAlias); defaults to the alias
 forward = true            # also forward the seat socket here, for remote approval
 
 [[host]]
 alias = "server-b"
 ```
 
-Each `logins` entry is `user@host`, and the host part is the `host` of a `[[host]]`. That is the destination name, and it defaults to the alias.
-A key with `login` in `purposes` needs at least one entry.
+Each `logins` entry is `user@host`. The host part is the name ssh records in
+`~/.ssh/known_hosts` for that host: its `HostName`, or its `HostKeyAlias`. Write the same name as
+the `host` of its `[[host]]`, which defaults to the alias. A login is allowed when any name the
+destination's host key has in `known_hosts` matches. A key with `login` in `purposes` needs at
+least one entry.
 
 ## Example: target.toml
 
