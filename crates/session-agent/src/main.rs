@@ -2,7 +2,6 @@
 //! session in the background and returns at once; a second start in the same session finds
 //! the lock held and does nothing.
 
-use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -54,8 +53,9 @@ fn main() {
 
 /// One line to the system log, identifier `remote-approval-session-agent`.
 fn log(line: &str) {
-    if let Ok(sock) = UnixDatagram::unbound() {
-        let msg = format!("<{}>remote-approval-session-agent: {line}", (10 << 3) | 6);
-        let _ = sock.send_to(msg.as_bytes(), "/dev/log");
-    }
+    journal::send(
+        journal::Facility::AuthPriv,
+        "remote-approval-session-agent",
+        line,
+    );
 }

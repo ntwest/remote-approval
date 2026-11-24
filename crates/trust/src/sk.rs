@@ -26,10 +26,10 @@ pub fn signed_message(application: &str, flags: u8, counter: u32, data: &[u8]) -
 /// blob is malformed or the signature does not match.
 pub fn verify_signature(key: &SkEd25519, data: &[u8], blob: &[u8]) -> Option<u8> {
     let mut r = blob;
-    if take_string(&mut r)? != SK_ED25519.as_bytes() {
+    if agent_wire::take_string(&mut r)? != SK_ED25519.as_bytes() {
         return None;
     }
-    let sig: [u8; 64] = take_string(&mut r)?.try_into().ok()?;
+    let sig: [u8; 64] = agent_wire::take_string(&mut r)?.try_into().ok()?;
     let (&flags, rest) = r.split_first()?;
     let counter: [u8; 4] = rest.try_into().ok()?;
     let counter = u32::from_be_bytes(counter);
@@ -38,25 +38,6 @@ pub fn verify_signature(key: &SkEd25519, data: &[u8], blob: &[u8]) -> Option<u8>
     vk.verify_strict(&msg, &Signature::from_bytes(&sig))
         .ok()
         .map(|()| flags)
-}
-
-fn take_string<'a>(r: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let (len, rest) = r.split_first_chunk::<4>()?;
-    let len = usize::try_from(u32::from_be_bytes(*len)).ok()?;
-    if rest.len() < len {
-        return None;
-    }
-    let (s, tail) = rest.split_at(len);
-    *r = tail;
-    Some(s)
-}
-
-/// Encodes an SSH string: `u32` length, then the bytes.
-#[cfg(any(test, feature = "testkit"))]
-pub fn put_string(out: &mut Vec<u8>, b: &[u8]) {
-    let len = u32::try_from(b.len()).expect("ssh string length fits in u32");
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(b);
 }
 
 #[cfg(test)]

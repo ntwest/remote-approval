@@ -68,11 +68,11 @@ pub fn authenticate_on(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let mut writer = &stream;
-    set_deadline(&stream, deadline)?;
+    agent_wire::set_deadline(&stream, deadline)?;
     writer.write_all(format!("{user}\n{cookie}\n").as_bytes())?;
     let mut reader = BufReader::new(stream);
     loop {
-        set_deadline(reader.get_ref(), deadline)?;
+        agent_wire::set_deadline(reader.get_ref(), deadline)?;
         let mut line = String::new();
         let n = (&mut reader)
             .take(u64::try_from(MAX_LINE).unwrap_or(u64::MAX))
@@ -97,13 +97,4 @@ pub fn authenticate_on(
         // FAILURE, a prompt, or anything unknown: hang up. Dropping the stream closes it.
         return Ok(HelperOutcome::Failure);
     }
-}
-
-fn set_deadline(stream: &UnixStream, deadline: Instant) -> io::Result<()> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return Err(io::ErrorKind::TimedOut.into());
-    }
-    stream.set_read_timeout(Some(left))?;
-    stream.set_write_timeout(Some(left))
 }

@@ -18,12 +18,12 @@ pub struct Bound {
 #[must_use]
 pub fn parse_session_bind(payload: &[u8]) -> Option<Bound> {
     let mut r = payload;
-    if take(&mut r)? != b"session-bind@openssh.com" {
+    if agent_wire::take_string(&mut r)? != b"session-bind@openssh.com" {
         return None;
     }
-    let key_blob = take(&mut r)?;
-    let session_id = take(&mut r)?.to_vec();
-    let sig_blob = take(&mut r)?;
+    let key_blob = agent_wire::take_string(&mut r)?;
+    let session_id = agent_wire::take_string(&mut r)?.to_vec();
+    let sig_blob = agent_wire::take_string(&mut r)?;
     let (&fwd, rest) = r.split_first()?;
     if !rest.is_empty() {
         return None;
@@ -31,10 +31,10 @@ pub fn parse_session_bind(payload: &[u8]) -> Option<Bound> {
     let host_key = ssh_key::PublicKey::from_bytes(key_blob).ok()?;
     let ed = host_key.key_data().ed25519()?;
     let mut s = sig_blob;
-    if take(&mut s)? != b"ssh-ed25519" {
+    if agent_wire::take_string(&mut s)? != b"ssh-ed25519" {
         return None;
     }
-    let sig: [u8; 64] = take(&mut s)?.try_into().ok()?;
+    let sig: [u8; 64] = agent_wire::take_string(&mut s)?.try_into().ok()?;
     if !s.is_empty() {
         return None;
     }
@@ -47,15 +47,4 @@ pub fn parse_session_bind(payload: &[u8]) -> Option<Bound> {
         session_id,
         forwarding: fwd != 0,
     })
-}
-
-fn take<'a>(r: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let (len, rest) = r.split_first_chunk::<4>()?;
-    let len = usize::try_from(u32::from_be_bytes(*len)).ok()?;
-    if rest.len() < len {
-        return None;
-    }
-    let (s, tail) = rest.split_at(len);
-    *r = tail;
-    Some(s)
 }

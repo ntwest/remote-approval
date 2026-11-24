@@ -52,14 +52,18 @@ impl SoftSkKey {
     }
 
     /// Signs `data` with the given flags and counter 1, returning the agent signature blob.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: the encoded strings are a fixed name and a 64-byte signature.
     #[must_use]
     pub fn sign(&self, data: &[u8], flags: u8) -> Vec<u8> {
         let counter = 1;
         let msg = sk::signed_message(&self.application, flags, counter, data);
         let sig = self.signing.sign(&msg).to_bytes();
         let mut blob = Vec::new();
-        sk::put_string(&mut blob, sk::SK_ED25519.as_bytes());
-        sk::put_string(&mut blob, &sig);
+        agent_wire::put_string(&mut blob, sk::SK_ED25519.as_bytes()).expect("short");
+        agent_wire::put_string(&mut blob, &sig).expect("short");
         blob.push(flags);
         blob.extend_from_slice(&counter.to_be_bytes());
         blob

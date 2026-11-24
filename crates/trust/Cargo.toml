@@ -10,6 +10,7 @@ publish.workspace = true
 testkit = []
 
 [dependencies]
+agent-wire = { path = "../agent-wire" }
 approval-msg = { path = "../approval-msg" }
 ed25519-dalek = "3.0.0"
 sha2 = "0.10"

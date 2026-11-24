@@ -3,7 +3,7 @@
 //! `remote-approval-proxy` user unit. It never sets `SSH_ASKPASS` for anything.
 
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixDatagram, UnixListener};
+use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -123,8 +123,5 @@ fn clear_notice() {
 
 /// One line to the system log, identifier `remote-approval-seat`.
 fn log(line: &str) {
-    if let Ok(sock) = UnixDatagram::unbound() {
-        let msg = format!("<{}>remote-approval-seat: {line}", (1 << 3) | 6);
-        let _ = sock.send_to(msg.as_bytes(), "/dev/log");
-    }
+    journal::send(journal::Facility::User, "remote-approval-seat", line);
 }

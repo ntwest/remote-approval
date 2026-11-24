@@ -111,7 +111,13 @@ pub fn exchange(
     Ok(body)
 }
 
-fn set_deadline(stream: &UnixStream, deadline: Instant) -> io::Result<()> {
+/// Sets `stream`'s read and write timeouts to the time left until `deadline`; `TimedOut` once it
+/// has passed.
+///
+/// # Errors
+///
+/// `TimedOut`, or a failure setting a timeout.
+pub fn set_deadline(stream: &UnixStream, deadline: Instant) -> io::Result<()> {
     let left = deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(io::ErrorKind::TimedOut.into());
