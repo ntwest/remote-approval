@@ -218,6 +218,11 @@ impl Authenticator for FakeAuthenticator {
     fn holds(&self, dev: &str, key: &EnrolledKey) -> Result<bool, FidoError> {
         let s = self.settings();
         let d = s.devices.get(dev).ok_or(FidoError::Other(FIDO_ERR_RX))?;
+        // As a real key: a device busy with a sign, even a cancelled one it still waits out,
+        // answers no other call.
+        if d.in_flight > 0 {
+            return Err(FidoError::Other(FIDO_ERR_RX));
+        }
         Ok(d.keys.iter().any(|k| k.public() == key.public))
     }
 

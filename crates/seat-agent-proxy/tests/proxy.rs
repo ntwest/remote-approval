@@ -236,11 +236,14 @@ fn rig_touch(
     touch_after: Duration,
 ) -> Rig {
     let tmp = tempfile::tempdir().expect("tmp");
-    rig_in(tmp, answer, delay_ms, limits, touch_after)
+    let proxy = tmp.path().join("seat.sock");
+    rig_in(tmp, &proxy, answer, delay_ms, limits, touch_after)
 }
 
+/// A rig whose runtime dir is `tmp` and whose proxy listens on `proxy`.
 fn rig_in(
     tmp: tempfile::TempDir,
+    proxy: &Path,
     answer: Option<&'static str>,
     delay_ms: u64,
     limits: Limits,
@@ -272,8 +275,7 @@ fn rig_in(
         hold: AtomicBool::new(false),
         waiting: AtomicUsize::new(0),
     });
-    let proxy = tmp.path().join("seat.sock");
-    let listener = UnixListener::bind(&proxy).expect("bind proxy");
+    let listener = UnixListener::bind(proxy).expect("bind proxy");
     let deps = Deps {
         auth: auth.clone(),
         keys: Arc::clone(&keys),
@@ -300,7 +302,7 @@ fn rig_in(
     std::thread::spawn(move || serve(&listener, deps, limits));
     Rig {
         tmp,
-        proxy,
+        proxy: proxy.to_owned(),
         shell,
         lock,
         queue,
@@ -1441,7 +1443,42 @@ fn key_not_allowed_for_purpose_refused_without_card() {
 }
 
 #[test]
-fn unplugged_key_refused_without_turn_or_card() {
+fn a_refused_login_says_why() {
+    let r = rig(None, 0, limits());
+    let (legion, laptop, printer) = (host(1), host(2), host(6));
+    name_hosts(
+        &r,
+        &[
+            ("legion", &legion),
+            ("laptop", &laptop),
+            ("printer", &printer),
+        ],
+    );
+    // A host key known_hosts does not name.
+    let unnamed = host(7);
+    let s = onward(&r, &legion, &unnamed);
+    let data = login_data(&r, b"sid-bc", &unnamed);
+    assert_eq!(send(&s, &sign_request(&r.key, &data)), vec![5]);
+    assert!(
+        logged(&format!(
+            "no known_hosts name for the destination host key {}",
+            fingerprint(&unnamed)
+        )),
+        "names the unnamed host key"
+    );
+    // A named host no `logins` entry names.
+    let s = onward(&r, &legion, &printer);
+    let data = login_data(&r, b"sid-bc", &printer);
+    assert_eq!(send(&s, &sign_request(&r.key, &data)), vec![5]);
+    assert!(
+        logged("no logins entry of this key is \"ntw\"@printer"),
+        "names the login asked for"
+    );
+    assert_eq!(shows(&r), 0);
+}
+
+#[test]
+fn unplugged_key_refused_without_card_and_turn_released() {
     let r = rig(Some("APPROVE"), 0, limits());
     r.fake().unplug(DEV);
     let start = Instant::now();
@@ -1454,7 +1491,13 @@ fn unplugged_key_refused_without_turn_or_card() {
         "refused at once"
     );
     assert_eq!(shows(&r), 0);
-    assert_eq!(r.queue.taken.load(Ordering::SeqCst), 0, "no turn taken");
+    // The probe runs in the seat's turn, so no other authentication is at the key meanwhile.
+    assert_eq!(
+        r.queue.taken.load(Ordering::SeqCst),
+        1,
+        "probed in the turn"
+    );
+    assert_eq!(r.queue.active.load(Ordering::SeqCst), 0, "turn released");
     // A device that holds other keys only is no better.
     r.fake().plug(DEV, &[SoftSkKey::generate()]);
     assert_eq!(
@@ -1462,7 +1505,7 @@ fn unplugged_key_refused_without_turn_or_card() {
         vec![5]
     );
     assert_eq!(shows(&r), 0);
-    assert_eq!(r.queue.taken.load(Ordering::SeqCst), 0, "no turn taken");
+    assert_eq!(r.queue.active.load(Ordering::SeqCst), 0, "turn released");
 }
 
 #[test]
@@ -1485,7 +1528,11 @@ fn three_keys_one_plugged_one_card() {
         .collect();
     assert_eq!(replies, [5, 14, 5]);
     assert_eq!(shows(&r), 1, "exactly one card");
-    assert_eq!(r.queue.taken.load(Ordering::SeqCst), 1, "one turn");
+    assert_eq!(
+        r.queue.active.load(Ordering::SeqCst),
+        0,
+        "every turn released"
+    );
 }
 
 #[test]
@@ -1573,29 +1620,36 @@ fn a_login_as_another_user_has_no_root_warning() {
     );
 }
 
-/// Names the directory a child proxy serves in; see [`child_proxy_whose_queue_never_turns`].
+/// Names the directory a child proxy serves in; see [`child_proxy_for_restart_test`].
 const CHILD_DIR: &str = "SEAT_AGENT_PROXY_TEST_CHILD_DIR";
 
-/// Run only as a child process of `restart_while_waiting_for_turn_leaves_no_card`: a proxy
-/// whose turn never comes. It writes its socket path and a sign request into `CHILD_DIR`, then
-/// marks there whether a request is waiting for its turn and whether any card was shown, until
-/// it is killed.
+/// Set for a child proxy whose turn comes; unset, it never does.
+const CHILD_TURNS: &str = "SEAT_AGENT_PROXY_TEST_CHILD_TURNS";
+
+/// Run only as a child process of `restart_while_waiting_for_turn_leaves_no_card`: a proxy on
+/// `<CHILD_DIR>/seat.sock`, replacing a dead one's socket there as `main` does. It writes a sign
+/// request to `request`, then `up`; then marks `waiting` once a request waits for its turn and
+/// `shown` once a card was shown, until it is killed.
 #[test]
 #[ignore = "a child process of restart_while_waiting_for_turn_leaves_no_card"]
-fn child_proxy_whose_queue_never_turns() {
+fn child_proxy_for_restart_test() {
     let Some(dir) = std::env::var_os(CHILD_DIR).map(PathBuf::from) else {
         return;
     };
     let tmp = tempfile::tempdir_in(&dir).expect("tmp");
-    let r = rig_in(tmp, None, 0, limits(), Duration::from_millis(100));
-    r.queue.hold.store(true, Ordering::SeqCst);
+    let socket = dir.join("seat.sock");
+    let _ = std::fs::remove_file(&socket);
+    let r = rig_in(tmp, &socket, None, 0, limits(), Duration::from_millis(100));
+    r.queue
+        .hold
+        .store(std::env::var_os(CHILD_TURNS).is_none(), Ordering::SeqCst);
     let write = |name: &str, bytes: &[u8]| {
         let part = dir.join(format!("{name}.part"));
         std::fs::write(&part, bytes).expect("write");
         std::fs::rename(&part, dir.join(name)).expect("rename");
     };
     write("request", &sign_request(&r.key, &challenge("SHA256:x")));
-    write("socket", r.proxy.as_os_str().as_encoded_bytes());
+    write("up", b"");
     // A bound on the loop, so a child whose parent died does not run forever.
     let until = Instant::now() + Duration::from_secs(30);
     while Instant::now() < until {
@@ -1609,30 +1663,37 @@ fn child_proxy_whose_queue_never_turns() {
     }
 }
 
+/// Starts [`child_proxy_for_restart_test`] in `dir`, with its turn coming if `turns`.
+fn child_proxy(dir: &Path, turns: bool) -> std::process::Child {
+    let mut cmd = std::process::Command::new(std::env::current_exe().expect("test binary"));
+    cmd.args([
+        "child_proxy_for_restart_test",
+        "--exact",
+        "--ignored",
+        "--test-threads=1",
+    ])
+    .env(CHILD_DIR, dir)
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    if turns {
+        cmd.env(CHILD_TURNS, "1");
+    }
+    let child = cmd.spawn().expect("child proxy");
+    assert!(
+        within(Duration::from_secs(10), || dir.join("up").exists()),
+        "the child proxy is up"
+    );
+    child
+}
+
 #[test]
 fn restart_while_waiting_for_turn_leaves_no_card() {
     let dir = tempfile::tempdir().expect("tmp");
     let at = |name: &str| dir.path().join(name);
-    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args([
-            "child_proxy_whose_queue_never_turns",
-            "--exact",
-            "--ignored",
-            "--test-threads=1",
-        ])
-        .env(CHILD_DIR, dir.path())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("child proxy");
-    assert!(
-        within(Duration::from_secs(10), || at("socket").exists()),
-        "the child proxy is up"
-    );
-    let socket = PathBuf::from(std::fs::read_to_string(at("socket")).expect("socket"));
-    let request = std::fs::read(at("request")).expect("request");
+    let socket = at("seat.sock");
+    let mut child = child_proxy(dir.path(), false);
     let s = UnixStream::connect(&socket).expect("connect");
-    wire::write_message(&s, &request).expect("send");
+    wire::write_message(&s, &std::fs::read(at("request")).expect("request")).expect("send");
     let waiting = within(Duration::from_secs(5), || at("waiting").exists());
     // The service dies while the request waits for its turn.
     child.kill().expect("kill");
@@ -1643,15 +1704,31 @@ fn restart_while_waiting_for_turn_leaves_no_card() {
         "the client gets a failure: its connection closes with no answer"
     );
     assert!(!at("shown").exists(), "no card was ever shown");
-    assert!(!cards_left(&socket), "no card reply channel is left");
+    assert!(!cards_left(dir.path()), "no card reply channel is left");
+
+    // The service starts again on the same socket: a new request gets its card and is signed.
+    for marker in ["up", "request", "waiting"] {
+        let _ = std::fs::remove_file(at(marker));
+    }
+    let mut child = child_proxy(dir.path(), true);
+    let s = UnixStream::connect(&socket).expect("connect again");
+    let reply = send(&s, &std::fs::read(at("request")).expect("request"));
+    let shown = within(Duration::from_secs(2), || at("shown").exists());
+    child.kill().expect("kill");
+    child.wait().expect("reap");
+    assert_eq!(reply[0], 14, "signed after the restart");
+    assert!(shown, "its card was shown");
 }
 
-/// Whether a card's reply FIFO is left in the runtime dir that holds `socket`.
-fn cards_left(socket: &Path) -> bool {
-    let cards = socket
-        .parent()
-        .expect("runtime dir")
-        .join(layout::RUNTIME_SUBDIR)
-        .join(layout::CARDS_SUBDIR);
-    std::fs::read_dir(cards).is_ok_and(|mut d| d.next().is_some())
+/// Whether a card's reply FIFO is left in any child's runtime dir under `dir`.
+fn cards_left(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let cards = e
+                .path()
+                .join(layout::RUNTIME_SUBDIR)
+                .join(layout::CARDS_SUBDIR);
+            std::fs::read_dir(cards).is_ok_and(|mut d| d.next().is_some())
+        })
+    })
 }

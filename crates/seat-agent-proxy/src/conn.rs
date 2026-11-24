@@ -13,7 +13,6 @@ use classify::{Kind, KnownHosts, classify, login_target};
 use fido::FidoError;
 
 use crate::State;
-use crate::auth::Authenticator;
 use crate::binds::Binds;
 use crate::card::{self, Request};
 use crate::keys::EnrolledKey;
@@ -131,10 +130,6 @@ fn sign(
     if pin_unavailable(&key, log) || refused_locked(state) {
         return vec![wire::FAILURE];
     }
-    let Some(dev) = probe(state.deps.auth.as_ref(), &key) else {
-        log("refused: no plugged security key holds this key");
-        return vec![wire::FAILURE];
-    };
     if state.pending.fetch_add(1, Ordering::SeqCst) >= state.limits.total {
         state.pending.fetch_sub(1, Ordering::SeqCst);
         log("refused: too many requests");
@@ -165,6 +160,12 @@ fn sign(
     if refused_locked(state) {
         return vec![wire::FAILURE];
     }
+    // In the turn, so nothing else on this seat is at the key while it is asked; dropping the
+    // turn on a refusal releases it.
+    let Some(dev) = state.keyops.find_device(&key) else {
+        log("refused: no plugged security key holds this key");
+        return vec![wire::FAILURE];
+    };
 
     let card = card::build(&request, binds.first_hop(), &known, via, deadline);
     let Ok(shown) = card_client::open(state.deps.shell.as_ref(), &state.deps.runtime_dir, &card)
@@ -244,15 +245,28 @@ fn allowed_key(
     };
     let allowed = match request {
         Request::Approval(_) => key.purposes.approval,
+        Request::Login(..) if !key.purposes.login => false,
         Request::Login(l, t) => {
-            key.purposes.login
-                && known
-                    .name(&card::fingerprint(&t.destination))
-                    .is_some_and(|host| key.logins.iter().any(|uh| uh.matches(&l.user, &host)))
+            let fp = card::fingerprint(&t.destination);
+            let Some(host) = known.name(&fp) else {
+                log(&format!(
+                    "refused: no known_hosts name for the destination host key {fp}"
+                ));
+                return None;
+            };
+            if !key.logins.iter().any(|uh| uh.matches(&l.user, &host)) {
+                // The user comes from the far end; Debug escapes anything odd in it.
+                log(&format!(
+                    "refused: no logins entry of this key is {:?}@{host}",
+                    l.user
+                ));
+                return None;
+            }
+            true
         }
     };
     if !allowed {
-        log("refused: the seat config does not allow this key for this request");
+        log("refused: the seat config does not allow this key for this purpose");
         return None;
     }
     // Owned, so the keys can be reloaded while this request waits for its turn and card.
@@ -274,14 +288,6 @@ fn refused_locked(state: &State) -> bool {
         (state.deps.log)("refused: seat locked");
     }
     locked
-}
-
-/// The first plugged device that holds `key`'s credential, asked with no touch and no PIN. A
-/// key that wants its PIN even for that counts as holding it.
-fn probe(auth: &dyn Authenticator, key: &EnrolledKey) -> Option<String> {
-    auth.devices()
-        .into_iter()
-        .find(|dev| matches!(auth.holds(dev, key), Ok(true) | Err(FidoError::PinRequired)))
 }
 
 /// From the card summoned to the answer: the key is asked only once the plugin says this card

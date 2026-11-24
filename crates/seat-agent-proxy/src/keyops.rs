@@ -6,7 +6,7 @@
 //! own timeout). Its answer is thrown away. The next sign on that device waits behind it, and
 //! its card says the key is held meanwhile.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -42,6 +42,8 @@ pub struct KeyOps {
     /// Signalled whenever a device's sign returns.
     device_free: Condvar,
     held: Mutex<Option<Held>>,
+    /// The key handles each device's last probe found there, for a device busy with our sign.
+    found: Mutex<HashMap<String, HashSet<Vec<u8>>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -66,7 +68,40 @@ impl KeyOps {
             at_key: Mutex::new(HashMap::new()),
             device_free: Condvar::new(),
             held: Mutex::new(None),
+            found: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The first plugged device holding `key`'s credential, asked with no touch and no PIN; a
+    /// key that wants its PIN even for that counts as holding it. A device busy with a sign of
+    /// ours, at the key or held, is not opened: it holds `key` if its last probe found it there.
+    /// Probes run one at a time under `at_key`'s lock, so no sign of ours starts on a device
+    /// while it is probed.
+    #[must_use]
+    pub fn find_device(&self, key: &EnrolledKey) -> Option<String> {
+        let devices = self.auth.devices();
+        let at_key = lock(&self.at_key);
+        let held_dev = lock(&self.held).as_ref().map(|h| h.dev.clone());
+        let mut found = lock(&self.found);
+        // A device that went away forgets what it held.
+        found.retain(|dev, _| devices.contains(dev));
+        devices.into_iter().find(|dev| {
+            let known = found.entry(dev.clone()).or_default();
+            if at_key.contains_key(dev) || held_dev.as_deref() == Some(dev.as_str()) {
+                return known.contains(&key.handle);
+            }
+            match self.auth.holds(dev, key) {
+                Ok(true) | Err(FidoError::PinRequired) => {
+                    known.insert(key.handle.clone());
+                    true
+                }
+                Ok(false) => {
+                    known.remove(&key.handle);
+                    false
+                }
+                Err(_) => false,
+            }
+        })
     }
 
     /// Signs `data` with `key` on `dev` once no other sign is there. Setting `ended` ends the

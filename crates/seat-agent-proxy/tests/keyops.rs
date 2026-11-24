@@ -10,7 +10,7 @@ use fido::{FidoError, PinBuf};
 use machine_config::{KeyEntry, Purposes, SeatConfig};
 use seat_agent_proxy::auth::Authenticator;
 use seat_agent_proxy::keyops::KeyOps;
-use seat_agent_proxy::keys::{load_keys, reload_keys};
+use seat_agent_proxy::keys::{EnrolledKey, load_keys, reload_keys};
 use seat_agent_proxy::sksig::sk_signature;
 use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled};
 use signature::Verifier;
@@ -356,4 +356,79 @@ fn a_failed_reload_keeps_the_old_keys() {
     std::fs::remove_file(&config).expect("remove seat.toml");
     assert!(reload_keys(&keys, &config, dir.path()).is_err());
     assert_eq!(keys.read().expect("keys").len(), 1, "the old keys stay");
+}
+
+#[test]
+fn find_device_names_the_device_holding_the_key() {
+    let soft = SoftSkKey::generate();
+    let (fake, ops, _) = rig(&soft);
+    fake.plug("/dev/fake-key-1", &[SoftSkKey::generate()]);
+    assert_eq!(
+        ops.find_device(&enrolled(&soft, 0x01)),
+        Some(DEV.to_owned())
+    );
+    assert_eq!(
+        ops.find_device(&enrolled(&SoftSkKey::generate(), 0x01)),
+        None
+    );
+}
+
+/// Starts a sign of `key` on `DEV` that waits for its touch until `ended` is set.
+fn sign_in_flight(
+    fake: &FakeAuthenticator,
+    ops: &Arc<KeyOps>,
+    key: EnrolledKey,
+    ended: &Arc<AtomicBool>,
+) -> std::thread::JoinHandle<Result<Vec<u8>, FidoError>> {
+    fake.set_touch_after(Duration::from_secs(30));
+    let (ops, ended) = (Arc::clone(ops), Arc::clone(ended));
+    let sign = std::thread::spawn(move || ops.sign(DEV, &key, b"data", None, &ended));
+    wait_until(|| fake.signing(DEV));
+    sign
+}
+
+#[test]
+fn a_device_busy_with_our_sign_is_not_opened_and_holds_what_it_held() {
+    let (a, b) = (SoftSkKey::generate(), SoftSkKey::generate());
+    let (fake, ops, _) = rig(&a);
+    let ops = Arc::new(ops);
+    fake.plug(DEV, &[a.clone(), b.clone()]);
+    let (key_a, key_b) = (enrolled(&a, 0x01), enrolled(&b, 0x01));
+    assert_eq!(ops.find_device(&key_a), Some(DEV.to_owned()), "probed");
+    let ended = Arc::new(AtomicBool::new(false));
+    let sign = sign_in_flight(&fake, &ops, key_a.clone(), &ended);
+    // Opening the busy device would fail; the last probe's answer stands for `a` only.
+    assert_eq!(ops.find_device(&key_a), Some(DEV.to_owned()));
+    assert_eq!(ops.find_device(&key_b), None, "never probed, so skipped");
+    ended.store(true, Ordering::SeqCst);
+    assert_eq!(sign.join().expect("sign"), Err(FidoError::Cancelled));
+    assert_eq!(ops.find_device(&key_b), Some(DEV.to_owned()), "free again");
+}
+
+#[test]
+fn a_no_or_an_unplug_clears_what_a_device_held() {
+    let (a, b) = (SoftSkKey::generate(), SoftSkKey::generate());
+    let (fake, ops, _) = rig(&a);
+    let ops = Arc::new(ops);
+    let (key_a, key_b) = (enrolled(&a, 0x01), enrolled(&b, 0x01));
+    for forget in ["a no", "an unplug"] {
+        assert_eq!(ops.find_device(&key_a), Some(DEV.to_owned()), "{forget}");
+        if forget == "a no" {
+            fake.plug(DEV, std::slice::from_ref(&b));
+        } else {
+            fake.unplug(DEV);
+        }
+        assert_eq!(ops.find_device(&key_a), None, "{forget}");
+        fake.plug(DEV, &[a.clone(), b.clone()]);
+        let ended = Arc::new(AtomicBool::new(false));
+        let sign = sign_in_flight(&fake, &ops, key_b.clone(), &ended);
+        assert_eq!(
+            ops.find_device(&key_a),
+            None,
+            "after {forget} `a` is unknown"
+        );
+        ended.store(true, Ordering::SeqCst);
+        let _ = sign.join().expect("sign");
+        fake.plug(DEV, std::slice::from_ref(&a));
+    }
 }

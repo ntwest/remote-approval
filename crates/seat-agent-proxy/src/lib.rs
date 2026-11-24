@@ -4,10 +4,11 @@
 //! request except an `approval-msg` challenge or an onward login tied to a verified host.
 //!
 //! A sign request goes, in order: the request's own checks; the allowed check, where the key
-//! must be listed for this purpose and, for a login, for this user and destination; the probe,
-//! which needs a plugged key holding the credential; the seat's turn and an unlocked seat; the
-//! card; and, once the plugin reports the card on screen, the sign at the key. The touch is the
-//! approval. Everything before the turn refuses with no turn and no card. Escape, a lock, a
+//! must be listed for this purpose and, for a login, for this user and destination; the seat's
+//! turn and an unlocked seat; the probe, which needs a plugged key holding the credential and
+//! runs in the turn so nothing else on the seat is at the key meanwhile; the card; and, once the
+//! plugin reports the card on screen, the sign at the key. The touch is the approval. A request
+//! refused before the card shows none, and a refusal in the turn releases it. Escape, a lock, a
 //! withdrawn request or the deadline cancels the sign at the key. One sign runs per device at a
 //! time. A key that keeps waiting after the cancel is held: its answer is thrown away, and
 //! when it comes (the release touch, or the key's own timeout) the "still waiting" notice
