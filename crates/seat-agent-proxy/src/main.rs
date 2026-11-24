@@ -31,7 +31,14 @@ fn main() -> ExitCode {
         log("no XDG_RUNTIME_DIR");
         return ExitCode::FAILURE;
     };
-    let home = std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from);
+    // An absolute home, or the config and key paths would be relative to wherever this runs.
+    let Some(home) = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+    else {
+        log("no HOME, or HOME is not an absolute path");
+        return ExitCode::FAILURE;
+    };
     let keys = Arc::new(RwLock::new(Vec::new()));
     let hosts = Arc::default();
     let config = home.join(layout::SEAT_CONFIG);
@@ -111,16 +118,12 @@ fn listeners(
 }
 
 /// The forwarded socket and the local one, each mode 0600 in `dir`; `None` once a failure to
-/// bind either is logged.
+/// bind either is logged. A socket another service still answers on is left alone, and this
+/// run ends.
 fn listen(dir: &Path) -> Option<(UnixListener, UnixListener)> {
     let bind = |name: &str| {
         let socket = dir.join(name);
-        let _ = std::fs::remove_file(&socket);
-        let bound = UnixListener::bind(&socket).and_then(|l| {
-            std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
-            Ok(l)
-        });
-        match bound {
+        match seat_agent_proxy::activation::bind_own(&socket) {
             Ok(l) => {
                 log(&format!("listening on {}", socket.display()));
                 Some(l)

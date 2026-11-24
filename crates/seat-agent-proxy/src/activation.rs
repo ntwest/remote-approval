@@ -3,10 +3,36 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::os::unix::net::UnixListener;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
 
 use rustix::net::sockopt::socket_acceptconn;
 use rustix::process::getpid;
+
+/// A listening socket at `path`, mode 0600, for a run systemd did not start. A socket file left
+/// by a process that is gone is replaced. One that still answers belongs to a running service,
+/// such as systemd's socket units, and is never unlinked: the bind is refused with `AddrInUse`.
+/// Asking whether it answers connects to it, which starts the service if a socket unit holds it.
+///
+/// # Errors
+///
+/// `AddrInUse` for a socket that answers; any error removing a stale file or binding.
+pub fn bind_own(path: &Path) -> io::Result<UnixListener> {
+    if UnixStream::connect(path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            format!("{} answers: a running service holds it", path.display()),
+        ));
+    }
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
 
 /// The listening sockets systemd passed this process, each under its `FileDescriptorName=`;
 /// `None` when this process was not socket-activated, so the caller binds its own.

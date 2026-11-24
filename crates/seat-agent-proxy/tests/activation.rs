@@ -5,11 +5,12 @@
 //! stdout, to 3 and 4 and execs this binary with `LISTEN_PID` set to its own pid.
 
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use seat_agent_proxy::activation::systemd_listeners;
+use seat_agent_proxy::activation::{bind_own, systemd_listeners};
 
 /// Set in the child run: the directory holding the sockets the parent bound.
 const CHILD_DIR: &str = "ACTIVATION_TEST_DIR";
@@ -96,4 +97,34 @@ fn not_socket_activated_without_listen_pid() {
     }
     // This test process was not started by systemd, so the service binds its own sockets.
     assert!(systemd_listeners().expect("no error").is_none());
+}
+
+#[test]
+fn a_hand_run_never_unlinks_a_socket_that_answers() {
+    if std::env::var_os(CHILD_DIR).is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("seat.sock");
+    let running = UnixListener::bind(&path).expect("bind");
+    let err = bind_own(&path).expect_err("refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse, "{err}");
+    // The running service's socket is still where clients find it.
+    assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+    drop(running);
+}
+
+#[test]
+fn a_hand_run_replaces_a_stale_socket() {
+    if std::env::var_os(CHILD_DIR).is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tmp");
+    let path = dir.path().join("seat.sock");
+    // Left by a process that is gone: the file is there, nothing answers.
+    drop(UnixListener::bind(&path).expect("bind"));
+    let _mine = bind_own(&path).expect("replaced");
+    assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+    let mode = std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
 }
