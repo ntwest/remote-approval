@@ -557,3 +557,28 @@ fn doctor_checks_every_installed_skill() {
     .expect("rm");
     assert!(!ok(&e));
 }
+
+#[test]
+fn seat_install_restarts_running_services() {
+    // `enable --now` leaves a running service on its old, replaced binary.
+    let units = [
+        "remote-approval-signer.service",
+        "remote-approval-proxy.service",
+    ];
+    let restart = seat::START_SERVICES
+        .iter()
+        .find(|argv| argv.contains(&"restart"))
+        .expect("a restart");
+    for u in units {
+        assert!(restart.contains(&u), "{restart:?}");
+    }
+    let enable = seat::START_SERVICES
+        .iter()
+        .position(|argv| argv.contains(&"enable"))
+        .expect("an enable");
+    let restart_at = seat::START_SERVICES
+        .iter()
+        .position(|argv| argv.contains(&"restart"))
+        .expect("a restart");
+    assert!(enable < restart_at);
+}

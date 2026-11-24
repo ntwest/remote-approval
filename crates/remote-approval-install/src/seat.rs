@@ -25,6 +25,27 @@ pub struct SeatOptions {
     pub cards_plugin: Option<std::path::PathBuf>,
 }
 
+/// What the seat install runs to start its services. `enable --now` leaves a running service on
+/// the binary it started with, which the install has just replaced, so both are restarted.
+pub const START_SERVICES: &[&[&str]] = &[
+    &["systemctl", "--user", "daemon-reload"],
+    &[
+        "systemctl",
+        "--user",
+        "enable",
+        "--now",
+        "remote-approval-signer.service",
+        "remote-approval-proxy.service",
+    ],
+    &[
+        "systemctl",
+        "--user",
+        "restart",
+        "remote-approval-signer.service",
+        "remote-approval-proxy.service",
+    ],
+];
+
 /// Installs the seat's user part.
 ///
 /// # Errors
@@ -80,19 +101,9 @@ pub fn install(p: &Paths, o: &SeatOptions, log: &mut dyn FnMut(&str)) -> io::Res
     if !o.hosts.is_empty() {
         write_ssh_block(p, &o.hosts, log)?;
     }
-    run(p, &["systemctl", "--user", "daemon-reload"], log);
-    run(
-        p,
-        &[
-            "systemctl",
-            "--user",
-            "enable",
-            "--now",
-            "remote-approval-signer.service",
-            "remote-approval-proxy.service",
-        ],
-        log,
-    );
+    for argv in START_SERVICES {
+        run(p, argv, log);
+    }
     for h in &o.hosts {
         // ControlMaster auto: an open master decides forwarding, so close it.
         run(p, &["ssh", "-O", "exit", h], log);
