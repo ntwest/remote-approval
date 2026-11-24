@@ -95,7 +95,11 @@ fn set(paths: &Paths, pane: Option<Scope>, args: &[String]) -> ExitCode {
         }
     }
     match store(&paths.choices, &scope, seat, idle, now()) {
-        Ok(()) => ExitCode::SUCCESS,
+        // Say what is now set, so a person or an agent sees the result.
+        Ok(()) => {
+            println!("{}", line(paths, &scope));
+            ExitCode::SUCCESS
+        }
         Err(e) => fail(&e.to_string()),
     }
 }
@@ -111,22 +115,33 @@ fn seat_names(path: &Path) -> Vec<String> {
         .collect()
 }
 
-fn show(paths: &Paths, pane: Option<&Scope>) {
+/// `main, 7h 59m left`, or `auto` when there is no live choice for `scope`.
+fn describe(paths: &Paths, scope: &Scope) -> String {
     let uid = rustix::process::getuid().as_raw();
     let now = now();
-    let describe = |scope: &Scope| -> String {
-        load(&paths.choices, uid, scope)
-            .and_then(|c| {
-                let used = used_unix(&paths.used, uid, scope);
-                let seat = live_seat(&c, used, now)?.to_owned();
-                let last = used.map_or(c.set_unix, |u| u.max(c.set_unix));
-                let left = last.saturating_add(c.idle_secs).saturating_sub(now);
-                Some(format!("{seat}, {} left", duration(left)))
-            })
-            .unwrap_or_else(|| "auto".to_owned())
-    };
-    if let Some(p @ Scope::Pane(id)) = pane {
-        println!("this pane ({id}): {}", describe(p));
+    load(&paths.choices, uid, scope)
+        .and_then(|c| {
+            let used = used_unix(&paths.used, uid, scope);
+            let seat = live_seat(&c, used, now)?.to_owned();
+            let last = used.map_or(c.set_unix, |u| u.max(c.set_unix));
+            let left = last.saturating_add(c.idle_secs).saturating_sub(now);
+            Some(format!("{seat}, {} left", duration(left)))
+        })
+        .unwrap_or_else(|| "auto".to_owned())
+}
+
+/// One line for a choice, as `show` prints it.
+fn line(paths: &Paths, scope: &Scope) -> String {
+    match scope {
+        Scope::Pane(id) => format!("this pane ({id}): {}", describe(paths, scope)),
+        Scope::All => format!("everything: {}", describe(paths, scope)),
+    }
+}
+
+fn show(paths: &Paths, pane: Option<&Scope>) {
+    let describe = |scope: &Scope| describe(paths, scope);
+    if let Some(p) = pane {
+        println!("{}", line(paths, p));
     }
     for id in pane_choices(&paths.choices) {
         if pane.is_some_and(|p| *p == Scope::Pane(id.clone())) {
@@ -136,7 +151,7 @@ fn show(paths: &Paths, pane: Option<&Scope>) {
             println!("pane {id}: {}", describe(&scope));
         }
     }
-    println!("everything: {}", describe(&Scope::All));
+    println!("{}", line(paths, &Scope::All));
 }
 
 fn duration(secs: u64) -> String {

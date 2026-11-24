@@ -207,3 +207,16 @@ fn a_stuck_herdr_does_not_hang_the_command() {
         start.elapsed()
     );
 }
+
+#[test]
+fn setting_a_choice_says_what_is_now_set() {
+    let e = Env::new();
+    let all = out(&e.run(None, &["main", "--all"]));
+    assert!(
+        all.starts_with("everything: main, ") && all.ends_with(" left\n"),
+        "{all}"
+    );
+    let pane = out(&e.run(Some("w1:p1"), &["main", "--for", "30m"]));
+    assert!(pane.starts_with("this pane (w1:p1): main, "), "{pane}");
+    assert_eq!(out(&e.run(None, &["auto", "--all"])), "everything: auto\n");
+}
