@@ -7,6 +7,8 @@ After=remote-approval-seat.socket remote-approval-local.socket
 [Service]
 Type=simple
 ExecStart=%h/.local/lib/remote-approval/seat-agent-proxy
+# The service reloads seat.toml on SIGHUP.
+ExecReload=/bin/kill -HUP $MAINPID
 UnsetEnvironment=SSH_ASKPASS SSH_ASKPASS_REQUIRE
 Restart=on-failure
 NoNewPrivileges=yes

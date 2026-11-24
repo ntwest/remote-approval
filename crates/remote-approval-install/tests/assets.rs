@@ -51,6 +51,13 @@ fn units_use_the_runtime_sockets_and_user_lib() {
         )),
         "{proxy}"
     );
+    // `systemctl --user reload` reaches the service's SIGHUP handler.
+    assert!(
+        proxy
+            .lines()
+            .any(|l| l == "ExecReload=/bin/kill -HUP $MAINPID"),
+        "{proxy}"
+    );
 }
 
 #[test]
