@@ -4,7 +4,7 @@
 //! addresses. logind's leader is the root `sshd-session … [postauth]` process; its child,
 //! running as the user, owns the forwarded socket, which OpenSSH 10.6 puts in `~/.ssh/agent/`
 //! named `s.<random>.sshd.<owner pid>.<random>` (checked on the Legion, 2026-11-23). Before
-//! handing a socket out, [`resolve`] checks the owner's parent is a leader from the seat, holds
+//! handing a socket out, [`resolve_from`] checks the owner's parent is a leader from the seat, holds
 //! a pidfd for the owner, connects, and checks the listener's peer credentials are the owner
 //! and the requester's uid. A socket a user process made under that name fails the check.
 
@@ -60,28 +60,9 @@ pub struct Resolved {
 }
 
 /// Finds the named seat's forwarded socket for `uid`, or `None`. Never falls back to another
-/// seat. With several candidates the newest socket wins.
-#[must_use]
-pub fn resolve(
-    seat: &str,
-    uid: u32,
-    home: &Path,
-    sessions: &dyn Sessions,
-    addrs: &dyn SeatAddresses,
-) -> Option<Resolved> {
-    resolve_from(
-        seat,
-        None,
-        uid,
-        home,
-        Path::new("/proc"),
-        &sessions.ssh_sessions(uid),
-        addrs,
-    )
-}
-
-/// As [`resolve`], but with `Some(leader)` only that SSH session's socket qualifies: the one the
-/// request came through. Parents are read under `proc_root`.
+/// seat. With several candidates the newest socket wins; with `Some(leader)` only that SSH
+/// session's socket qualifies, the one the request came through. Parents are read under
+/// `proc_root`.
 #[must_use]
 pub fn resolve_from(
     seat: &str,

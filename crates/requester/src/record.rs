@@ -48,12 +48,6 @@ pub fn write_record(spool: &Path, r: &Record) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-/// [`find_for_user_at`] against the real `/proc`.
-#[must_use]
-pub fn find_for_user(spool: &Path, uid: u32, now_unix: u64) -> Match {
-    find_for_user_at(spool, Path::new("/proc"), uid, now_unix)
-}
-
 /// Finds the one live record for `uid`: written within [`RECORD_WINDOW_SECS`], and whose
 /// subject pid still has the recorded start time. Malformed files are skipped.
 ///

@@ -6,7 +6,7 @@ use approval_msg::Challenge;
 use seat::{Outcome, ask};
 use support::fake_agent::{Mode, spawn};
 use trust::testkit::SoftSkKey;
-use trust::{CredentialKind, NonceLedger, TrustedCredential, issue, verify};
+use trust::{CredentialKind, TrustedCredential, issue, verify};
 
 const NOW: u64 = 1_800_000_000;
 
@@ -46,17 +46,7 @@ fn signs_with_trusted_key() {
     let Outcome::Signed { signer, signature } = ask(&stream, &list, iss.bytes(), soon()) else {
         panic!("expected a signature");
     };
-    assert_eq!(
-        verify(
-            &list,
-            &iss,
-            &mut NonceLedger::new(),
-            NOW,
-            &signer,
-            &signature
-        ),
-        Ok(())
-    );
+    assert_eq!(verify(&list, &iss, NOW, &signer, &signature), Ok(()));
 }
 
 #[test]

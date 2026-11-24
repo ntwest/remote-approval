@@ -15,6 +15,6 @@ mod process;
 pub use chain::reported_chain;
 pub use process::{Lineage, lineage, parent_of};
 pub use record::{
-    MAX_RECORDS, Match, RECORD_WINDOW_SECS, Record, consume, find_for_user, find_for_user_at,
-    prune, start_time, write_record,
+    MAX_RECORDS, Match, RECORD_WINDOW_SECS, Record, consume, find_for_user_at, prune, start_time,
+    write_record,
 };

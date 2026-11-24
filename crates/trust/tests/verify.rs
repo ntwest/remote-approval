@@ -1,6 +1,6 @@
 use approval_msg::{Challenge, encode};
 use trust::testkit::SoftSkKey;
-use trust::{CredentialKind, NonceLedger, TrustedCredential, VerifyError, issue, verify};
+use trust::{CredentialKind, TrustedCredential, VerifyError, issue, verify};
 
 const NOW: u64 = 1_800_000_000;
 const PRESENT: u8 = 0x01;
@@ -32,16 +32,8 @@ fn accepts_touch_signature_over_issued_challenge() {
     let key = SoftSkKey::generate();
     let issued = issue(&challenge(2)).expect("issues");
     let sig = key.sign(issued.bytes(), PRESENT);
-    let mut ledger = NonceLedger::new();
     assert_eq!(
-        verify(
-            &trusted(&key),
-            &issued,
-            &mut ledger,
-            NOW,
-            &key.public(),
-            &sig
-        ),
+        verify(&trusted(&key), &issued, NOW, &key.public(), &sig),
         Ok(())
     );
 }
@@ -52,14 +44,7 @@ fn rejects_untrusted_key() {
     let other = SoftSkKey::generate();
     let issued = issue(&challenge(3)).expect("issues");
     let sig = other.sign(issued.bytes(), PRESENT);
-    let got = verify(
-        &trusted(&key),
-        &issued,
-        &mut NonceLedger::new(),
-        NOW,
-        &other.public(),
-        &sig,
-    );
+    let got = verify(&trusted(&key), &issued, NOW, &other.public(), &sig);
     assert_eq!(got, Err(VerifyError::NotTrusted));
 }
 
@@ -68,14 +53,7 @@ fn rejects_missing_user_presence() {
     let key = SoftSkKey::generate();
     let issued = issue(&challenge(4)).expect("issues");
     let sig = key.sign(issued.bytes(), 0x00);
-    let got = verify(
-        &trusted(&key),
-        &issued,
-        &mut NonceLedger::new(),
-        NOW,
-        &key.public(),
-        &sig,
-    );
+    let got = verify(&trusted(&key), &issued, NOW, &key.public(), &sig);
     assert_eq!(got, Err(VerifyError::NoUserPresence));
 }
 
@@ -88,33 +66,9 @@ fn rejects_signature_over_other_bytes() {
     let without_first_byte = key.sign(&encoded[1..], PRESENT);
     let sshsig = key.sign(b"SSHSIG\0\0\0\x0eremote-approval", PRESENT);
     for sig in [without_first_byte, sshsig] {
-        let got = verify(
-            &trusted(&key),
-            &issued,
-            &mut NonceLedger::new(),
-            NOW,
-            &key.public(),
-            &sig,
-        );
+        let got = verify(&trusted(&key), &issued, NOW, &key.public(), &sig);
         assert_eq!(got, Err(VerifyError::BadSignature));
     }
-}
-
-#[test]
-fn rejects_replay_in_same_run() {
-    let key = SoftSkKey::generate();
-    let issued = issue(&challenge(6)).expect("issues");
-    let sig = key.sign(issued.bytes(), PRESENT);
-    let list = trusted(&key);
-    let mut ledger = NonceLedger::new();
-    assert_eq!(
-        verify(&list, &issued, &mut ledger, NOW, &key.public(), &sig),
-        Ok(())
-    );
-    assert_eq!(
-        verify(&list, &issued, &mut ledger, NOW, &key.public(), &sig),
-        Err(VerifyError::Replayed)
-    );
 }
 
 #[test]
@@ -123,14 +77,7 @@ fn rejects_at_expiry_second() {
     let c = challenge(7);
     let issued = issue(&c).expect("issues");
     let sig = key.sign(issued.bytes(), PRESENT);
-    let got = verify(
-        &trusted(&key),
-        &issued,
-        &mut NonceLedger::new(),
-        c.expires_unix,
-        &key.public(),
-        &sig,
-    );
+    let got = verify(&trusted(&key), &issued, c.expires_unix, &key.public(), &sig);
     assert_eq!(got, Err(VerifyError::Expired));
 }
 
@@ -144,7 +91,7 @@ fn rejects_non_sk_signer() {
     }];
     let issued = issue(&challenge(8)).expect("issues");
     let sig = key.sign(issued.bytes(), PRESENT);
-    let got = verify(&list, &issued, &mut NonceLedger::new(), NOW, &plain, &sig);
+    let got = verify(&list, &issued, NOW, &plain, &sig);
     assert_eq!(got, Err(VerifyError::WrongKeyType));
 }
 
@@ -155,14 +102,7 @@ fn presence_flag_variants() {
         let key = SoftSkKey::generate();
         let issued = issue(&challenge(9)).expect("issues");
         let sig = key.sign(issued.bytes(), flags);
-        let got = verify(
-            &trusted(&key),
-            &issued,
-            &mut NonceLedger::new(),
-            NOW,
-            &key.public(),
-            &sig,
-        );
+        let got = verify(&trusted(&key), &issued, NOW, &key.public(), &sig);
         assert_eq!(got, want, "flags {flags:#x}");
     }
 }

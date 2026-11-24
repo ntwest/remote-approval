@@ -2,15 +2,14 @@
 //!
 //! [`verify`] checks, in order: the signer is in the trusted list, its key type is
 //! `sk-ssh-ed25519@openssh.com`, the signature is valid over exactly the issued challenge
-//! bytes, the user-presence flag is set, the challenge has not expired, and its nonce has not
-//! been accepted before in this run. The nonce is recorded only when every check passes.
+//! bytes, the user-presence flag is set, and the challenge has not expired. The challenge's random
+//! nonce makes every issued challenge unique, so a signature over an earlier one never matches.
 
 mod list;
 mod sk;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 
-use std::collections::HashSet;
 use std::fmt;
 
 use approval_msg::{Challenge, EncodeError, encode};
@@ -34,7 +33,6 @@ pub struct TrustedCredential {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Issued {
     bytes: Vec<u8>,
-    nonce: [u8; 32],
     expires_unix: u64,
 }
 
@@ -46,7 +44,7 @@ impl Issued {
     }
 }
 
-/// Encodes `c` and keeps its nonce and expiry for [`verify`].
+/// Encodes `c` and keeps its expiry for [`verify`].
 ///
 /// # Errors
 ///
@@ -54,22 +52,8 @@ impl Issued {
 pub fn issue(c: &Challenge) -> Result<Issued, EncodeError> {
     Ok(Issued {
         bytes: encode(c)?,
-        nonce: c.nonce,
         expires_unix: c.expires_unix,
     })
-}
-
-/// Nonces already accepted in this run. A nonce is accepted at most once.
-#[derive(Debug, Default)]
-pub struct NonceLedger {
-    seen: HashSet<[u8; 32]>,
-}
-
-impl NonceLedger {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
 }
 
 /// Why a signature was refused.
@@ -80,7 +64,6 @@ pub enum VerifyError {
     BadSignature,
     NoUserPresence,
     Expired,
-    Replayed,
 }
 
 impl fmt::Display for VerifyError {
@@ -91,7 +74,6 @@ impl fmt::Display for VerifyError {
             Self::BadSignature => "signature does not cover the issued challenge",
             Self::NoUserPresence => "signature carries no user-presence flag",
             Self::Expired => "challenge has expired",
-            Self::Replayed => "challenge nonce was already used",
         })
     }
 }
@@ -108,7 +90,6 @@ impl std::error::Error for VerifyError {}
 pub fn verify(
     trusted: &[TrustedCredential],
     issued: &Issued,
-    ledger: &mut NonceLedger,
     now_unix: u64,
     signer: &ssh_key::PublicKey,
     signature: &[u8],
@@ -129,9 +110,6 @@ pub fn verify(
     }
     if now_unix >= issued.expires_unix {
         return Err(VerifyError::Expired);
-    }
-    if !ledger.seen.insert(issued.nonce) {
-        return Err(VerifyError::Replayed);
     }
     Ok(())
 }

@@ -17,7 +17,7 @@ use seat_choice::ChoiceStore;
 use seat_locator::{Requester, locate};
 use sha2::{Digest, Sha256};
 use socket_resolver::{SeatAddresses, Sessions, resolve_from};
-use trust::{NonceLedger, issue, load_trusted, verify};
+use trust::{issue, load_trusted, verify};
 
 /// Where `approve-pam` reads and how long it may take.
 #[derive(Debug, Clone)]
@@ -179,15 +179,8 @@ fn approve(
         Outcome::CannotAnswer(why) => return Err(format!("seat cannot answer: {why}").into()),
         Outcome::Refused => return Err(Ended::Refused),
     };
-    verify(
-        &trusted,
-        &issued,
-        &mut NonceLedger::new(),
-        unix_now(),
-        &signer,
-        &signature,
-    )
-    .map_err(|e| format!("bad signature: {e}"))?;
+    verify(&trusted, &issued, unix_now(), &signer, &signature)
+        .map_err(|e| format!("bad signature: {e}"))?;
     log("verified");
     if let Some(scope) = located.choice_scope() {
         choices.note_used(&scope);

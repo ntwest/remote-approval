@@ -75,12 +75,6 @@ impl fmt::Display for EncodeError {
 
 impl std::error::Error for EncodeError {}
 
-/// True when `bytes` starts with [`PREFIX`].
-#[must_use]
-pub fn has_prefix(bytes: &[u8]) -> bool {
-    bytes.starts_with(PREFIX)
-}
-
 /// Encodes `c`, refusing any field `decode` would reject, so every encoding decodes.
 ///
 /// # Errors

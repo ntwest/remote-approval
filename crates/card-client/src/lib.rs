@@ -288,11 +288,6 @@ impl Shown {
         }
     }
 
-    /// Changes the shown card's state, such as to [`CardState::Touch`] after approval.
-    pub fn set_state(&mut self, shell: &dyn Shell, state: CardState) -> bool {
-        self.update(shell, state, self.card.held_by.clone())
-    }
-
     /// Changes the shown card's state and, for [`CardState::Busy`], the cancelled request named.
     pub fn update(&mut self, shell: &dyn Shell, state: CardState, held_by: Option<String>) -> bool {
         self.card.state = state;
