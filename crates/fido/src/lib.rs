@@ -273,6 +273,17 @@ impl Device {
         })
     }
 
+    /// Bounds every later call on this device to `limit`; one that runs out fails. Without
+    /// this, libfido2 waits for a key's answer forever.
+    ///
+    /// # Errors
+    /// The libfido2 error.
+    pub fn set_timeout(&mut self, limit: std::time::Duration) -> Result<(), FidoError> {
+        let ms = c_int::try_from(limit.as_millis()).unwrap_or(c_int::MAX);
+        // SAFETY: the device is open and owned by `self`; the call only stores the limit.
+        check(unsafe { ffi::fido_dev_set_timeout(self.handle.ptr.as_ptr(), ms) })
+    }
+
     /// Whether this device holds `cred`, asked without a touch or a PIN.
     ///
     /// # Errors

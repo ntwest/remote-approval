@@ -263,6 +263,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "card-pin"
+version = "0.1.0"
+dependencies = [
+ "fido",
+ "layout",
+ "rustix",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

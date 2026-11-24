@@ -298,6 +298,10 @@ fn rig_in(
         clear_notice: Arc::new(move || {
             clear_count.fetch_add(1, Ordering::SeqCst);
         }),
+        pin_peers: seat_agent_proxy::pin::PinPeers {
+            card_pin: PathBuf::from("/nonexistent/card-pin"),
+            shell: PathBuf::from("/nonexistent/quickshell"),
+        },
     };
     std::thread::spawn(move || serve(&listener, deps, limits));
     Rig {
@@ -1565,19 +1569,6 @@ fn unplug_between_probe_and_touch_refuses_in_time() {
         ask(&r, &sign_request(&r.key, &challenge("SHA256:x")))[0],
         14
     );
-}
-
-#[test]
-fn a_pin_key_is_refused_until_the_card_can_take_its_pin() {
-    let r = rig(None, 0, limits());
-    r.keys.write().expect("keys")[0].flags = 0x05;
-    assert_eq!(
-        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
-        vec![5]
-    );
-    assert_eq!(shows(&r), 0);
-    assert_eq!(r.signs(), 0);
-    assert!(logged("PIN entry is not available yet"));
 }
 
 #[test]

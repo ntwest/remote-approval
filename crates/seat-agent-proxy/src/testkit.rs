@@ -14,6 +14,9 @@ use crate::keys::{EnrolledKey, USER_PRESENCE, USER_VERIFICATION};
 /// PIN tries a fresh key has.
 const FULL_RETRIES: u32 = 8;
 
+/// Wrong PINs in a row after which a key takes no PIN until it is plugged in again.
+const PIN_AUTH_BLOCK: u32 = 3;
+
 /// libfido2's code for a device that stopped answering, as when it is unplugged mid-sign.
 const FIDO_ERR_RX: i32 = -2;
 
@@ -42,6 +45,8 @@ pub fn enrolled(soft: &SoftSkKey, flags: u8) -> EnrolledKey {
 struct FakeDevice {
     keys: Vec<SoftSkKey>,
     retries: u32,
+    /// Wrong PINs since the last right one; at three the key refuses PINs until replugged.
+    wrong_in_row: u32,
     in_flight: usize,
     max_in_flight: usize,
     signs: usize,
@@ -56,7 +61,8 @@ struct Settings {
 }
 
 /// Plugged devices holding software keys. Defaults: touched after 50 ms, PIN `1234`, eight
-/// PIN tries, and cancel obeyed.
+/// PIN tries, and cancel obeyed. As a real key, the third wrong PIN in a row blocks PIN entry
+/// until the device is plugged in again.
 pub struct FakeAuthenticator {
     settings: Mutex<Settings>,
 }
@@ -89,6 +95,7 @@ impl FakeAuthenticator {
         let device = FakeDevice {
             keys: keys.to_vec(),
             retries: FULL_RETRIES,
+            wrong_in_row: 0,
             in_flight: 0,
             max_in_flight: 0,
             signs: 0,
@@ -172,15 +179,22 @@ impl FakeAuthenticator {
             if d.retries == 0 {
                 return Err(FidoError::PinBlocked);
             }
+            if d.wrong_in_row >= PIN_AUTH_BLOCK {
+                return Err(FidoError::PinAuthBlocked);
+            }
             if given.expose() != expected.as_bytes() {
                 d.retries -= 1;
+                d.wrong_in_row += 1;
                 return Err(if d.retries == 0 {
                     FidoError::PinBlocked
+                } else if d.wrong_in_row >= PIN_AUTH_BLOCK {
+                    FidoError::PinAuthBlocked
                 } else {
                     FidoError::PinInvalid
                 });
             }
             d.retries = FULL_RETRIES;
+            d.wrong_in_row = 0;
         }
         d.signs += 1;
         d.in_flight += 1;

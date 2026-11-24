@@ -1,0 +1,19 @@
+[package]
+name = "card-pin"
+description = "The auth card's PIN helper: checks the key service, fetches the card text, sends the PIN."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fido = { path = "../fido" }
+layout = { path = "../layout" }
+rustix = { version = "1", features = ["net", "process"] }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

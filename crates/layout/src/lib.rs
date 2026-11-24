@@ -71,6 +71,16 @@ pub const SEAT_SOCKET: &str = "seat.sock";
 /// Under the runtime subdirectory, on a seat: the dedicated agent's socket.
 pub const SIGNER_SOCKET: &str = "signer.sock";
 
+/// Under the runtime subdirectory, on a seat: one socket per PIN card, where the card fetches
+/// its text and sends the PIN.
+pub const PIN_SUBDIR: &str = "pin";
+/// In the user's lib directory: the key service.
+pub const SEAT_AGENT_PROXY_BIN: &str = "seat-agent-proxy";
+/// In the user's lib directory: the helper the card runs on its PIN socket.
+pub const CARD_PIN_BIN: &str = "card-pin";
+/// The desktop shell that shows the cards; only a helper it started may send a PIN.
+pub const DESKTOP_SHELL: &str = "/usr/bin/quickshell";
+
 /// Under the runtime subdirectory, on a seat: the socket the seat's own ssh uses.
 pub const LOCAL_SOCKET: &str = "local.sock";
 

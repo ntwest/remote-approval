@@ -104,6 +104,20 @@ impl KeyOps {
         })
     }
 
+    /// PIN tries left on `dev`, asked as the probe is: not while a sign of ours is at the key
+    /// or held there, which reads as `Ok(None)`, unknown.
+    ///
+    /// # Errors
+    /// The key's error.
+    pub fn retries(&self, dev: &str) -> Result<Option<u32>, FidoError> {
+        let at_key = lock(&self.at_key);
+        let held = lock(&self.held).as_ref().is_some_and(|h| h.dev == dev);
+        if at_key.contains_key(dev) || held {
+            return Ok(None);
+        }
+        self.auth.retries(dev).map(Some)
+    }
+
     /// Signs `data` with `key` on `dev` once no other sign is there. Setting `ended` ends the
     /// request: a sign still waiting for the device never reaches it, and one at the key is
     /// cancelled. An ended request gets no signature, even from a key that signed anyway.

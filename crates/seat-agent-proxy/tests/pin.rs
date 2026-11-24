@@ -1,0 +1,682 @@
+//! The PIN channel: from the card to the key service and on to the key, nowhere else. Every
+//! test runs on the fake authenticator; no security key is touched.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use agent_wire as wire;
+use approval_msg::{Challenge, encode};
+use card_client::{Card, CardState, Shell};
+use fido::{FidoError, PinBuf};
+use seat_agent_proxy::auth::Authenticator;
+use seat_agent_proxy::pin::{PinChannel, PinPeers};
+use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled};
+use seat_agent_proxy::{Deps, Limits, LockState, SeatQueue, Turn, serve};
+use trust::testkit::SoftSkKey;
+
+/// The fake key's PIN, and wrong ones. Distinct enough never to appear by chance in a log.
+const PIN: &str = "pin-7319-zq";
+const WRONG: &str = "wrong-PIN-x8";
+const WRONG2: &str = "wrong-PIN-y9";
+const OVERSIZED: &str = "oversized-pin-oversized-pin-oversized-pin-oversized-pin-oversize";
+
+const DEV: &str = "/dev/fake-key-0";
+
+/// Every log line from every test in this binary.
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn log(line: &str) {
+    LOG.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(line.to_owned());
+}
+
+fn logged(what: &str) -> bool {
+    LOG.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .any(|l| l.contains(what))
+}
+
+/// This test binary as the card helper and whatever started it as the desktop shell: a
+/// connection from this process passes the service's peer check.
+fn this_process_peers() -> PinPeers {
+    let parent = rustix::process::getppid().expect("a parent");
+    PinPeers {
+        card_pin: std::env::current_exe().expect("exe"),
+        shell: std::fs::read_link(format!("/proc/{}/exe", parent.as_raw_nonzero()))
+            .expect("parent exe"),
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
+}
+
+fn challenge() -> Vec<u8> {
+    encode(&Challenge {
+        host_key_fingerprint: "SHA256:x".to_owned(),
+        user: "ntw".to_owned(),
+        uid: 1000,
+        request_hash: [1; 32],
+        action_id: "org.freedesktop.policykit.exec".to_owned(),
+        program: "/usr/bin/true".to_owned(),
+        argv: vec!["/usr/bin/true PIN-TEST".to_owned()],
+        reported_chain: vec![],
+        nonce: [2; 32],
+        expires_unix: now() + 25,
+    })
+    .expect("encodes")
+}
+
+/// The plugin: reports every shown card on screen, records payloads.
+#[derive(Default)]
+struct FakeShell {
+    seen: Mutex<Vec<serde_json::Value>>,
+}
+
+impl Shell for FakeShell {
+    fn summon(&self, payload: &str) -> bool {
+        let v: serde_json::Value = serde_json::from_str(payload).expect("json");
+        if v["action"] == "show"
+            && let Some(reply) = v["reply"].as_str()
+        {
+            write_reply(reply, "SHOWN");
+        }
+        self.seen.lock().expect("seen").push(v);
+        true
+    }
+}
+
+fn write_reply(fifo: &str, line: &str) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(fifo) {
+        let _ = f.write_all(format!("{line}\n").as_bytes());
+    }
+}
+
+struct FakeLock(AtomicBool);
+impl LockState for FakeLock {
+    fn locked(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+struct FreeQueue;
+struct FreeTurn;
+impl Turn for FreeTurn {}
+impl SeatQueue for FreeQueue {
+    fn take(&self, _: &str, _: Instant, _: &dyn Fn() -> bool) -> Option<Box<dyn Turn>> {
+        Some(Box::new(FreeTurn))
+    }
+}
+
+struct Rig {
+    _tmp: tempfile::TempDir,
+    proxy: PathBuf,
+    shell: Arc<FakeShell>,
+    lock: Arc<FakeLock>,
+    key: SoftSkKey,
+    auth: Arc<FakeAuthenticator>,
+}
+
+/// A service whose one listed key needs its PIN and a touch, with the PIN [`PIN`].
+fn rig(peers: PinPeers, card_secs: u64) -> Rig {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let proxy = tmp.path().join("seat.sock");
+    let key = SoftSkKey::generate();
+    let auth = Arc::new(FakeAuthenticator::new());
+    auth.plug(DEV, std::slice::from_ref(&key));
+    auth.set_pin(Some(PIN));
+    let shell = Arc::new(FakeShell::default());
+    let lock = Arc::new(FakeLock(AtomicBool::new(false)));
+    let listener = UnixListener::bind(&proxy).expect("bind");
+    let deps = Deps {
+        auth: auth.clone(),
+        keys: Arc::new(RwLock::new(vec![enrolled(&key, 0x05)])),
+        runtime_dir: tmp.path().to_owned(),
+        known_hosts: tmp.path().join("known_hosts"),
+        shell: shell.clone(),
+        queue: Arc::new(FreeQueue),
+        lock: lock.clone(),
+        log,
+        notify: Arc::new(|_: &str, _: &str| {}),
+        clear_notice: Arc::new(|| {}),
+        pin_peers: peers,
+    };
+    let limits = Limits {
+        total: 4,
+        card_secs,
+        connections: 16,
+        hello_secs: 30,
+    };
+    std::thread::spawn(move || serve(&listener, deps, limits));
+    Rig {
+        _tmp: tmp,
+        proxy,
+        shell,
+        lock,
+        key,
+        auth,
+    }
+}
+
+impl Rig {
+    /// Sends an approval sign request; the thread answers with the proxy's reply.
+    fn ask(&self) -> JoinHandle<Vec<u8>> {
+        let mut body = Vec::new();
+        wire::put_string(&mut body, &self.key.public().to_bytes().expect("blob")).expect("put");
+        wire::put_string(&mut body, &challenge()).expect("put");
+        body.extend_from_slice(&0u32.to_be_bytes());
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let s = UnixStream::connect(proxy).expect("connect");
+            wire::exchange(
+                &s,
+                wire::SIGN_REQUEST,
+                &body,
+                Instant::now() + Duration::from_secs(30),
+            )
+            .expect("reply")
+        })
+    }
+
+    fn shows(&self) -> Vec<serde_json::Value> {
+        self.shell
+            .seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .filter(|v| v["action"] == "show")
+            .cloned()
+            .collect()
+    }
+
+    /// The `n`th PIN socket a card was shown with (from 0), once it is there.
+    fn pin_card(&self, n: usize) -> serde_json::Value {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut sockets: Vec<serde_json::Value> = Vec::new();
+            for v in self.shows() {
+                if v["state"] == "pin" && !sockets.iter().any(|s| s["pinSocket"] == v["pinSocket"])
+                {
+                    sockets.push(v);
+                }
+            }
+            if let Some(v) = sockets.into_iter().nth(n) {
+                return v;
+            }
+            assert!(Instant::now() < until, "no PIN card {n}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn last_show(&self) -> serde_json::Value {
+        self.shows().pop().expect("a card")
+    }
+}
+
+fn socket_of(card: &serde_json::Value) -> PathBuf {
+    PathBuf::from(card["pinSocket"].as_str().expect("pinSocket"))
+}
+
+/// The card helper's `fetch`, from this process: the text, or `None` if refused.
+fn fetch(socket: &Path) -> Option<String> {
+    let mut s = UnixStream::connect(socket).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    s.write_all(b"FETCH\n").ok()?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).ok()?;
+    line.ends_with('\n').then_some(line)
+}
+
+/// The card helper's `send`, from this process: whether the service took the PIN.
+fn send_pin(socket: &Path, pin: &str) -> bool {
+    let Ok(mut s) = UnixStream::connect(socket) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    if s.write_all(format!("PIN\n{pin}\n").as_bytes()).is_err() {
+        return false;
+    }
+    let mut reply = Vec::new();
+    let _ = s.read_to_end(&mut reply);
+    reply == b"OK\n"
+}
+
+fn rows_have(card: &serde_json::Value, text: &str) -> bool {
+    card["rows"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|r| r["value"] == text))
+}
+
+fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    done()
+}
+
+#[test]
+fn pin_from_the_card_signs() {
+    let r = rig(this_process_peers(), 5);
+    let reply = r.ask();
+    let card = r.pin_card(0);
+    assert_eq!(card["pinTries"], 8, "tries asked before the card");
+    assert_eq!(
+        card["pinHelper"],
+        this_process_peers().card_pin.to_str().expect("utf-8")
+    );
+    let socket = socket_of(&card);
+    let name = socket.file_name().and_then(|n| n.to_str()).expect("name");
+    let key = name.strip_suffix(".sock").expect(".sock");
+    assert!((8..=64).contains(&key.len()), "{key}");
+    assert!(
+        key.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    );
+    let mode = |p: &Path| std::fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode(&socket), 0o600);
+    assert_eq!(mode(socket.parent().expect("dir")), 0o700);
+
+    let text: serde_json::Value =
+        serde_json::from_str(&fetch(&socket).expect("fetched")).expect("json");
+    assert_eq!(
+        text["title"], card["title"],
+        "the card's text over the channel"
+    );
+    assert!(send_pin(&socket, PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+    assert_eq!(r.auth.signs(DEV), 1);
+    assert!(!socket.exists(), "socket removed");
+}
+
+#[test]
+fn wrong_peer_refused() {
+    let peers = PinPeers {
+        card_pin: PathBuf::from("/nonexistent/card-pin"),
+        ..this_process_peers()
+    };
+    let r = rig(peers, 2);
+    let reply = r.ask();
+    let socket = socket_of(&r.pin_card(0));
+    assert_eq!(fetch(&socket), None, "no text for another program");
+    assert!(!send_pin(&socket, PIN));
+    assert!(logged("not the card helper"));
+    assert_eq!(reply.join().expect("reply"), vec![wire::FAILURE]);
+    assert_eq!(r.auth.signs(DEV), 0);
+    assert!(!socket.exists());
+
+    let peers = PinPeers {
+        shell: PathBuf::from("/nonexistent/quickshell"),
+        ..this_process_peers()
+    };
+    let r = rig(peers, 2);
+    let reply = r.ask();
+    let socket = socket_of(&r.pin_card(0));
+    assert!(!send_pin(&socket, PIN));
+    assert!(logged("not started by the desktop shell"));
+    assert_eq!(reply.join().expect("reply"), vec![wire::FAILURE]);
+    assert_eq!(r.auth.signs(DEV), 0);
+}
+
+/// A channel in `dir`, open for 5 s, with the test text.
+fn channel(dir: &Path, peers: &PinPeers) -> PinChannel {
+    let card = Card {
+        title: "Approve root on h".to_owned(),
+        subtitle: String::new(),
+        command: "/usr/bin/true".to_owned(),
+        state: CardState::Pin { tries: Some(8) },
+        rows: vec![],
+        deadline_unix: 0,
+        held_by: None,
+        pin: None,
+    };
+    PinChannel::open(dir, "test-key-0001", &card, peers, log).expect("opens")
+}
+
+#[test]
+fn second_pin_refused() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ch = channel(tmp.path(), &this_process_peers());
+    let socket = ch.path().to_owned();
+    let client = std::thread::spawn(move || {
+        let mut s = UnixStream::connect(&socket).expect("connect");
+        s.write_all(format!("PIN\n{PIN}\nPIN\n{WRONG}\n").as_bytes())
+            .expect("write");
+        let mut reply = Vec::new();
+        let _ = s.read_to_end(&mut reply);
+        (reply, send_pin(&socket, WRONG2))
+    });
+    let pin = ch
+        .take(Instant::now() + Duration::from_secs(5), &|| true)
+        .expect("the first PIN");
+    assert_eq!(pin.expose(), PIN.as_bytes());
+    let (reply, second) = client.join().expect("client");
+    assert_eq!(reply, b"OK\n");
+    assert!(!second, "a second connection gets nowhere");
+    let start = Instant::now();
+    assert!(
+        ch.take(Instant::now() + Duration::from_secs(2), &|| true)
+            .is_none(),
+        "one PIN per channel"
+    );
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert!(!ch.path().exists());
+}
+
+#[test]
+fn oversized_pin_refused() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ch = channel(tmp.path(), &this_process_peers());
+    let socket = ch.path().to_owned();
+    let client = std::thread::spawn(move || {
+        let refused = !send_pin(&socket, OVERSIZED);
+        let mut garbage = UnixStream::connect(&socket).expect("connect");
+        garbage.write_all(b"HELLO-THERE\n").expect("write");
+        let mut out = Vec::new();
+        let _ = garbage.read_to_end(&mut out);
+        (refused, out.is_empty(), send_pin(&socket, PIN))
+    });
+    let pin = ch.take(Instant::now() + Duration::from_secs(5), &|| true);
+    let (refused, garbage_closed, then_ok) = client.join().expect("client");
+    assert!(refused, "64 bytes is no PIN");
+    assert!(garbage_closed, "a message outside the protocol closes");
+    assert!(then_ok);
+    assert_eq!(pin.expect("the good PIN").expose(), PIN.as_bytes());
+    assert!(logged(
+        "PIN channel: refused a PIN: PIN longer than 63 bytes"
+    ));
+    assert!(logged(
+        "PIN channel: closed a connection: a message outside the protocol"
+    ));
+}
+
+#[test]
+fn closed_card_refuses_pin() {
+    let r = rig(this_process_peers(), 5);
+    let reply = r.ask();
+    let card = r.pin_card(0);
+    let socket = socket_of(&card);
+    write_reply(card["reply"].as_str().expect("reply"), "CLOSED");
+    assert!(within(Duration::from_secs(2), || !socket.exists()));
+    assert!(!send_pin(&socket, PIN));
+    assert_eq!(reply.join().expect("reply"), vec![wire::FAILURE]);
+    assert_eq!(r.auth.signs(DEV), 0);
+
+    // Escape on the PIN card is the owner's no.
+    let reply = r.ask();
+    let card = r.pin_card(1);
+    write_reply(card["reply"].as_str().expect("reply"), "CANCEL");
+    assert_eq!(reply.join().expect("reply"), vec![wire::REFUSED_BY_OWNER]);
+    assert!(!socket_of(&card).exists());
+}
+
+#[test]
+fn lock_during_pin_entry_discards_pin() {
+    let r = rig(this_process_peers(), 5);
+    let reply = r.ask();
+    let socket = socket_of(&r.pin_card(0));
+    assert!(fetch(&socket).is_some());
+    r.lock.0.store(true, Ordering::SeqCst);
+    assert!(within(Duration::from_secs(2), || !socket.exists()));
+    assert!(!send_pin(&socket, PIN));
+    assert_eq!(reply.join().expect("reply"), vec![wire::FAILURE]);
+    assert_eq!(r.auth.signs(DEV), 0);
+    assert_eq!(r.last_show()["state"], "pin", "no touch asked");
+
+    // On the channel itself: the PIN is already waiting on an accepted connection when the
+    // seat locks, after the first look; it is never taken.
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ch = channel(tmp.path(), &this_process_peers());
+    let mut s = UnixStream::connect(ch.path()).expect("connect");
+    s.write_all(format!("PIN\n{PIN}\n").as_bytes())
+        .expect("write");
+    let looks = std::cell::Cell::new(0);
+    let got = ch.take(Instant::now() + Duration::from_secs(3), &|| {
+        looks.set(looks.get() + 1);
+        looks.get() == 1
+    });
+    assert!(got.is_none());
+    assert!(looks.get() >= 2, "the lock was seen at the PIN");
+    assert!(logged(
+        "a PIN came after the request ended, and was discarded"
+    ));
+    drop(ch);
+    let mut reply = Vec::new();
+    let _ = s.read_to_end(&mut reply);
+    assert!(reply.is_empty(), "no OK");
+}
+
+#[test]
+fn shell_restart_ends_the_request_and_removes_socket() {
+    // The shell fetched the card, then went away: nothing answers on the card any more.
+    let r = rig(this_process_peers(), 2);
+    let start = Instant::now();
+    let reply = r.ask();
+    let socket = socket_of(&r.pin_card(0));
+    assert!(fetch(&socket).is_some());
+    assert_eq!(reply.join().expect("reply"), vec![wire::FAILURE]);
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "ended by the deadline"
+    );
+    assert!(!socket.exists());
+    assert!(!send_pin(&socket, PIN));
+    assert_eq!(r.auth.signs(DEV), 0);
+}
+
+#[test]
+fn a_new_shell_cannot_send_to_the_old_shells_card() {
+    // Children of this test process play the card helper; this process plays the shell.
+    let exe = std::env::current_exe().expect("exe");
+    let peers = PinPeers {
+        card_pin: exe.clone(),
+        shell: exe,
+    };
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ch = channel(tmp.path(), &peers);
+    let socket = ch.path().to_owned();
+    let client = std::thread::spawn(move || {
+        let fetched = helper(&socket, "fetch");
+        // A process this one started, so its card helper's parent is another "shell".
+        let other_shell = helper(&socket, "relay");
+        let same_shell = helper(&socket, "send");
+        (fetched, other_shell, same_shell)
+    });
+    let pin = ch.take(Instant::now() + Duration::from_secs(20), &|| true);
+    let (fetched, other_shell, same_shell) = client.join().expect("client");
+    assert!(fetched, "the first shell's helper fetches");
+    assert!(!other_shell, "another shell's helper is refused");
+    assert!(same_shell, "the first shell's next helper sends");
+    assert_eq!(pin.expect("pin").expose(), PIN.as_bytes());
+    assert!(logged("not the shell that first used this card"));
+}
+
+/// Runs this test binary as a card helper doing `role` on `socket`; whether it succeeded.
+fn helper(socket: &Path, role: &str) -> bool {
+    std::process::Command::new(std::env::current_exe().expect("exe"))
+        .args([
+            "--exact",
+            "helper_process",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("PIN_TEST_ROLE", role)
+        .env("PIN_TEST_SOCKET", socket)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Not a test of its own: the body of [`helper`]'s child processes.
+#[test]
+fn helper_process() {
+    let (Some(role), Some(socket)) = (
+        std::env::var_os("PIN_TEST_ROLE"),
+        std::env::var_os("PIN_TEST_SOCKET"),
+    ) else {
+        return;
+    };
+    let socket = PathBuf::from(socket);
+    let ok = match role.to_str() {
+        Some("fetch") => fetch(&socket).is_some(),
+        Some("send") => send_pin(&socket, PIN),
+        Some("relay") => helper(&socket, "send"),
+        _ => false,
+    };
+    std::process::exit(i32::from(!ok));
+}
+
+/// Sends `pin` on the `n`th PIN card and returns the card shown next.
+fn enter(r: &Rig, n: usize, pin: &str) -> serde_json::Value {
+    let socket = socket_of(&r.pin_card(n));
+    assert!(send_pin(&socket, pin), "the service takes PIN {n}");
+    assert!(within(Duration::from_secs(2), || !socket.exists()));
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let last = r.last_show();
+        if last["state"] == "error" || (last["state"] == "pin" && socket_of(&last) != socket) {
+            return last;
+        }
+        assert!(Instant::now() < until, "no card after PIN {n}: {last}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn wrong_pin_with_tries_left_asks_again_within_the_deadline() {
+    let r = rig(this_process_peers(), 6);
+    let reply = r.ask();
+    let first = r.pin_card(0);
+    let next = enter(&r, 0, WRONG);
+    assert_eq!(next["state"], "pin");
+    assert_eq!(next["pinTries"], 7);
+    assert!(rows_have(&next, "Wrong PIN, 7 tries left"), "{next}");
+    assert_eq!(next["deadlineUnix"], first["deadlineUnix"], "same deadline");
+    let text = fetch(&socket_of(&next)).expect("text");
+    assert!(
+        text.contains("Wrong PIN, 7 tries left"),
+        "the text says why"
+    );
+    assert!(send_pin(&socket_of(&next), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+}
+
+#[test]
+fn wrong_pin_with_one_try_left_warns() {
+    let r = rig(this_process_peers(), 6);
+    r.auth.set_retries(DEV, 2);
+    let reply = r.ask();
+    assert_eq!(r.pin_card(0)["pinTries"], 2);
+    let next = enter(&r, 0, WRONG);
+    assert_eq!(next["pinTries"], 1);
+    assert!(rows_have(
+        &next,
+        "Wrong PIN. One try left: a wrong PIN now blocks the key"
+    ));
+    assert!(send_pin(&socket_of(&next), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+}
+
+#[test]
+fn three_wrong_pins_in_a_row_ask_for_a_replug() {
+    let r = rig(this_process_peers(), 8);
+    let reply = r.ask();
+    enter(&r, 0, WRONG);
+    enter(&r, 1, WRONG2);
+    let last = enter(&r, 2, WRONG);
+    assert_eq!(last["state"], "error");
+    assert!(rows_have(&last, "Unplug and replug the key to try again"));
+    assert_eq!(reply.join().expect("reply"), vec![wire::FAILURE]);
+}
+
+#[test]
+fn a_blocked_pin_refuses_without_retry() {
+    let r = rig(this_process_peers(), 6);
+    r.auth.set_retries(DEV, 1);
+    let reply = r.ask();
+    let last = enter(&r, 0, WRONG);
+    assert_eq!(last["state"], "error");
+    let blocked =
+        "This key's PIN is blocked. Only a FIDO reset, which erases its credentials, unblocks it.";
+    assert!(rows_have(&last, blocked));
+    assert_eq!(reply.join().expect("reply"), vec![wire::FAILURE]);
+
+    // Already blocked: no PIN field at all, and the key is never asked to sign.
+    let signs = r.auth.signs(DEV);
+    let reply = r.ask();
+    assert_eq!(reply.join().expect("reply"), vec![wire::FAILURE]);
+    let last = r.last_show();
+    assert_eq!(last["state"], "error");
+    assert!(rows_have(&last, blocked));
+    assert_eq!(r.auth.signs(DEV), signs);
+}
+
+#[test]
+fn a_key_with_no_pin_set_refuses() {
+    let r = rig(this_process_peers(), 6);
+    r.auth.set_pin(None);
+    let reply = r.ask();
+    let last = enter(&r, 0, PIN);
+    assert_eq!(last["state"], "error");
+    assert!(rows_have(&last, "This key has no PIN set"));
+    assert_eq!(reply.join().expect("reply"), vec![wire::FAILURE]);
+}
+
+#[test]
+fn fake_key_blocks_pin_auth_after_three_wrong_in_a_row() {
+    let soft = SoftSkKey::generate();
+    let fake = FakeAuthenticator::new();
+    fake.plug(DEV, std::slice::from_ref(&soft));
+    let key = enrolled(&soft, 0x04);
+    let pin = |p: &str| PinBuf::from_reader(&mut p.as_bytes()).expect("pin");
+    let sign = |p: &str| fake.sign(DEV, &key, b"data", Some(&pin(p))).map(|_| ());
+    assert_eq!(sign("0000"), Err(FidoError::PinInvalid));
+    assert_eq!(sign("0000"), Err(FidoError::PinInvalid));
+    assert_eq!(sign("1234"), Ok(()), "a right PIN resets the run");
+    assert_eq!(sign("0000"), Err(FidoError::PinInvalid));
+    assert_eq!(sign("0000"), Err(FidoError::PinInvalid));
+    assert_eq!(sign("0000"), Err(FidoError::PinAuthBlocked));
+    assert_eq!(
+        sign("1234"),
+        Err(FidoError::PinAuthBlocked),
+        "until replugged"
+    );
+    fake.plug(DEV, std::slice::from_ref(&soft));
+    assert_eq!(sign("1234"), Ok(()));
+}
+
+#[test]
+fn pin_never_logged() {
+    // A full run of its own, with a wrong PIN, an oversized one and the right one, on top of
+    // whatever the other tests in this binary have logged so far.
+    let r = rig(this_process_peers(), 6);
+    let reply = r.ask();
+    let socket = socket_of(&r.pin_card(0));
+    assert!(!send_pin(&socket, OVERSIZED));
+    enter(&r, 0, WRONG);
+    assert!(send_pin(&socket_of(&r.pin_card(1)), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+    let payloads = r.shell.seen.lock().expect("seen").clone();
+    for pin in [PIN, WRONG, WRONG2, OVERSIZED] {
+        assert!(!logged(pin), "PIN in the log");
+        assert!(
+            !payloads.iter().any(|p| p.to_string().contains(pin)),
+            "PIN in a card payload"
+        );
+    }
+}

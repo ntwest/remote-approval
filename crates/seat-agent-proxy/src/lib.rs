@@ -7,7 +7,10 @@
 //! must be listed for this purpose and, for a login, for this user and destination; the seat's
 //! turn and an unlocked seat; the probe, which needs a plugged key holding the credential and
 //! runs in the turn so nothing else on the seat is at the key meanwhile; the card; and, once the
-//! plugin reports the card on screen, the sign at the key. The touch is the approval. A request
+//! plugin reports the card on screen, the sign at the key. For a key that needs its PIN, the
+//! card first asks for it on a socket of its own (see [`pin`]), and the PIN goes from there to
+//! the key and nowhere else; a wrong one is asked for again on a new socket while tries are
+//! left. The touch is the approval. A request
 //! refused before the card shows none, and a refusal in the turn releases it. Escape, a lock, a
 //! withdrawn request or the deadline cancels the sign at the key. One sign runs per device at a
 //! time. A key that keeps waiting after the cancel is held: its answer is thrown away, and
@@ -21,6 +24,7 @@ mod conn;
 pub mod keyops;
 pub mod keys;
 mod lock;
+pub mod pin;
 mod queue;
 pub mod sksig;
 #[cfg(feature = "testkit")]
@@ -94,6 +98,8 @@ pub struct Deps {
     pub notify: Arc<Notify>,
     /// Closes that notification, if it is still up.
     pub clear_notice: Arc<dyn Fn() + Send + Sync>,
+    /// The programs a PIN card's helper must be run by.
+    pub pin_peers: pin::PinPeers,
 }
 
 /// Shared between connections.

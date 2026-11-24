@@ -63,6 +63,7 @@ unsafe extern "C" {
     pub(crate) fn fido_dev_close(dev: *mut FidoDev) -> c_int;
     pub(crate) fn fido_dev_free(dev: *mut *mut FidoDev);
     pub(crate) fn fido_dev_cancel(dev: *mut FidoDev) -> c_int;
+    pub(crate) fn fido_dev_set_timeout(dev: *mut FidoDev, ms: c_int) -> c_int;
     pub(crate) fn fido_dev_get_retry_count(dev: *mut FidoDev, retries: *mut c_int) -> c_int;
     pub(crate) fn fido_dev_get_assert(
         dev: *mut FidoDev,

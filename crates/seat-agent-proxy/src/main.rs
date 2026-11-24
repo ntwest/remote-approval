@@ -12,6 +12,7 @@ use std::sync::{Arc, RwLock};
 use card_client::OmarchyShell;
 use seat_agent_proxy::auth::Libfido2;
 use seat_agent_proxy::keys::{EnrolledKey, reload_keys};
+use seat_agent_proxy::pin::PinPeers;
 use seat_agent_proxy::{AuthTurn, Deps, HyprlandLock, Limits, harden_process, serve};
 
 fn main() -> ExitCode {
@@ -58,6 +59,12 @@ fn main() -> ExitCode {
         log,
         notify: Arc::new(notify),
         clear_notice: Arc::new(clear_notice),
+        pin_peers: PinPeers {
+            card_pin: home
+                .join(layout::USER_LIB_SUBDIR)
+                .join(layout::CARD_PIN_BIN),
+            shell: PathBuf::from(layout::DESKTOP_SHELL),
+        },
     };
     log(&format!("listening on {}", socket.display()));
     serve(&listener, deps, Limits::default());

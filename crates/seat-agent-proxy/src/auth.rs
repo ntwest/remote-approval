@@ -12,6 +12,18 @@ use crate::sksig::sk_signature;
 /// libfido2's code for a signature that is not what was asked for.
 const FIDO_ERR_INVALID_SIG: i32 = -6;
 
+/// How long a probe or a PIN-tries question may take. These run while other requests wait on
+/// the device, so a key that never answers must not hold them for ever; it counts as not
+/// answering.
+const QUESTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The device at `dev`, opened for a quick question.
+fn open_for_question(dev: &str) -> Result<Device, FidoError> {
+    let mut device = Device::open(&DevicePath::new(dev))?;
+    device.set_timeout(QUESTION_TIMEOUT)?;
+    Ok(device)
+}
+
 /// The security keys, as the service talks to them.
 pub trait Authenticator: Send + Sync {
     /// The device paths of the keys plugged in now.
@@ -71,11 +83,11 @@ impl Authenticator for Libfido2 {
     }
 
     fn holds(&self, dev: &str, key: &EnrolledKey) -> Result<bool, FidoError> {
-        Device::open(&DevicePath::new(dev))?.holds(&key.credential())
+        open_for_question(dev)?.holds(&key.credential())
     }
 
     fn retries(&self, dev: &str) -> Result<u32, FidoError> {
-        Device::open(&DevicePath::new(dev))?.retries()
+        open_for_question(dev)?.retries()
     }
 
     fn sign(

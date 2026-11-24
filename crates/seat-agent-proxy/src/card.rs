@@ -50,6 +50,7 @@ pub(crate) fn build(
             rows: rows(c, bound, known, via),
             deadline_unix,
             held_by: None,
+            pin: None,
         },
         Request::Login(l, t) => login_card(l, t, known, via, deadline_unix),
     }
@@ -126,6 +127,7 @@ fn login_card(l: &Login, t: &Target, known: &KnownHosts, via: &str, deadline_uni
         rows,
         deadline_unix,
         held_by: None,
+        pin: None,
     }
 }
 

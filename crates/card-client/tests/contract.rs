@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use card_client::{Card, CardState, Reply, Row, RowKind, Shell, close_payload, open, payload};
+use card_client::{
+    Card, CardState, PinPrompt, Reply, Row, RowKind, Shell, close_payload, open, payload, text_json,
+};
 
 fn examples() -> PathBuf {
     std::env::var_os("AUTH_CARDS_PROTOCOL").map_or_else(
@@ -43,6 +45,7 @@ fn payload_matches_contract_examples() {
         ],
         deadline_unix: 1_800_000_020,
         held_by: None,
+        pin: None,
     };
     let reply = "/run/user/1000/remote-approval/cards/r.a1b2c3d4e5f6";
     let got: serde_json::Value =
@@ -115,6 +118,7 @@ fn card() -> Card {
         rows: vec![],
         deadline_unix: 0,
         held_by: None,
+        pin: None,
     }
 }
 
@@ -223,4 +227,55 @@ fn clean_text_matches_the_plugin() {
         "{long}"
     );
     assert_eq!(clean_text("plain ← text"), "plain ← text");
+}
+
+#[test]
+fn pin_fields_only_in_the_pin_state() {
+    let mut c = card();
+    c.rows = vec![row("PIN", "Wrong PIN, 7 tries left", RowKind::Warning)];
+    c.pin = Some(PinPrompt {
+        socket: "/run/user/1000/remote-approval/pin/abcdef0123456789.sock".into(),
+        helper: "/home/u/.local/lib/remote-approval/card-pin".into(),
+    });
+    let touch: serde_json::Value =
+        serde_json::from_str(&payload(&c, "k1k2k3k4", "/r")).expect("json");
+    assert_eq!(touch["state"], "waiting");
+    for field in ["pinSocket", "pinHelper", "pinTries"] {
+        assert!(touch.get(field).is_none(), "{field} outside the pin state");
+    }
+    c.state = CardState::Pin { tries: Some(7) };
+    let pin: serde_json::Value =
+        serde_json::from_str(&payload(&c, "k1k2k3k4", "/r")).expect("json");
+    assert_eq!(pin["state"], "pin");
+    assert_eq!(
+        pin["pinSocket"],
+        "/run/user/1000/remote-approval/pin/abcdef0123456789.sock"
+    );
+    assert_eq!(
+        pin["pinHelper"],
+        "/home/u/.local/lib/remote-approval/card-pin"
+    );
+    assert_eq!(pin["pinTries"], 7);
+    c.state = CardState::Pin { tries: None };
+    let unknown: serde_json::Value =
+        serde_json::from_str(&payload(&c, "k1k2k3k4", "/r")).expect("json");
+    assert!(unknown.get("pinTries").is_none());
+}
+
+#[test]
+fn fetch_text_is_the_card_content() {
+    let mut c = card();
+    c.subtitle = "asked from b".to_owned();
+    c.rows = vec![row("Host", "h", RowKind::Trusted)];
+    let text: serde_json::Value = serde_json::from_str(&text_json(&c)).expect("json");
+    assert_eq!(
+        text,
+        serde_json::json!({
+            "title": "t",
+            "subtitle": "asked from b",
+            "command": "",
+            "rows": [{"label": "Host", "value": "h", "kind": "trusted"}],
+        })
+    );
+    assert!(!text_json(&c).contains('\n'), "one line");
 }

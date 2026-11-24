@@ -8,14 +8,15 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_wire as wire;
-use card_client::{CardState, Reply, Shown};
+use card_client::{Card, CardState, PinPrompt, Reply, Shown};
 use classify::{Kind, KnownHosts, classify, login_target};
-use fido::FidoError;
+use fido::{FidoError, PinBuf};
 
 use crate::State;
 use crate::binds::Binds;
 use crate::card::{self, Request};
 use crate::keys::EnrolledKey;
+use crate::pin::{self, PinChannel};
 
 /// How long the proxy waits for the next message on an idle connection.
 const IDLE: Duration = Duration::from_secs(3600);
@@ -127,7 +128,7 @@ fn sign(
     let Some(key) = allowed_key(&state.deps.keys, blob, &request, &known, log) else {
         return vec![wire::FAILURE];
     };
-    if pin_unavailable(&key, log) || refused_locked(state) {
+    if refused_locked(state) {
         return vec![wire::FAILURE];
     }
     if state.pending.fetch_add(1, Ordering::SeqCst) >= state.limits.total {
@@ -167,7 +168,15 @@ fn sign(
         return vec![wire::FAILURE];
     };
 
-    let card = card::build(&request, binds.first_hop(), &known, via, deadline);
+    let mut card = card::build(&request, binds.first_hop(), &known, via, deadline);
+    let pin = if key.needs_pin() {
+        match first_pin_ask(state, &dev, &mut card) {
+            Ok(ask) => Some(ask),
+            Err(text) => return refuse_on_card(state, card, text, deadline),
+        }
+    } else {
+        None
+    };
     let Ok(shown) = card_client::open(state.deps.shell.as_ref(), &state.deps.runtime_dir, &card)
     else {
         log("refused: card could not be shown");
@@ -178,7 +187,7 @@ fn sign(
         key,
         data: data.to_vec(),
     };
-    at_the_card(state, stream, shown, &card.command, job, deadline)
+    at_the_card(state, stream, shown, &card.command, job, pin, deadline)
 }
 
 /// The request in sign data `data` for key blob `key`, once it may be shown: an approval still
@@ -273,12 +282,70 @@ fn allowed_key(
     Some(key.clone())
 }
 
-/// Whether `key` is refused because it needs its PIN, which this socket cannot take yet.
-fn pin_unavailable(key: &EnrolledKey, log: fn(&str)) -> bool {
-    if key.needs_pin() {
-        log("refused: this key needs its PIN, and PIN entry is not available yet");
+/// A PIN key's channel for its next PIN, and the tries left the card shows.
+struct PinAsk {
+    channel: PinChannel,
+    tries: Option<u32>,
+}
+
+/// The first PIN channel for a card asking for `dev`'s PIN, with the tries the key says are
+/// left; `card` is set to ask for the PIN on it. `Err` is the refusal to show, if any.
+fn first_pin_ask(
+    state: &State,
+    dev: &str,
+    card: &mut Card,
+) -> Result<PinAsk, Option<&'static str>> {
+    let tries = match state.keyops.retries(dev) {
+        Ok(Some(0)) => return Err(Some(pin::PIN_BLOCKED)),
+        Ok(tries) => tries,
+        Err(e) => match pin::refusal(e) {
+            Some(text) => return Err(Some(text)),
+            None => None,
+        },
+    };
+    pin_ask(state, card, tries).ok_or(None)
+}
+
+/// A new PIN channel serving `card`'s text, with `card` set to ask for the PIN on it.
+fn pin_ask(state: &State, card: &mut Card, tries: Option<u32>) -> Option<PinAsk> {
+    let peers = &state.deps.pin_peers;
+    let opened = card_client::random_key().and_then(|key| {
+        PinChannel::open(&state.deps.runtime_dir, &key, card, peers, state.deps.log)
+    });
+    let channel = match opened {
+        Ok(c) => c,
+        Err(e) => {
+            (state.deps.log)(&format!("refused: no PIN socket: {e}"));
+            return None;
+        }
+    };
+    card.state = CardState::Pin { tries };
+    // The card's payload carries both paths.
+    card.pin = Some(PinPrompt {
+        socket: channel.path().to_owned(),
+        helper: peers.card_pin.clone(),
+    });
+    Some(PinAsk { channel, tries })
+}
+
+/// Shows `card` as an error saying `text`, then refuses: for a request refused before the
+/// key is asked.
+fn refuse_on_card(state: &State, mut card: Card, text: Option<&str>, deadline: Instant) -> Vec<u8> {
+    let shell = state.deps.shell.as_ref();
+    card.state = CardState::Error;
+    if let Some(text) = text {
+        (state.deps.log)(&format!("refused: {text}"));
+        pin::show_on(&mut card, text);
     }
-    key.needs_pin()
+    if let Ok(shown) = card_client::open(shell, &state.deps.runtime_dir, &card) {
+        pause_on_error(deadline);
+        shown.close(shell);
+    }
+    vec![wire::FAILURE]
+}
+
+fn pause_on_error(deadline: Instant) {
+    std::thread::sleep(ERROR_SHOWN.min(deadline.saturating_duration_since(Instant::now())));
 }
 
 /// Whether the seat is locked, logged when it is.
@@ -299,6 +366,7 @@ fn at_the_card(
     mut shown: Shown,
     command: &str,
     job: KeyJob,
+    mut pin: Option<PinAsk>,
     deadline: Instant,
 ) -> Vec<u8> {
     let log = state.deps.log;
@@ -318,36 +386,153 @@ fn at_the_card(
         }
     }
 
-    let asked = ask_key(state, job);
-    log("asking the key");
-    let (reply, answer) = wait_for_key(state, stream, &mut shown, &asked, deadline);
-    asked.ended.store(true, Ordering::SeqCst);
-    if let Some(Err(e)) = &answer
-        && *e != FidoError::Cancelled
-    {
-        log(&format!("refused: the security key failed: {e:?}"));
-        shown.update(shell, CardState::Error, None);
-        std::thread::sleep(ERROR_SHOWN.min(deadline.saturating_duration_since(Instant::now())));
-        shown.close(shell);
-        return vec![wire::FAILURE];
-    }
-    shown.close(shell);
-    if answer.is_none() {
-        release(state, &asked, command);
-        if !asker_here() {
-            log("refused: request withdrawn");
-            return vec![wire::FAILURE];
+    let job = Arc::new(job);
+    loop {
+        // One PIN per channel: a wrong one gets a new channel, and the old socket goes with
+        // its `PinAsk` here.
+        let (pin_buf, tries) = match pin.take() {
+            None => (None, None),
+            Some(ask) => match take_pin(state, stream, &shown, &ask.channel, deadline) {
+                Ok(p) => {
+                    shown.update(shell, CardState::Touch, None);
+                    (Some(p), ask.tries)
+                }
+                Err(reply) => return ended_at_pin(state, stream, shown, reply, deadline),
+            },
+        };
+        let asked = ask_key(state, &job, pin_buf);
+        log("asking the key");
+        let (reply, answer) = wait_for_key(state, stream, &mut shown, &asked, deadline);
+        asked.ended.store(true, Ordering::SeqCst);
+        match &answer {
+            Some(Err(FidoError::PinInvalid)) => {
+                match next_pin_ask(state, &mut shown, &job.dev, tries) {
+                    Ok(next) => {
+                        pin = Some(next);
+                        continue;
+                    }
+                    Err(text) => return key_failed(state, shown, text, deadline),
+                }
+            }
+            Some(Err(e)) if *e != FidoError::Cancelled => {
+                log(&format!("refused: the security key failed: {e:?}"));
+                return key_failed(state, shown, pin::refusal(*e), deadline);
+            }
+            _ => {}
         }
+        shown.close(shell);
+        if answer.is_none() {
+            release(state, &asked, command);
+            if !asker_here() {
+                log("refused: request withdrawn");
+                return vec![wire::FAILURE];
+            }
+        }
+        return finish(state, owner_reply(reply, deadline), answer);
     }
-    let reply = match reply {
+}
+
+/// A `CANCEL` just before the deadline is an older plugin's timeout, not the owner's no.
+fn owner_reply(reply: Reply, deadline: Instant) -> Reply {
+    match reply {
         Reply::Cancel
             if deadline.saturating_duration_since(Instant::now()) < CANCEL_IS_TIMEOUT_WITHIN =>
         {
             Reply::Deadline
         }
         r => r,
+    }
+}
+
+/// Waits on `channel` for the PIN until the card answers, the seat locks, the asker goes or
+/// the deadline passes; `Err` is why it ended.
+fn take_pin(
+    state: &State,
+    stream: &UnixStream,
+    shown: &Shown,
+    channel: &PinChannel,
+    deadline: Instant,
+) -> Result<PinBuf, Reply> {
+    let card_said = Cell::new(None);
+    let pin = channel.take(deadline, &|| {
+        if state.deps.lock.locked() || peer_gone(stream) {
+            return false;
+        }
+        card_said.set(shown.check());
+        card_said.get().is_none()
+    });
+    pin.ok_or_else(|| {
+        card_said.get().unwrap_or(if Instant::now() >= deadline {
+            Reply::Deadline
+        } else {
+            Reply::Stopped
+        })
+    })
+}
+
+/// The request ended while its card waited for the PIN; the key was never asked.
+fn ended_at_pin(
+    state: &State,
+    stream: &UnixStream,
+    shown: Shown,
+    reply: Reply,
+    deadline: Instant,
+) -> Vec<u8> {
+    shown.close(state.deps.shell.as_ref());
+    if peer_gone(stream) {
+        (state.deps.log)("refused: request withdrawn");
+        return vec![wire::FAILURE];
+    }
+    finish(state, owner_reply(reply, deadline), None)
+}
+
+/// After a wrong PIN: a new channel, with the card saying so and how many tries are left.
+/// `Err` is the refusal to show when no try is left or the count is unknown.
+fn next_pin_ask(
+    state: &State,
+    shown: &mut Shown,
+    dev: &str,
+    tries: Option<u32>,
+) -> Result<PinAsk, Option<&'static str>> {
+    let left = state
+        .keyops
+        .retries(dev)
+        .ok()
+        .flatten()
+        .or_else(|| tries.map(|n| n.saturating_sub(1)));
+    let text = match left {
+        // Asking again without saying whether the next wrong PIN blocks the key is unsafe.
+        None => {
+            (state.deps.log)("refused: wrong PIN, and the key did not say its tries left");
+            return Err(None);
+        }
+        Some(0) => return Err(Some(pin::PIN_BLOCKED)),
+        Some(n) => pin::wrong_pin(n),
     };
-    finish(state, reply, answer)
+    (state.deps.log)("wrong PIN: asking again");
+    let mut opened = None;
+    shown.update_card(state.deps.shell.as_ref(), |card| {
+        pin::show_on(card, &text);
+        opened = pin_ask(state, card, left);
+    });
+    opened.ok_or(None)
+}
+
+/// The key refused: the card shows an error, with `text` if there is one, then closes.
+fn key_failed(state: &State, mut shown: Shown, text: Option<&str>, deadline: Instant) -> Vec<u8> {
+    let shell = state.deps.shell.as_ref();
+    if let Some(text) = text {
+        (state.deps.log)(&format!("refused: {text}"));
+    }
+    shown.update_card(shell, |card| {
+        card.state = CardState::Error;
+        if let Some(text) = text {
+            pin::show_on(card, text);
+        }
+    });
+    pause_on_error(deadline);
+    shown.close(shell);
+    vec![wire::FAILURE]
 }
 
 /// A sign handed to the key on a thread of its own.
@@ -358,16 +543,19 @@ struct KeyAsk {
     dev: String,
 }
 
-fn ask_key(state: &Arc<State>, job: KeyJob) -> KeyAsk {
+/// Hands the sign, with `pin` for a PIN key, to a thread of its own, which wipes the PIN as
+/// soon as the key has answered.
+fn ask_key(state: &Arc<State>, job: &Arc<KeyJob>, pin: Option<PinBuf>) -> KeyAsk {
     let (tx, answer) = mpsc::channel();
     let ended = Arc::new(AtomicBool::new(false));
-    // The thread owns the job; the caller keeps the device name to ask about its sign.
+    // The caller keeps the device name to ask about its sign.
     let dev = job.dev.clone();
-    let (s, ended_there) = (Arc::clone(state), Arc::clone(&ended));
+    let (s, job, ended_there) = (Arc::clone(state), Arc::clone(job), Arc::clone(&ended));
     std::thread::spawn(move || {
         let signed = s
             .keyops
-            .sign(&job.dev, &job.key, &job.data, None, &ended_there);
+            .sign(&job.dev, &job.key, &job.data, pin.as_ref(), &ended_there);
+        drop(pin);
         // Nobody listens once the request has ended; its answer is thrown away.
         let _ = tx.send(signed);
     });

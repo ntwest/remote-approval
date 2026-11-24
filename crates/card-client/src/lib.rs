@@ -39,8 +39,7 @@ pub struct Row {
 }
 
 /// The card's state line.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardState {
     Queued,
     Waiting,
@@ -49,6 +48,39 @@ pub enum CardState {
     Busy,
     Error,
     Cancelled,
+    /// The card asks for the key's PIN through [`Card::pin`]; `tries` is what the key said is
+    /// left, if it said.
+    Pin {
+        tries: Option<u32>,
+    },
+}
+
+impl CardState {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Waiting => "waiting",
+            Self::Touch => "touch",
+            Self::Busy => "busy",
+            Self::Error => "error",
+            Self::Cancelled => "cancelled",
+            Self::Pin { .. } => "pin",
+        }
+    }
+}
+
+impl Serialize for CardState {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
+/// Where a card in the PIN state gets its text and sends the PIN: the key service's socket for
+/// this card, and the helper the card runs on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinPrompt {
+    pub socket: PathBuf,
+    pub helper: PathBuf,
 }
 
 /// What a card shows.
@@ -64,6 +96,8 @@ pub struct Card {
     pub deadline_unix: u64,
     /// For [`CardState::Busy`]: the cancelled request's command.
     pub held_by: Option<String>,
+    /// For [`CardState::Pin`]: where the PIN goes.
+    pub pin: Option<PinPrompt>,
 }
 
 /// How a shown card ended.
@@ -130,6 +164,22 @@ struct ShowPayload<'a> {
     rows: &'a [Row],
     deadline_unix: u64,
     reply: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin_socket: Option<&'a Path>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin_helper: Option<&'a Path>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin_tries: Option<u32>,
+}
+
+/// What a card says, without its state: the text the key service hands the card over the
+/// checked PIN socket.
+#[derive(Serialize)]
+struct CardText<'a> {
+    title: &'a str,
+    subtitle: &'a str,
+    command: &'a str,
+    rows: &'a [Row],
 }
 
 #[derive(Serialize)]
@@ -140,9 +190,13 @@ struct ClosePayload<'a> {
     request_key: &'a str,
 }
 
-/// The `show` payload for `card`.
+/// The `show` payload for `card`. The PIN fields are there only in the PIN state.
 #[must_use]
 pub fn payload(card: &Card, request_key: &str, reply: &str) -> String {
+    let (pin, pin_tries) = match card.state {
+        CardState::Pin { tries } => (card.pin.as_ref(), tries),
+        _ => (None, None),
+    };
     serde_json::to_string(&ShowPayload {
         version: 1,
         action: "show",
@@ -155,6 +209,21 @@ pub fn payload(card: &Card, request_key: &str, reply: &str) -> String {
         rows: &card.rows,
         deadline_unix: card.deadline_unix,
         reply,
+        pin_socket: pin.map(|p| p.socket.as_path()),
+        pin_helper: pin.map(|p| p.helper.as_path()),
+        pin_tries,
+    })
+    .unwrap_or_default()
+}
+
+/// `card`'s text as one line of JSON: title, subtitle, command and rows.
+#[must_use]
+pub fn text_json(card: &Card) -> String {
+    serde_json::to_string(&CardText {
+        title: &card.title,
+        subtitle: &card.subtitle,
+        command: &card.command,
+        rows: &card.rows,
     })
     .unwrap_or_default()
 }
@@ -260,11 +329,29 @@ impl Shown {
             if poll(&mut fds, Some(&ts)).unwrap_or(0) == 0 {
                 continue;
             }
-            let mut buf = [0u8; 64];
-            match (&self.reader).read(&mut buf) {
-                Ok(n) if n > 0 => self.pending.borrow_mut().extend_from_slice(&buf[..n]),
-                _ => std::thread::sleep(Duration::from_millis(20)),
+            if !self.read_some() {
+                std::thread::sleep(Duration::from_millis(20));
             }
+        }
+    }
+
+    /// The plugin's next answer if one has arrived, without waiting.
+    pub fn check(&self) -> Option<Reply> {
+        self.next_line().or_else(|| {
+            self.read_some();
+            self.next_line()
+        })
+    }
+
+    /// Reads what the plugin wrote so far; whether there was anything.
+    fn read_some(&self) -> bool {
+        let mut buf = [0u8; 64];
+        match (&self.reader).read(&mut buf) {
+            Ok(n) if n > 0 => {
+                self.pending.borrow_mut().extend_from_slice(&buf[..n]);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -292,8 +379,15 @@ impl Shown {
 
     /// Changes the shown card's state and, for [`CardState::Busy`], the cancelled request named.
     pub fn update(&mut self, shell: &dyn Shell, state: CardState, held_by: Option<String>) -> bool {
-        self.card.state = state;
-        self.card.held_by = held_by;
+        self.update_card(shell, |card| {
+            card.state = state;
+            card.held_by = held_by;
+        })
+    }
+
+    /// Changes the shown card with `change` and shows it again.
+    pub fn update_card(&mut self, shell: &dyn Shell, change: impl FnOnce(&mut Card)) -> bool {
+        change(&mut self.card);
         let reply = self.reply_path.to_string_lossy().into_owned();
         shell.summon(&payload(&self.card, &self.request_key, &reply))
     }
@@ -321,7 +415,12 @@ impl Drop for Shown {
     }
 }
 
-fn random_key() -> std::io::Result<String> {
+/// Sixteen random hex digits, from `/dev/urandom`.
+///
+/// # Errors
+///
+/// Any error reading `/dev/urandom`.
+pub fn random_key() -> std::io::Result<String> {
     let mut b = [0u8; 8];
     File::open("/dev/urandom")?.read_exact(&mut b)?;
     Ok(b.iter().fold(String::with_capacity(16), |mut s, x| {
