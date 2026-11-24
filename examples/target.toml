@@ -1,0 +1,7 @@
+# Target role: /etc/remote-approval/target.toml (root-owned)
+
+# Keys whose touch approves root actions on this machine.
+trusted = [
+  "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gAAAABHNzaDo= approval-a",
+]
+seats = ["desk", "laptop"]   # seat names, for the seat choice

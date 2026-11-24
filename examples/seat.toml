@@ -1,0 +1,17 @@
+# Seat role: ~/.config/remote-approval/seat.toml
+
+[[key]]
+file = "~/.ssh/id_ed25519_sk_approval_a"   # key handle file
+purposes = ["approval"]                     # signs only approval challenges
+
+[[key]]
+file = "~/.ssh/id_ed25519_sk_login_a"
+purposes = ["login", "approval"]            # one key may do both
+logins = ["root@server-a", "admin@server-b"] # user@host it may log in as
+
+[[host]]
+alias = "server-a-root"   # ssh alias
+forward = true            # also forward the seat socket here, for remote approval
+
+[[host]]
+alias = "server-b"
