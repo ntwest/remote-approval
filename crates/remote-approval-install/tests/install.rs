@@ -115,7 +115,10 @@ fn target_install_is_idempotent() {
     let pam_after_first = fs::read(e.p.sys("/etc/pam.d/polkit-1")).expect("pam");
     let mut changes = Vec::new();
     target::install_root(&e.p, Some(&tcfg()), &mut |l| {
-        changes.push(l.to_owned());
+        // The commands run on every install; only file changes count.
+        if !l.starts_with("run ") {
+            changes.push(l.to_owned());
+        }
     })
     .expect("again");
     assert_eq!(
@@ -650,34 +653,95 @@ fn doctor_checks_every_installed_skill() {
     assert!(!ok(&e));
 }
 
-#[test]
-fn start_services_restart_the_proxy() {
-    let at = |verb: &str| {
-        seat::START_SERVICES
-            .iter()
-            .position(|argv| argv.contains(&verb))
-            .unwrap_or_else(|| panic!("no {verb}"))
-    };
-    let (enable, restart) = (at("enable"), at("restart"));
-    // The sockets start first; `restart` then moves a running service onto the new binary.
-    assert!(at("daemon-reload") < enable && enable < restart);
-    let enabled = seat::START_SERVICES[enable];
-    for socket in [
-        "remote-approval-seat.socket",
-        "remote-approval-local.socket",
-    ] {
-        assert!(enabled.contains(&socket), "{enabled:?}");
+/// Leaves the stock agent's unit and key list where an older install put them.
+fn old_signer(e: &Env) -> [PathBuf; 2] {
+    let files = [
+        e.p.user(".config/systemd/user/remote-approval-signer.service"),
+        e.p.user(".config/remote-approval/keys"),
+    ];
+    for f in &files {
+        fs::create_dir_all(f.parent().expect("parent")).expect("dir");
+        fs::write(f, "old").expect("leftover");
     }
-    assert!(enabled.contains(&"--now"), "{enabled:?}");
-    assert!(seat::START_SERVICES[restart].contains(&layout::PROXY_UNIT));
-    // The stock agent is gone: nothing starts it.
-    assert!(
-        seat::START_SERVICES
-            .iter()
-            .all(|argv| !argv.iter().any(|a| a.contains("signer"))),
-        "{:?}",
-        seat::START_SERVICES
+    files
+}
+
+/// Where in `log` the first line starting with `prefix` is.
+fn at(log: &[String], prefix: &str) -> usize {
+    log.iter()
+        .position(|l| l.starts_with(prefix))
+        .unwrap_or_else(|| panic!("no {prefix:?} in {log:?}"))
+}
+
+#[test]
+fn seat_install_stops_the_old_service_starts_the_sockets_and_removes_the_signer_last() {
+    let (e, o) = seat_env();
+    let [signer, _] = old_signer(&e);
+    let mut log = Vec::new();
+    seat::install(&e.p, &o, &mut |l: &str| log.push(l.to_owned())).expect("seat");
+    let units = e.p.user(".config/systemd/user");
+    let reload = at(&log, "run systemctl --user daemon-reload");
+    let stop = at(
+        &log,
+        &format!("run systemctl --user stop {}", layout::PROXY_UNIT),
     );
+    let sockets = at(
+        &log,
+        "run systemctl --user enable --now remote-approval-seat.socket remote-approval-local.socket",
+    );
+    // Every file is in place before systemd is told about it.
+    for written in [
+        format!("write {}", units.join(layout::PROXY_UNIT).display()),
+        format!(
+            "write {}",
+            units.join("remote-approval-local.socket").display()
+        ),
+        "link ".to_owned(),
+        format!("write {}", e.p.user(".ssh/config").display()),
+    ] {
+        assert!(at(&log, &written) < reload, "{written}: {log:?}");
+    }
+    // A running older service would make systemd refuse the sockets, so it stops first.
+    assert!(reload < stop && stop < sockets, "{log:?}");
+    // Nothing restarts the service: a socket starts it on the next connection.
+    assert!(!log.iter().any(|l| l.contains("restart")), "{log:?}");
+    // The stock agent goes last, after every step that can fail.
+    let signer_stop = at(&log, &format!("run {}", seat::STOP_SIGNER.join(" ")));
+    assert!(sockets < signer_stop, "{log:?}");
+    let removed = at(&log, &format!("remove {}", signer.display()));
+    assert!(signer_stop < removed, "{log:?}");
+    assert!(
+        log[removed..]
+            .iter()
+            .all(|l| l.starts_with("remove ") && l.contains("remote-approval")),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn a_failed_systemctl_step_fails_the_install_and_keeps_the_signer() {
+    use std::os::unix::fs::PermissionsExt;
+    let (e, o) = seat_env();
+    let leftovers = old_signer(&e);
+    // The systemctl the install runs under a test root: it refuses to start the sockets, as
+    // systemd does while an older service holds them.
+    let systemctl = e.p.sys("/usr/bin/systemctl");
+    fs::create_dir_all(systemctl.parent().expect("parent")).expect("dir");
+    fs::write(
+        &systemctl,
+        "#!/bin/sh\ncase \" $* \" in *\" enable \"*) exit 1;; esac\nexit 0\n",
+    )
+    .expect("stand-in");
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let err = seat::install(&e.p, &o, &mut quiet()).expect_err("install must fail");
+    assert!(
+        err.to_string()
+            .contains("systemctl --user enable --now remote-approval-seat.socket"),
+        "{err}"
+    );
+    for f in &leftovers {
+        assert_eq!(fs::read_to_string(f).expect("signer kept"), "old");
+    }
 }
 
 fn seat_cfg(forward: bool) -> SeatConfig {

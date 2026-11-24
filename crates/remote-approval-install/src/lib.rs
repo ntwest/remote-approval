@@ -102,14 +102,33 @@ pub(crate) fn sha256_file(path: &Path) -> io::Result<String> {
     }))
 }
 
-/// Runs a command on a live machine, logging it; does nothing under a test root.
-pub(crate) fn run(paths: &Paths, argv: &[&str], log: &mut dyn FnMut(&str)) {
-    if !paths.live() {
-        return;
-    }
-    log(&format!("run {}", argv.join(" ")));
-    let _ = std::process::Command::new(argv[0])
-        .args(&argv[1..])
+/// Runs a command, logging it first. Fails, naming the command, when it cannot start or exits
+/// non-zero. On a live machine the command is found on `PATH`. Under a test root only a stand-in
+/// at `<root>/usr/bin/<name>` runs, so a test can make a step fail; with no stand-in the command
+/// is only logged.
+pub(crate) fn run(paths: &Paths, argv: &[&str], log: &mut dyn FnMut(&str)) -> io::Result<()> {
+    let Some((name, rest)) = argv.split_first() else {
+        return Ok(());
+    };
+    let line = argv.join(" ");
+    log(&format!("run {line}"));
+    let program = if paths.live() {
+        PathBuf::from(name)
+    } else {
+        let stand_in = paths.sys(&format!("/usr/bin/{name}"));
+        if !stand_in.is_file() {
+            return Ok(());
+        }
+        stand_in
+    };
+    let status = std::process::Command::new(program)
+        .args(rest)
         .stdin(std::process::Stdio::null())
-        .status();
+        .status()
+        .map_err(|e| io::Error::new(e.kind(), format!("{line}: {e}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("{line} failed: {status}")))
+    }
 }

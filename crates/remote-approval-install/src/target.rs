@@ -35,7 +35,8 @@ pub fn generated_files(cfg: &TargetConfig) -> [(&'static str, String); 2] {
 ///
 /// # Errors
 ///
-/// Any file error. The PAM file is changed last, after its backup and checksum are written.
+/// Any file error; a command that fails, named in the error. The PAM file is changed last,
+/// after its backup and checksum are written and the commands have run.
 pub fn install_root(
     p: &Paths,
     cfg: Option<&TargetConfig>,
@@ -56,8 +57,9 @@ pub fn install_root(
     for (path, text) in cfg.map(generated_files).into_iter().flatten() {
         put(&p.sys(path), text.as_bytes(), 0o644, log)?;
     }
-    run(p, &["systemd-tmpfiles", "--create", layout::TMPFILES], log);
-    run(p, &["systemctl", "daemon-reload"], log);
+    // A failed step stops the install before the PAM file changes.
+    run(p, &["systemd-tmpfiles", "--create", layout::TMPFILES], log)?;
+    run(p, &["systemctl", "daemon-reload"], log)?;
     crate::pam::insert(p, log)
 }
 
@@ -84,7 +86,9 @@ pub fn uninstall_root(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
         }
     }
     remove_empty(&p.sys(layout::ETC_DIR))?;
-    run(p, &["systemctl", "daemon-reload"], log);
+    // The files are gone either way; a failed reload only leaves systemd's view stale until
+    // the next one.
+    let _ = run(p, &["systemctl", "daemon-reload"], log);
     Ok(())
 }
 

@@ -77,11 +77,14 @@ pub fn ssh_block(cfg: &SeatConfig, runtime: &str) -> String {
 }
 
 /// What the seat install runs to start its services. The sockets start the service on demand,
-/// so an older install's enabling of the service itself is undone. A running service is still
-/// on the binary the install has just replaced, so it is restarted.
+/// so an older install's enabling of the service itself is undone. A running service is stopped
+/// before the sockets start: it may be an older build that bound the sockets itself, and while
+/// it runs systemd refuses to start a socket for it. Stopping it also moves the next connection
+/// onto the binary the install has just written.
 pub const START_SERVICES: &[&[&str]] = &[
     &["systemctl", "--user", "daemon-reload"],
     &["systemctl", "--user", "disable", layout::PROXY_UNIT],
+    &["systemctl", "--user", "stop", layout::PROXY_UNIT],
     &[
         "systemctl",
         "--user",
@@ -90,7 +93,6 @@ pub const START_SERVICES: &[&[&str]] = &[
         "remote-approval-seat.socket",
         "remote-approval-local.socket",
     ],
-    &["systemctl", "--user", "restart", layout::PROXY_UNIT],
 ];
 
 /// Stops and disables the stock agent an older install ran, before its unit file goes.
@@ -106,9 +108,10 @@ pub const STOP_SIGNER: &[&str] = &[
 ///
 /// # Errors
 ///
-/// `InvalidInput` for a key handle that does not exist; any file error. A missing key handle or
-/// program stops the install before it changes anything, so the stock agent an older install
-/// ran keeps working.
+/// `InvalidInput` for a key handle that does not exist; any file error; a `systemctl` step that
+/// fails, named in the error. A missing key handle or program stops the install before it
+/// changes anything. The stock agent an older install ran is removed last, so any failure
+/// leaves it working.
 pub fn install(p: &Paths, o: &SeatOptions, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     if let Some(k) = o.cfg.keys.iter().find(|k| !k.file.is_file()) {
         return Err(io::Error::new(
@@ -124,7 +127,6 @@ pub fn install(p: &Paths, o: &SeatOptions, log: &mut dyn FnMut(&str)) -> io::Res
         let dest = p.user(&format!("{}/{bin}", layout::USER_LIB_SUBDIR));
         put(&dest, &bytes, 0o755, log)?;
     }
-    remove_signer(p, log)?;
     let units = p.user(".config/systemd/user");
     put(&units.join(layout::PROXY_UNIT), PROXY_UNIT, 0o644, log)?;
     for (name, text) in SOCKET_UNITS {
@@ -135,19 +137,21 @@ pub fn install(p: &Paths, o: &SeatOptions, log: &mut dyn FnMut(&str)) -> io::Res
     }
     write_ssh_block(p, &o.cfg, log)?;
     for argv in START_SERVICES {
-        run(p, argv, log);
+        run(p, argv, log)?;
     }
     for h in &o.cfg.hosts {
-        // ControlMaster auto: an open master decides forwarding, so close it.
-        run(p, &["ssh", "-O", "exit", &h.alias], log);
+        // ControlMaster auto: an open master decides forwarding, so close it. With no master
+        // open, `ssh -O exit` fails, and that is the state wanted.
+        let _ = run(p, &["ssh", "-O", "exit", &h.alias], log);
     }
-    Ok(())
+    // Last: until the new service is up, the stock agent an older install ran keeps working.
+    remove_signer(p, log)
 }
 
 /// Stops and removes the stock agent an older install ran, with the key list it loaded.
 fn remove_signer(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     if p.user(SIGNER_UNIT_FILE).exists() {
-        run(p, STOP_SIGNER, log);
+        run(p, STOP_SIGNER, log)?;
     }
     remove(&p.user(SIGNER_UNIT_FILE), log)?;
     remove(&p.user(SIGNER_KEYS_FILE), log)
@@ -251,7 +255,8 @@ fn strip_block(text: &str) -> String {
 ///
 /// Any file error.
 pub fn uninstall(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
-    run(
+    // Best effort: a unit that is already gone makes `disable` fail, and the files go anyway.
+    let _ = run(
         p,
         &[
             "systemctl",
@@ -287,6 +292,7 @@ pub fn uninstall(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     // `seat.toml` is the owner's file and stays; the directory goes only when nothing is left.
     remove_empty(&p.user(".config/remote-approval"))?;
     remove_empty(&p.user(layout::USER_LIB_SUBDIR))?;
-    run(p, &["systemctl", "--user", "daemon-reload"], log);
+    // The files are gone either way; a failed reload only leaves systemd's view stale.
+    let _ = run(p, &["systemctl", "--user", "daemon-reload"], log);
     Ok(())
 }
