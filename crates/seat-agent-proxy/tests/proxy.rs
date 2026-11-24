@@ -84,6 +84,10 @@ impl LockState for FakeLock {
 struct FakeQueue {
     active: Arc<AtomicUsize>,
     taken: AtomicUsize,
+    /// While set, nobody gets a turn: `take` waits, as behind another prompt.
+    hold: AtomicBool,
+    /// Requests waiting for a turn now.
+    waiting: AtomicUsize,
 }
 struct FakeTurn(Arc<AtomicUsize>);
 impl Turn for FakeTurn {}
@@ -93,7 +97,21 @@ impl Drop for FakeTurn {
     }
 }
 impl SeatQueue for FakeQueue {
-    fn take(&self, _label: &str, _deadline: Instant) -> Option<Box<dyn Turn>> {
+    fn take(
+        &self,
+        _label: &str,
+        deadline: Instant,
+        keep_going: &dyn Fn() -> bool,
+    ) -> Option<Box<dyn Turn>> {
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        while self.hold.load(Ordering::SeqCst) {
+            if !keep_going() || Instant::now() >= deadline {
+                self.waiting.fetch_sub(1, Ordering::SeqCst);
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
         self.active.fetch_add(1, Ordering::SeqCst);
         self.taken.fetch_add(1, Ordering::SeqCst);
         Some(Box::new(FakeTurn(Arc::clone(&self.active))))
@@ -243,6 +261,8 @@ fn rig_touch(
     let queue = Arc::new(FakeQueue {
         active: Arc::default(),
         taken: AtomicUsize::new(0),
+        hold: AtomicBool::new(false),
+        waiting: AtomicUsize::new(0),
     });
     let proxy = tmp.path().join("seat.sock");
     let listener = UnixListener::bind(&proxy).expect("bind proxy");
@@ -946,4 +966,101 @@ fn default_limits_order() {
         seat_agent_proxy::still_waiting_body("x")
             .contains(&format!("wait ~{} s", seat_agent_proxy::KEY_TOUCH_SECS))
     );
+}
+
+/// Sends a sign request on a new connection without waiting for the answer.
+fn send_only(r: &Rig, body: &[u8]) -> UnixStream {
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    wire::write_message(&s, body).expect("send");
+    s
+}
+
+/// Waits up to `limit` for `done`.
+fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    while !done() {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+fn closes(r: &Rig) -> usize {
+    r.shell
+        .seen
+        .lock()
+        .expect("lock")
+        .iter()
+        .filter(|v| v["action"] == "close")
+        .count()
+}
+
+#[test]
+fn a_withdrawn_request_closes_its_card() {
+    // Nobody answers the card and the key would take 10 s.
+    let r = rig_touch(None, 0, limits(), Duration::from_secs(10));
+    let s = send_only(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert!(
+        within(Duration::from_secs(2), || shows(&r) == 1),
+        "card shown"
+    );
+    drop(s);
+    assert!(
+        within(Duration::from_secs(1), || closes(&r) == 1),
+        "the card closes once its asker is gone"
+    );
+}
+
+#[test]
+fn a_withdrawn_request_at_the_key_resets_the_signer() {
+    let r = rig_touch(None, 0, limits(), Duration::from_secs(10));
+    let s = send_only(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert!(
+        within(Duration::from_secs(2), || r.signs.load(Ordering::SeqCst)
+            == 1),
+        "the key was asked"
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    drop(s);
+    assert!(
+        within(Duration::from_secs(2), || r.resets.load(Ordering::SeqCst)
+            == 1),
+        "the sign still at the key is ended"
+    );
+}
+
+#[test]
+fn a_withdrawn_request_in_the_queue_never_shows_a_card() {
+    let one = Limits {
+        total: 1,
+        ..limits()
+    };
+    let r = rig(None, 0, one);
+    r.queue.hold.store(true, Ordering::SeqCst);
+    let s = send_only(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert!(
+        within(Duration::from_secs(2), || r
+            .queue
+            .waiting
+            .load(Ordering::SeqCst)
+            == 1),
+        "waiting for a turn"
+    );
+    drop(s);
+    assert!(
+        within(Duration::from_secs(2), || r
+            .queue
+            .waiting
+            .load(Ordering::SeqCst)
+            == 0),
+        "the withdrawn request stops waiting"
+    );
+    r.queue.hold.store(false, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(shows(&r), 0, "no card for a request nobody waits for");
+    // Its pending slot is free again.
+    let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert_eq!(reply[0], 14);
 }

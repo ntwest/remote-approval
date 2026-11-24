@@ -50,7 +50,7 @@ pub fn handle(state: &Arc<State>, stream: &UnixStream) {
                 }
             }
             Some((&wire::SIGN_REQUEST, payload)) => {
-                sign(state, &msg, payload, bound.as_ref(), &via)
+                sign(state, stream, &msg, payload, bound.as_ref(), &via)
             }
             _ => vec![wire::FAILURE],
         };
@@ -71,6 +71,7 @@ impl Drop for Pending<'_> {
 
 fn sign(
     state: &Arc<State>,
+    stream: &UnixStream,
     msg: &[u8],
     payload: &[u8],
     bound: Option<&Bound>,
@@ -113,10 +114,19 @@ fn sign(
         "Approve {}@{}: {}",
         challenge.user, challenge.host_key_fingerprint, challenge.program
     );
-    let Some(_turn) = state.deps.queue.take(&label, deadline) else {
-        log("refused: no turn");
+    let asker_here = || !peer_gone(stream);
+    let Some(_turn) = state.deps.queue.take(&label, deadline, &asker_here) else {
+        log(if asker_here() {
+            "refused: no turn"
+        } else {
+            "refused: request withdrawn"
+        });
         return vec![wire::FAILURE];
     };
+    if !asker_here() {
+        log("refused: request withdrawn");
+        return vec![wire::FAILURE];
+    }
 
     let known =
         KnownHosts::parse(&std::fs::read_to_string(&state.deps.known_hosts).unwrap_or_default());
@@ -130,21 +140,29 @@ fn sign(
     // Ask the key only once the plugin says this card is the one on screen: a summon that
     // succeeded does not prove it, and a touch must never sign a request the owner cannot see.
     let lock = &state.deps.lock;
-    match shown.wait(deadline, &|| !lock.locked()) {
+    match shown.wait(deadline, &|| !lock.locked() && asker_here()) {
         // This card now says whatever the "still waiting" notification said.
         Reply::Shown => (state.deps.clear_notice)(),
         reply => {
             shown.close(shell);
-            log(&format!("refused before the card was shown: {reply:?}"));
+            if asker_here() {
+                log(&format!("refused before the card was shown: {reply:?}"));
+            } else {
+                log("refused: request withdrawn");
+            }
             return vec![wire::FAILURE];
         }
     }
 
     let asked = ask_key(state, msg, deadline);
     log("asking the key");
-    let (reply, answer) = wait_for_key(state, &mut shown, &asked, deadline);
+    let (reply, answer) = wait_for_key(state, stream, &mut shown, &asked, deadline);
     asked.ended.store(true, Ordering::SeqCst);
     shown.close(shell);
+    if answer.is_none() && !asker_here() {
+        log("refused: request withdrawn");
+        return finish(state, &asked, None, Reply::Closed, &card.command);
+    }
     let reply = match reply {
         Reply::Cancel
             if deadline.saturating_duration_since(Instant::now()) < CANCEL_IS_TIMEOUT_WITHIN =>
@@ -161,6 +179,7 @@ fn sign(
 /// for the touch again as soon as a sign has been with the key long enough to be waiting for it.
 fn wait_for_key(
     state: &State,
+    stream: &UnixStream,
     shown: &mut card_client::Shown,
     asked: &KeyAsk,
     deadline: Instant,
@@ -171,7 +190,7 @@ fn wait_for_key(
     loop {
         let switch = std::cell::Cell::new(None);
         let reply = shown.wait(deadline, &|| {
-            if locked() {
+            if locked() || peer_gone(stream) {
                 return false;
             }
             if let Ok(a) = asked.answer.try_recv() {
@@ -244,6 +263,21 @@ fn finish(
             log(&format!("refused: {reply:?}"));
             vec![wire::FAILURE]
         }
+    }
+}
+
+/// True once the asker has gone: its end of the connection is closed. When B gives up, the
+/// forwarded channel closes and the seat's `ssh` shuts its side of this socket (`nchan.c`), so a
+/// peek reads end of file. A peer that half-closed after sending would count as gone too; agent
+/// clients do not do that.
+fn peer_gone(stream: &UnixStream) -> bool {
+    use rustix::io::Errno;
+    use rustix::net::{RecvFlags, recv};
+    let mut byte = [0u8; 1];
+    match recv(stream, &mut byte, RecvFlags::PEEK | RecvFlags::DONTWAIT) {
+        Ok((0, _)) => true,
+        Ok(_) | Err(Errno::AGAIN | Errno::INTR) => false,
+        Err(_) => true,
     }
 }
 
