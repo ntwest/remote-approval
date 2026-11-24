@@ -51,6 +51,8 @@ struct FakeShell {
     ack: AtomicBool,
     delay: Duration,
     seen: Mutex<Vec<serde_json::Value>>,
+    /// When each payload in `seen` arrived.
+    seen_at: Mutex<Vec<Instant>>,
 }
 
 impl Shell for FakeShell {
@@ -80,6 +82,7 @@ impl Shell for FakeShell {
             });
         }
         self.seen.lock().expect("lock").push(v);
+        self.seen_at.lock().expect("lock").push(Instant::now());
         true
     }
 }
@@ -266,6 +269,7 @@ fn rig_touch(
         ack: AtomicBool::new(true),
         delay: Duration::from_millis(delay_ms),
         seen: Mutex::default(),
+        seen_at: Mutex::default(),
     });
     let lock = Arc::new(FakeLock(AtomicBool::new(false)));
     let queue = Arc::new(FakeQueue {
@@ -944,7 +948,7 @@ fn a_cancel_just_before_the_deadline_counts_as_a_timeout() {
 }
 
 #[test]
-fn no_sign_reaches_the_agent_while_it_is_being_reset() {
+fn a_restart_runs_under_the_signing_turn() {
     // The cancelled sign is still out at `held_secs` (1 s), so the agent is restarted; the
     // restart takes 800 ms. The fake key answers the old sign at 1.5 s.
     let short = Limits {
@@ -1023,6 +1027,7 @@ fn default_limits_order() {
     assert!(seat_agent_proxy::KEY_WAIT > Duration::from_secs(l.sign_secs));
     // An abandoned sign is restarted only after the key's own wait is surely over.
     assert_eq!(Duration::from_secs(l.held_secs), seat_agent_proxy::KEY_WAIT);
+    assert!(l.card_secs < l.held_secs, "{l:?}");
     assert!(
         seat_agent_proxy::still_waiting_body("x")
             .contains(&format!("wait ~{} s", seat_agent_proxy::KEY_TOUCH_SECS))
@@ -1423,4 +1428,39 @@ fn a_login_with_no_first_hop_bind_warns() {
         .expect("hops row")
         .clone();
     assert_eq!(hops["kind"], "warning", "{card}");
+}
+
+#[test]
+fn a_busy_card_asks_for_the_touch_as_soon_as_its_sign_is_at_the_key() {
+    let long = Limits {
+        card_secs: 8,
+        sign_secs: 8,
+        ..limits()
+    };
+    // The cancelled sign holds the key until 1.5 s; the next sign then waits 1.5 s for a touch.
+    let r = rig_touch(Some("CANCEL"), 50, long, Duration::from_millis(1500));
+    let _ = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    *r.shell.answer.lock().expect("lock") = None;
+    r.shell.seen.lock().expect("lock").clear();
+    r.shell.seen_at.lock().expect("lock").clear();
+    let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert_eq!(reply[0], 14);
+    let seen = r.shell.seen.lock().expect("lock");
+    let at = r.shell.seen_at.lock().expect("lock");
+    let touch_again = seen
+        .iter()
+        .zip(at.iter())
+        .filter(|(v, _)| v["action"] == "show" && v["state"] == "touch")
+        .nth(1)
+        .map(|(_, t)| *t)
+        .expect("the card turns back to touch");
+    let starts = r.starts.lock().expect("starts");
+    let sent = *starts.last().expect("the second sign");
+    // Once this request's sign is at the key a touch signs it, so the card may not still say
+    // the touch only releases the old one.
+    assert!(
+        touch_again <= sent + Duration::from_millis(290),
+        "the card said busy for {:?} after the sign reached the key",
+        touch_again.saturating_duration_since(sent)
+    );
 }

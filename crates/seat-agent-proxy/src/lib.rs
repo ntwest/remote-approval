@@ -1,13 +1,14 @@
 //! `seat-agent-proxy`: sits in front of the seat's dedicated `ssh-agent` on the socket SSH
 //! forwards. It passes identity listings through, records each connection's verified
-//! `session-bind`, and refuses every sign request except an `approval-msg` challenge. For a
-//! challenge it checks the seat is unlocked, takes the seat's turn and shows a card. Once the plugin
-//! reports the card on screen it passes the request to the dedicated agent: the touch is the
-//! approval, and Escape or a lock refuses. One sign reaches the dedicated agent at a time, so a
-//! late touch cannot sign a request that was given up on. A request that ends while its sign is
-//! still at the key restarts the dedicated agent, which ends that sign: the key stops blinking and
-//! the agent is free for the next request. Key listings are answered from the last good listing
-//! while the agent is busy at the key, since `ssh-agent` answers nothing else then.
+//! `session-bind`s, and refuses every sign request except an `approval-msg` challenge or an onward
+//! login tied to a verified host. For those it checks the seat is unlocked, takes the seat's turn
+//! and shows a card. Once the plugin reports the card on screen it passes the request to the
+//! dedicated agent: the touch is the approval, and Escape or a lock refuses. One sign reaches the
+//! dedicated agent at a time, so a late touch cannot sign a request that was given up on. A
+//! request that ends while its sign is still at the key leaves that sign to the key: its answer
+//! is thrown away, and when it comes (the release touch, or the key's own timeout) the "still
+//! waiting" notice closes. Key listings are answered from the last good listing while the agent
+//! is busy at the key, since `ssh-agent` answers nothing else then.
 
 mod binds;
 mod card;
@@ -40,15 +41,17 @@ pub struct Limits {
     pub total: usize,
     /// Seconds a card waits for an answer.
     pub card_secs: u64,
-    /// Seconds the dedicated agent may take to sign (wait for the touch), never past the card.
+    /// Seconds a sign is tried for while its card is up; the card ends first.
     pub sign_secs: u64,
     /// Forwarded connections served at once. Past this a new connection is closed at once, so
     /// anything on B that reaches the socket cannot start threads without limit.
     pub connections: usize,
     /// Seconds a new connection may take to send its first message.
     pub hello_secs: u64,
-    /// Seconds a sign whose request has ended may keep the agent, waiting for the key's release
-    /// touch or its own timeout, before the proxy restarts the agent as stuck.
+    /// Seconds from a sign's start (or `sign_secs`, if longer) after which a sign that has not
+    /// come back gets the agent restarted as stuck. Longer than the key's own wait, so a sign
+    /// whose request ended is heard when the key lets go; longer than a card, so a live card's
+    /// sign is never restarted under it.
     pub held_secs: u64,
 }
 

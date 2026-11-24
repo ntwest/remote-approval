@@ -131,24 +131,26 @@ pub(crate) fn ask_key(state: &Arc<State>, msg: &[u8], deadline: Instant) -> KeyA
             },
             Ok,
         );
+        // This request's sign has the turn: whatever held the key has let go.
+        busy_there.store(false, Ordering::SeqCst);
         let sign_deadline =
             deadline.min(Instant::now() + Duration::from_secs(signer_state.limits.sign_secs));
         // A key still waiting out an abandoned sign refuses a new one at once, without asking
         // for a touch. Such a quick refusal is tried again while the card is up.
         let mut last = vec![wire::FAILURE];
         loop {
-            // Never while the proxy restarts the agent.
-            while signer_state.signer.resetting.load(Ordering::SeqCst)
-                && !ended_there.load(Ordering::SeqCst)
-                && Instant::now() < sign_deadline
-            {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            // Marked before the check, so a request that ends after the check sees it at the
-            // key, and only while a sign is really with the agent.
-            at_key_there.store(true, Ordering::SeqCst);
-            if ended_there.load(Ordering::SeqCst) || Instant::now() >= sign_deadline {
-                at_key_there.store(false, Ordering::SeqCst);
+            // A restart of the agent runs only while holding the signing turn, which this
+            // thread has, so no sign can reach the agent during one.
+            //
+            // Marked at the key under `key_held`'s lock, after checking the request has not
+            // ended: `hold_key` takes the same lock, so it sees a sign at the key only if the
+            // sign really goes to the key.
+            let go_on = signer.key_held.lock().is_ok_and(|_held| {
+                let go = !ended_there.load(Ordering::SeqCst) && Instant::now() < sign_deadline;
+                at_key_there.store(go, Ordering::SeqCst);
+                go
+            });
+            if !go_on {
                 break;
             }
             let started = Instant::now();

@@ -231,17 +231,16 @@ fn wait_for_key(
                 *answer.borrow_mut() = Some(a);
                 return false;
             }
-            let waiting = asked
-                .attempt_started
-                .lock()
-                .ok()
-                .and_then(|t| *t)
-                .is_some_and(|t| t.elapsed() >= AT_KEY_AFTER);
+            let at_key_since = asked.attempt_started.lock().ok().and_then(|t| *t);
+            let waiting = at_key_since.is_some_and(|t| t.elapsed() >= AT_KEY_AFTER);
+            let busy = asked.key_busy.load(Ordering::SeqCst);
             let next = match showing {
-                CardState::Busy if waiting => Some(CardState::Touch),
-                CardState::Touch if !waiting && asked.key_busy.load(Ordering::SeqCst) => {
-                    Some(CardState::Busy)
+                // Waiting at the key long enough to be asking for the touch; or behind a held
+                // key that has let go, with this sign now at the key.
+                CardState::Busy if waiting || (!busy && at_key_since.is_some()) => {
+                    Some(CardState::Touch)
                 }
+                CardState::Touch if !waiting && busy => Some(CardState::Busy),
                 _ => None,
             };
             switch.set(next);
