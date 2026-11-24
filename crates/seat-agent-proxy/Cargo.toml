@@ -6,6 +6,9 @@ version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+testkit = ["dep:trust"]
+
 [dependencies]
 ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
 journal = { path = "../journal" }
@@ -16,10 +19,16 @@ approval-msg = { path = "../approval-msg" }
 card-client = { path = "../card-client" }
 classify = { path = "../classify" }
 rustix = { version = "1", features = ["net", "process"] }
+fido = { path = "../fido" }
+machine-config = { path = "../machine-config" }
+sha2 = "0.10"
+trust = { path = "../trust", features = ["testkit"], optional = true }
 
 [dev-dependencies]
 classify = { path = "../classify", features = ["testkit"] }
 ed25519-dalek = "3"
+seat-agent-proxy = { path = ".", features = ["testkit"] }
+signature = "2"
 serde_json = "1.0.154"
 ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
 tempfile = "3.27.0"

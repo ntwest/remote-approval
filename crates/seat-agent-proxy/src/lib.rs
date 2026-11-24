@@ -10,12 +10,18 @@
 //! waiting" notice closes. Key listings are answered from the last good listing while the agent
 //! is busy at the key, since `ssh-agent` answers nothing else then.
 
+pub mod auth;
 mod binds;
 mod card;
 mod conn;
+pub mod keyops;
+pub mod keys;
 mod lock;
 mod queue;
 mod signer;
+pub mod sksig;
+#[cfg(feature = "testkit")]
+pub mod testkit;
 
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;

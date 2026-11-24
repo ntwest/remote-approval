@@ -1,0 +1,276 @@
+//! The signing core against the fake authenticator: signature format, one sign per device,
+//! cancel, a key that ignores cancel, PIN failures and the key store. No real key is touched.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use fido::{FidoError, PinBuf};
+use machine_config::{KeyEntry, Purposes, SeatConfig};
+use seat_agent_proxy::auth::Authenticator;
+use seat_agent_proxy::keyops::KeyOps;
+use seat_agent_proxy::keys::load_keys;
+use seat_agent_proxy::sksig::sk_signature;
+use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled};
+use signature::Verifier;
+use ssh_key::private::{Ed25519Keypair, KeypairData};
+use ssh_key::{LineEnding, PrivateKey};
+use trust::testkit::SoftSkKey;
+
+const DEV: &str = "/dev/fake-key-0";
+
+/// A throwaway `ssh-keygen -t ed25519 -N fixture-passphrase` key: an encrypted key file.
+const ENCRYPTED: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABDtqYguhA
+1tq/m8HOsqkinIAAAAIAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIE/hA6mTbzkRImzv
+Qbkrbf0afMjGuhmYxS63XmWswrJkAAAAkA9IuOlyaJv/WgBmqXwnBeGR9UEJ6ImRbFEJLj
+WBNupLnt3RuibP/vG1WwkrD8kJn4+dePVxf0Wb0/YuluaqV7F6m5CIfwiYAZQ9DxuY/I+f
+Jyy+FVsQLwOqs3heFHTBlzpQI6Y9Xs5DgiB+5oOvWnlEi5KDnSgvTQMb+nIiHvgzZ/syfC
+0B2cLLNy0r8Rhl+A==
+-----END OPENSSH PRIVATE KEY-----
+";
+
+fn no_log(_: &str) {}
+
+/// A fake with one device holding `soft`, the key ops over it, and a count of notice clears.
+fn rig(soft: &SoftSkKey) -> (Arc<FakeAuthenticator>, KeyOps, Arc<AtomicUsize>) {
+    let fake = Arc::new(FakeAuthenticator::new());
+    fake.plug(DEV, std::slice::from_ref(soft));
+    let cleared = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&cleared);
+    let ops = KeyOps::new(
+        Arc::clone(&fake) as Arc<dyn Authenticator>,
+        no_log,
+        Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+    (fake, ops, cleared)
+}
+
+fn wait_until(what: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while !what() {
+        assert!(Instant::now() < until, "timed out waiting");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn pin(text: &[u8]) -> PinBuf {
+    let mut r = text;
+    PinBuf::from_reader(&mut r).expect("test PIN is 4 to 63 bytes")
+}
+
+fn verifies(soft: &SoftSkKey, data: &[u8], blob: &[u8]) -> bool {
+    let public = soft.public();
+    let sk = public.key_data().sk_ed25519().expect("soft key is sk");
+    let sig = ssh_key::Signature::try_from(blob).expect("signature blob decodes");
+    sk.verify(data, &sig).is_ok()
+}
+
+#[test]
+fn sk_signature_verifies_with_openssh_format() {
+    let soft = SoftSkKey::generate();
+    let data = b"userauth request";
+    let blob = soft.sign(data, 0x05);
+    let mut r = blob.as_slice();
+    assert_eq!(
+        agent_wire::take_string(&mut r),
+        Some(b"sk-ssh-ed25519@openssh.com".as_slice())
+    );
+    let sig: [u8; 64] = agent_wire::take_string(&mut r)
+        .and_then(|s| s.try_into().ok())
+        .expect("64-byte signature");
+    let (&flags, counter) = r.split_first().expect("flags byte");
+    let counter = u32::from_be_bytes(counter.try_into().expect("4-byte counter"));
+
+    let rebuilt = sk_signature(&sig, flags, counter);
+
+    assert_eq!(rebuilt, blob);
+    assert!(verifies(&soft, data, &rebuilt));
+    assert!(!verifies(&soft, b"other data", &rebuilt));
+}
+
+#[test]
+fn one_sign_per_device() {
+    let soft = SoftSkKey::generate();
+    let (fake, ops, _) = rig(&soft);
+    fake.set_touch_after(Duration::from_millis(150));
+    let key = enrolled(&soft, 0x01);
+    let started = Instant::now();
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| ops.sign(DEV, &key, b"first", None, &AtomicBool::new(false)));
+        let b = s.spawn(|| ops.sign(DEV, &key, b"second", None, &AtomicBool::new(false)));
+        (
+            a.join().expect("first sign thread"),
+            b.join().expect("second sign thread"),
+        )
+    });
+    assert!(verifies(&soft, b"first", &a.expect("first signs")));
+    assert!(verifies(&soft, b"second", &b.expect("second signs")));
+    assert_eq!(fake.max_concurrent(DEV), 1);
+    assert!(started.elapsed() >= Duration::from_millis(300));
+}
+
+#[test]
+fn cancel_ends_a_waiting_sign() {
+    let soft = SoftSkKey::generate();
+    let (fake, ops, _) = rig(&soft);
+    fake.set_touch_after(Duration::from_secs(30));
+    let key = enrolled(&soft, 0x01);
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let sign = s.spawn(|| ops.sign(DEV, &key, b"data", None, &ended));
+        wait_until(|| fake.signing(DEV));
+        let cancelled_at = Instant::now();
+        ended.store(true, Ordering::SeqCst);
+        assert_eq!(sign.join().expect("sign thread"), Err(FidoError::Cancelled));
+        assert!(cancelled_at.elapsed() < Duration::from_secs(2));
+    });
+}
+
+#[test]
+fn an_ended_request_never_reaches_the_key() {
+    let soft = SoftSkKey::generate();
+    let (fake, ops, _) = rig(&soft);
+    let key = enrolled(&soft, 0x01);
+    let ended = AtomicBool::new(true);
+    assert_eq!(
+        ops.sign(DEV, &key, b"data", None, &ended),
+        Err(FidoError::Cancelled)
+    );
+    assert_eq!(fake.signs(DEV), 0);
+}
+
+#[test]
+fn a_key_that_ignores_cancel_is_held() {
+    let soft = SoftSkKey::generate();
+    let (fake, ops, cleared) = rig(&soft);
+    fake.set_touch_after(Duration::from_millis(400));
+    fake.set_ignores_cancel(true);
+    let key = enrolled(&soft, 0x01);
+    let ended_a = AtomicBool::new(false);
+    let ended_b = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let a = s.spawn(|| ops.sign(DEV, &key, b"a", None, &ended_a));
+        wait_until(|| fake.signing(DEV));
+        ended_a.store(true, Ordering::SeqCst);
+        assert!(ops.hold_key(DEV, "/usr/bin/true A", &ended_a));
+        assert!(!ops.hold_key(DEV, "/usr/bin/true X", &AtomicBool::new(true)));
+
+        let b = s.spawn(|| ops.sign(DEV, &key, b"b", None, &ended_b));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(fake.signs(DEV), 1, "the next sign waits for the held key");
+        assert_eq!(
+            ops.held_by(Instant::now()),
+            Some("/usr/bin/true A".to_owned())
+        );
+
+        // The key ignored the cancel and signed, but an ended request gets no signature.
+        assert_eq!(a.join().expect("sign a"), Err(FidoError::Cancelled));
+        let b = b
+            .join()
+            .expect("sign b")
+            .expect("b signs once the key lets go");
+        assert!(verifies(&soft, b"b", &b));
+    });
+    assert_eq!(ops.held_by(Instant::now()), None);
+    assert!(cleared.load(Ordering::SeqCst) >= 1, "the notice closed");
+}
+
+#[test]
+fn wrong_pin_reports_tries() {
+    let soft = SoftSkKey::generate();
+    let (fake, ops, _) = rig(&soft);
+    let key = enrolled(&soft, 0x05);
+    let ended = AtomicBool::new(false);
+    assert_eq!(fake.retries(DEV), Ok(8));
+    assert_eq!(
+        ops.sign(DEV, &key, b"data", None, &ended),
+        Err(FidoError::PinRequired)
+    );
+    assert_eq!(
+        ops.sign(DEV, &key, b"data", Some(&pin(b"0000")), &ended),
+        Err(FidoError::PinInvalid)
+    );
+    assert_eq!(fake.retries(DEV), Ok(7));
+    let blob = ops
+        .sign(DEV, &key, b"data", Some(&pin(b"1234")), &ended)
+        .expect("right PIN signs");
+    assert!(verifies(&soft, b"data", &blob));
+    assert_eq!(fake.retries(DEV), Ok(8));
+}
+
+#[test]
+fn needs_pin_from_flags() {
+    let soft = SoftSkKey::generate();
+    assert!(!enrolled(&soft, 0x01).needs_pin());
+    assert!(enrolled(&soft, 0x05).needs_pin());
+    assert!(enrolled(&soft, 0x04).needs_pin());
+}
+
+fn seat_with(file: &Path) -> SeatConfig {
+    SeatConfig {
+        keys: vec![KeyEntry {
+            file: file.to_owned(),
+            purposes: Purposes {
+                login: false,
+                approval: true,
+            },
+            logins: vec![],
+        }],
+        hosts: vec![],
+    }
+}
+
+#[test]
+fn load_keys_refuses_encrypted_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("id_encrypted");
+    std::fs::write(&file, ENCRYPTED).expect("write fixture");
+    let err = load_keys(&seat_with(&file)).expect_err("encrypted file refused");
+    assert!(err.contains(&file.display().to_string()), "{err}");
+    assert!(err.contains("encrypted"), "{err}");
+}
+
+#[test]
+fn load_keys_refuses_a_plain_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("id_ed25519");
+    let plain = PrivateKey::new(
+        KeypairData::Ed25519(Ed25519Keypair::from_seed(&[7; 32])),
+        "",
+    )
+    .expect("plain key");
+    plain
+        .write_openssh_file(&file, LineEnding::LF)
+        .expect("write key");
+    let err = load_keys(&seat_with(&file)).expect_err("plain key refused");
+    assert!(err.contains(&file.display().to_string()), "{err}");
+}
+
+#[test]
+fn load_keys_reads_an_sk_handle() {
+    let soft = SoftSkKey::generate();
+    let public = soft.public();
+    let sk_public = public.key_data().sk_ed25519().expect("sk").clone();
+    let pair = ssh_key::private::SkEd25519::new(sk_public, 0x05, vec![1, 2, 3]).expect("pair");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("id_ed25519_sk");
+    PrivateKey::new(KeypairData::SkEd25519(pair), "")
+        .expect("sk key")
+        .write_openssh_file(&file, LineEnding::LF)
+        .expect("write key");
+
+    let keys = load_keys(&seat_with(&file)).expect("sk handle loads");
+
+    let [key] = keys.as_slice() else {
+        panic!("one key, got {}", keys.len())
+    };
+    assert_eq!(key.public, public);
+    assert_eq!(key.handle, [1, 2, 3]);
+    assert_eq!(key.application, "ssh:");
+    assert_eq!(key.flags, 0x05);
+    assert!(key.purposes.approval && !key.purposes.login);
+}

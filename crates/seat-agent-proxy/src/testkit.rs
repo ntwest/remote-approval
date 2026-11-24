@@ -1,0 +1,264 @@
+//! A fake [`Authenticator`] backed by software keys, so tests never touch a security key.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use fido::{FidoError, PinBuf};
+use machine_config::Purposes;
+use trust::testkit::SoftSkKey;
+
+use crate::auth::Authenticator;
+use crate::keys::{EnrolledKey, USER_PRESENCE, USER_VERIFICATION};
+
+/// PIN tries a fresh key has.
+const FULL_RETRIES: u32 = 8;
+
+/// libfido2's code for a device that stopped answering, as when it is unplugged mid-sign.
+const FIDO_ERR_RX: i32 = -2;
+
+/// An enrolled key for `soft`, allowed for logins and approvals, with no logins listed.
+#[must_use]
+pub fn enrolled(soft: &SoftSkKey, flags: u8) -> EnrolledKey {
+    let public = soft.public();
+    // The fake finds keys by public key; the handle only has to be some credential id.
+    let (application, handle) = public.key_data().sk_ed25519().map_or_else(
+        || ("ssh:".to_owned(), Vec::new()),
+        |sk| (sk.application().to_owned(), sk.public_key().0.to_vec()),
+    );
+    EnrolledKey {
+        public,
+        handle,
+        application,
+        flags,
+        purposes: Purposes {
+            login: true,
+            approval: true,
+        },
+        logins: Vec::new(),
+    }
+}
+
+struct FakeDevice {
+    keys: Vec<SoftSkKey>,
+    retries: u32,
+    in_flight: usize,
+    max_in_flight: usize,
+    signs: usize,
+    cancel: bool,
+}
+
+struct Settings {
+    devices: HashMap<String, FakeDevice>,
+    touch_after: Duration,
+    pin: Option<String>,
+    ignores_cancel: bool,
+}
+
+/// Plugged devices holding software keys. Defaults: touched after 50 ms, PIN `1234`, eight
+/// PIN tries, and cancel obeyed.
+pub struct FakeAuthenticator {
+    settings: Mutex<Settings>,
+}
+
+impl Default for FakeAuthenticator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeAuthenticator {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            settings: Mutex::new(Settings {
+                devices: HashMap::new(),
+                touch_after: Duration::from_millis(50),
+                pin: Some("1234".to_owned()),
+                ignores_cancel: false,
+            }),
+        }
+    }
+
+    fn settings(&self) -> MutexGuard<'_, Settings> {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Plugs in a device at `dev` holding `keys`.
+    pub fn plug(&self, dev: &str, keys: &[SoftSkKey]) {
+        let device = FakeDevice {
+            keys: keys.to_vec(),
+            retries: FULL_RETRIES,
+            in_flight: 0,
+            max_in_flight: 0,
+            signs: 0,
+            cancel: false,
+        };
+        self.settings().devices.insert(dev.to_owned(), device);
+    }
+
+    /// Unplugs `dev`; a sign in flight there fails.
+    pub fn unplug(&self, dev: &str) {
+        self.settings().devices.remove(dev);
+    }
+
+    pub fn set_touch_after(&self, after: Duration) {
+        self.settings().touch_after = after;
+    }
+
+    /// The PIN every device has, or `None` for no PIN set.
+    pub fn set_pin(&self, pin: Option<&str>) {
+        self.settings().pin = pin.map(str::to_owned);
+    }
+
+    pub fn set_retries(&self, dev: &str, retries: u32) {
+        if let Some(d) = self.settings().devices.get_mut(dev) {
+            d.retries = retries;
+        }
+    }
+
+    /// A key that keeps waiting for its touch after a cancel.
+    pub fn set_ignores_cancel(&self, ignores: bool) {
+        self.settings().ignores_cancel = ignores;
+    }
+
+    /// Whether a sign is at `dev` now.
+    #[must_use]
+    pub fn signing(&self, dev: &str) -> bool {
+        self.settings()
+            .devices
+            .get(dev)
+            .is_some_and(|d| d.in_flight > 0)
+    }
+
+    /// The most signs that were ever at `dev` at once.
+    #[must_use]
+    pub fn max_concurrent(&self, dev: &str) -> usize {
+        self.settings()
+            .devices
+            .get(dev)
+            .map_or(0, |d| d.max_in_flight)
+    }
+
+    /// How many signs reached `dev`.
+    #[must_use]
+    pub fn signs(&self, dev: &str) -> usize {
+        self.settings().devices.get(dev).map_or(0, |d| d.signs)
+    }
+
+    /// Checks the PIN for `key` on `dev` as a key does; the key's software twin if it may sign.
+    fn admit(
+        &self,
+        dev: &str,
+        key: &EnrolledKey,
+        pin: Option<&PinBuf>,
+    ) -> Result<SoftSkKey, FidoError> {
+        let mut s = self.settings();
+        let Settings {
+            devices,
+            pin: expected,
+            ..
+        } = &mut *s;
+        let d = devices.get_mut(dev).ok_or(FidoError::Other(FIDO_ERR_RX))?;
+        let soft = d
+            .keys
+            .iter()
+            .find(|k| k.public() == key.public)
+            .ok_or(FidoError::NoCredential)?
+            .clone();
+        if key.needs_pin() {
+            let expected = expected.as_deref().ok_or(FidoError::PinNotSet)?;
+            let given = pin.ok_or(FidoError::PinRequired)?;
+            if d.retries == 0 {
+                return Err(FidoError::PinBlocked);
+            }
+            if given.expose() != expected.as_bytes() {
+                d.retries -= 1;
+                return Err(if d.retries == 0 {
+                    FidoError::PinBlocked
+                } else {
+                    FidoError::PinInvalid
+                });
+            }
+            d.retries = FULL_RETRIES;
+        }
+        d.signs += 1;
+        d.in_flight += 1;
+        d.max_in_flight = d.max_in_flight.max(d.in_flight);
+        d.cancel = false;
+        Ok(soft)
+    }
+
+    /// Waits for the touch, or a cancel the key obeys, or the device going away.
+    fn touch(&self, dev: &str) -> Result<(), FidoError> {
+        let started = Instant::now();
+        loop {
+            {
+                let s = self.settings();
+                let d = s.devices.get(dev).ok_or(FidoError::Other(FIDO_ERR_RX))?;
+                if d.cancel && !s.ignores_cancel {
+                    return Err(FidoError::Cancelled);
+                }
+                if started.elapsed() >= s.touch_after {
+                    return Ok(());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Authenticator for FakeAuthenticator {
+    fn devices(&self) -> Vec<String> {
+        let mut devs: Vec<String> = self.settings().devices.keys().cloned().collect();
+        devs.sort();
+        devs
+    }
+
+    fn holds(&self, dev: &str, key: &EnrolledKey) -> Result<bool, FidoError> {
+        let s = self.settings();
+        let d = s.devices.get(dev).ok_or(FidoError::Other(FIDO_ERR_RX))?;
+        Ok(d.keys.iter().any(|k| k.public() == key.public))
+    }
+
+    fn retries(&self, dev: &str) -> Result<u32, FidoError> {
+        let s = self.settings();
+        s.devices
+            .get(dev)
+            .map(|d| d.retries)
+            .ok_or(FidoError::Other(FIDO_ERR_RX))
+    }
+
+    fn sign(
+        &self,
+        dev: &str,
+        key: &EnrolledKey,
+        data: &[u8],
+        pin: Option<&PinBuf>,
+    ) -> Result<Vec<u8>, FidoError> {
+        let soft = self.admit(dev, key, pin)?;
+        let touched = if key.needs_touch() {
+            self.touch(dev)
+        } else {
+            Ok(())
+        };
+        if let Some(d) = self.settings().devices.get_mut(dev) {
+            d.in_flight -= 1;
+            d.cancel = false;
+        }
+        touched?;
+        let mut flags = key.flags & USER_PRESENCE;
+        if pin.is_some() && key.needs_pin() {
+            flags |= USER_VERIFICATION;
+        }
+        Ok(soft.sign(data, flags))
+    }
+
+    fn cancel(&self, dev: &str) {
+        if let Some(d) = self.settings().devices.get_mut(dev)
+            && d.in_flight > 0
+        {
+            d.cancel = true;
+        }
+    }
+}

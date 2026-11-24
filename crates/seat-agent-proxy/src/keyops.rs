@@ -1,0 +1,183 @@
+//! Signing on the security keys: one sign per device at a time, cancelled when its request
+//! ends, and the key that keeps waiting after a cancel tracked as held.
+//!
+//! A cancelled sign normally returns at once. A key that ignores the cancel keeps waiting for
+//! its touch, and only that sign coming back says when the key lets go (the touch, or the key's
+//! own timeout). Its answer is thrown away. The next sign on that device waits behind it, and
+//! its card says the key is held meanwhile.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use fido::{FidoError, PinBuf};
+
+use crate::auth::Authenticator;
+use crate::keys::EnrolledKey;
+
+/// How often a sign at the key, or one waiting for its device, checks whether its request ended.
+const POLL: Duration = Duration::from_millis(20);
+
+/// How often an ended sign's cancel is sent again, in case the first one came before the
+/// device was open.
+const CANCEL_AGAIN: Duration = Duration::from_millis(250);
+
+/// A cancelled request the key is still waiting out.
+struct Held {
+    dev: String,
+    command: String,
+    until: Instant,
+}
+
+/// The signing core, shared by every connection.
+pub struct KeyOps {
+    auth: Arc<dyn Authenticator>,
+    log: fn(&str),
+    /// Closes the "still waiting" notice, if it is up.
+    clear_notice: Arc<dyn Fn() + Send + Sync>,
+    /// Each device with a sign at the key, and that sign's `ended` flag, by address. The flag
+    /// outlives the entry, so no other flag can share its address while the entry exists.
+    at_key: Mutex<HashMap<String, usize>>,
+    /// Signalled whenever a device's sign returns.
+    device_free: Condvar,
+    held: Mutex<Option<Held>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn address(flag: &AtomicBool) -> usize {
+    std::ptr::from_ref(flag).addr()
+}
+
+impl KeyOps {
+    #[must_use]
+    pub fn new(
+        auth: Arc<dyn Authenticator>,
+        log: fn(&str),
+        clear_notice: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self {
+            auth,
+            log,
+            clear_notice,
+            at_key: Mutex::new(HashMap::new()),
+            device_free: Condvar::new(),
+            held: Mutex::new(None),
+        }
+    }
+
+    /// Signs `data` with `key` on `dev` once no other sign is there. Setting `ended` ends the
+    /// request: a sign still waiting for the device never reaches it, and one at the key is
+    /// cancelled. An ended request gets no signature, even from a key that signed anyway.
+    ///
+    /// # Errors
+    /// [`FidoError::Cancelled`] once `ended` is set, or the key's error.
+    pub fn sign(
+        &self,
+        dev: &str,
+        key: &EnrolledKey,
+        data: &[u8],
+        pin: Option<&PinBuf>,
+        ended: &AtomicBool,
+    ) -> Result<Vec<u8>, FidoError> {
+        {
+            let mut at_key = lock(&self.at_key);
+            loop {
+                if ended.load(Ordering::SeqCst) {
+                    return Err(FidoError::Cancelled);
+                }
+                if !at_key.contains_key(dev) {
+                    at_key.insert(dev.to_owned(), address(ended));
+                    break;
+                }
+                at_key = self
+                    .device_free
+                    .wait_timeout(at_key, POLL)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
+        let signed = self.sign_until_ended(dev, key, data, pin, ended);
+        self.let_go(dev, ended);
+        if ended.load(Ordering::SeqCst) {
+            return Err(FidoError::Cancelled);
+        }
+        signed
+    }
+
+    /// The sign itself, with a watcher that cancels it when `ended` is set.
+    fn sign_until_ended(
+        &self,
+        dev: &str,
+        key: &EnrolledKey,
+        data: &[u8],
+        pin: Option<&PinBuf>,
+        ended: &AtomicBool,
+    ) -> Result<Vec<u8>, FidoError> {
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            let watcher = s.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    if ended.load(Ordering::SeqCst) {
+                        self.auth.cancel(dev);
+                        std::thread::park_timeout(CANCEL_AGAIN);
+                    } else {
+                        std::thread::park_timeout(POLL);
+                    }
+                }
+            });
+            let signed = self.auth.sign(dev, key, data, pin);
+            done.store(true, Ordering::SeqCst);
+            watcher.thread().unpark();
+            signed
+        })
+    }
+
+    /// A sign came back: the device is free. If its request had ended, the key has let go of
+    /// the cancelled touch, so the "still waiting" notice closes. Under `at_key`'s lock, so it
+    /// cannot cross [`KeyOps::hold_key`].
+    fn let_go(&self, dev: &str, ended: &AtomicBool) {
+        let mut at_key = lock(&self.at_key);
+        at_key.remove(dev);
+        self.device_free.notify_all();
+        let mut held = lock(&self.held);
+        if ended.load(Ordering::SeqCst) && held.as_ref().is_some_and(|h| h.dev == dev) {
+            *held = None;
+            (self.log)("the key let go of the cancelled sign");
+            (self.clear_notice)();
+        }
+    }
+
+    /// The request whose `ended` flag this is has ended: if its sign is still at the key on
+    /// `dev`, note that `command` holds the key, and return `true` so the caller tells the owner.
+    pub fn hold_key(&self, dev: &str, command: &str, ended: &AtomicBool) -> bool {
+        let at_key = lock(&self.at_key);
+        if at_key.get(dev) != Some(&address(ended)) {
+            return false;
+        }
+        *lock(&self.held) = Some(Held {
+            dev: dev.to_owned(),
+            command: command.to_owned(),
+            until: Instant::now() + crate::KEY_WAIT,
+        });
+        true
+    }
+
+    /// The cancelled request a key is still waiting out at `now`, until its wait is over.
+    #[must_use]
+    pub fn held_by(&self, now: Instant) -> Option<String> {
+        lock(&self.held)
+            .as_ref()
+            .filter(|h| now < h.until)
+            .map(|h| h.command.clone())
+    }
+
+    /// A request was signed: the key is free and any still-waiting notice is out of date.
+    pub fn note_signed(&self) {
+        *lock(&self.held) = None;
+        (self.clear_notice)();
+    }
+}

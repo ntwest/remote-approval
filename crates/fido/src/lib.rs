@@ -88,6 +88,13 @@ fn init() {
 pub struct DevicePath(String);
 
 impl DevicePath {
+    /// The device at `path`, as an earlier [`devices`] call named it. Opening a path that is no
+    /// security key fails in [`Device::open`].
+    #[must_use]
+    pub fn new(path: &str) -> Self {
+        Self(path.to_owned())
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
