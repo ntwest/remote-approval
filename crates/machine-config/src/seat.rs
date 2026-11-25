@@ -145,9 +145,17 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// Free text: 1 to [`MAX_TEXT_LEN`] printable characters, none a control character.
+/// Free text: 1 to [`MAX_TEXT_LEN`] printable characters, none a control character, bidirectional
+/// control or invisible format character, which could hide or reorder what a card shows.
 fn valid_text(text: &str) -> bool {
-    (1..=MAX_TEXT_LEN).contains(&text.chars().count()) && !text.chars().any(char::is_control)
+    (1..=MAX_TEXT_LEN).contains(&text.chars().count())
+        && !text.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    u32::from(c),
+                    0x061c | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2069 | 0xfeff
+                )
+        })
 }
 
 fn check_security_key(raw: &RawSecurityKey) -> Result<SecurityKey, ConfigError> {

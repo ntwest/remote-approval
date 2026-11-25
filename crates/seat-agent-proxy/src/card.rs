@@ -195,8 +195,9 @@ fn login_card(
     Card {
         title: format!("Log in to {name} as {}", l.user),
         subtitle,
-        // A local caller's own command line, as reported; else the command this login implies.
+        // A verified local caller's own command line, as reported; else the command this login implies.
         command: caller
+            .filter(|c| c.verified)
             .and_then(|c| c.command.clone())
             .unwrap_or_else(|| format!("ssh {}@{name}", l.user)),
         state: CardState::Touch,

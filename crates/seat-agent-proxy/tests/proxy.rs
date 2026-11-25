@@ -1253,6 +1253,8 @@ fn payload_carries_key_name_only_with_on() {
     assert_eq!(on["keyName"], "ntw-nano-a", "{on}");
     let off = login_card_on(None);
     assert!(off.get("keyName").is_none(), "{off}");
+    // A forwarded request never shows a caller's command line.
+    assert_eq!(on["command"], "ssh ntw@laptop", "{on}");
 }
 
 #[test]

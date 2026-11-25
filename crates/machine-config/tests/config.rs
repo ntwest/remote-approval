@@ -98,9 +98,31 @@ fn bad_security_key_text_is_refused() {
     }
     let text = "x".repeat(65);
     for field in ["maker", "model"] {
-        for bad in [text.as_str(), "tab\there", "new\nline", ""] {
+        for bad in [
+            text.as_str(),
+            "tab\there",
+            "new\nline",
+            "",
+            "bidi\u{202e}override",
+            "isolate\u{2066}x",
+            "zero\u{200b}width",
+            "mark\u{200f}",
+            "bom\u{feff}",
+        ] {
+            // A TOML basic string, every character past plain ASCII written as \uXXXX.
+            let value: String = bad
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_graphic() || c == ' ' {
+                        c.to_string()
+                    } else {
+                        format!("\\u{:04X}", u32::from(c))
+                    }
+                })
+                .collect();
+            let value = format!("\"{value}\"");
             let e = seat_err(&format!(
-                "[[security_key]]\nname = \"n\"\n{field} = {bad:?}\n"
+                "[[security_key]]\nname = \"n\"\n{field} = {value}\n"
             ));
             assert!(
                 e.contains("\"n\"") && e.contains(field),

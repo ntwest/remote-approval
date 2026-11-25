@@ -380,6 +380,45 @@ fn local_login_card_shows_the_callers_ssh_command_line() {
     );
 }
 
+fn caller_command_line_with_control_chars_is_escaped() {
+    let r = rig(&this_exe());
+    let p = peer(&r, &["laptop", "echo", "a\nb", "\u{1b}[0m"]);
+    let reply = send(&p, &plain_login(&r.touch, "ntw"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed");
+    let card = first_card(&r);
+    assert_eq!(
+        card["command"], "ssh laptop echo a\\x0ab \\x1b[0m",
+        "{card}"
+    );
+}
+
+fn huge_caller_argv_is_capped_and_the_pin_fetch_still_fits() {
+    let r = rig(&this_exe());
+    let big = "x".repeat(100_000);
+    let p = peer(&r, &["laptop", "echo", &big]);
+    let reply = send(&p, &plain_login(&r.touch, "ntw"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed");
+    let card = first_card(&r);
+    let command = card["command"].as_str().expect("command");
+    assert!(command.ends_with("more characters"), "{command}");
+    assert!(command.len() < 1024, "{}", command.len());
+    // The PIN card's text is this card's text, fetched through card-pin's 64 KiB limit.
+    assert!(
+        card.to_string().len() < 8 * 1024,
+        "{}",
+        card.to_string().len()
+    );
+}
+
+fn unverified_caller_command_line_is_not_shown() {
+    let r = rig(Path::new("/nonexistent/ssh"));
+    let p = peer(&r, &["laptop", "echo", "PRESS-ESCAPE-DO-NOT-TOUCH"]);
+    let reply = send(&p, &plain_login(&r.touch, "ntw"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed");
+    let card = first_card(&r);
+    assert_eq!(card["command"], "ssh ntw@laptop", "{card}");
+}
+
 fn two_local_logins_queue_not_refused() {
     // Default limits, a slow touch: the second login arrives while the first holds the key.
     let r = rig_with(&this_exe(), Limits::default(), Duration::from_millis(600));
@@ -597,7 +636,19 @@ fn main() {
         relay(&socket);
         return;
     }
-    let tests: [(&str, fn()); 12] = [
+    let tests: [(&str, fn()); 15] = [
+        (
+            "caller_command_line_with_control_chars_is_escaped",
+            caller_command_line_with_control_chars_is_escaped,
+        ),
+        (
+            "huge_caller_argv_is_capped_and_the_pin_fetch_still_fits",
+            huge_caller_argv_is_capped_and_the_pin_fetch_still_fits,
+        ),
+        (
+            "unverified_caller_command_line_is_not_shown",
+            unverified_caller_command_line_is_not_shown,
+        ),
         (
             "local_login_card_shows_the_callers_ssh_command_line",
             local_login_card_shows_the_callers_ssh_command_line,

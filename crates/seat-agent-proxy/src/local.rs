@@ -70,18 +70,25 @@ pub(crate) fn caller(stream: &UnixStream, ssh_exe: &Path) -> Caller {
     }
     c.verified = is_ssh && loader_free && !line.overridden;
     c.destination = line.host;
-    let words: Vec<&[u8]> = cmdline
-        .split(|&b| b == 0)
-        .filter(|a| !a.is_empty())
-        .collect();
-    c.command = (!words.is_empty()).then(|| {
-        words
-            .iter()
-            .map(|w| String::from_utf8_lossy(w))
-            .collect::<Vec<_>>()
-            .join(" ")
-    });
+    c.command = command_line(&cmdline);
     c
+}
+
+/// A process's `/proc/<pid>/cmdline` as one line: its NUL-separated arguments joined with single
+/// spaces, only the final terminator dropped so an empty argument stays. Cleaned and capped like
+/// every reported text, so a huge or hostile argv can neither hide text nor outgrow the card's
+/// fetched text. `None` when there is no command line.
+fn command_line(cmdline: &[u8]) -> Option<String> {
+    let body = cmdline.strip_suffix(&[0]).unwrap_or(cmdline);
+    if body.is_empty() {
+        return None;
+    }
+    let joined = body
+        .split(|&b| b == 0)
+        .map(String::from_utf8_lossy)
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(card_client::clean_text(&joined))
 }
 
 /// What an ssh command line says.
@@ -156,7 +163,20 @@ fn host_of(destination: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{SshLine, host_of, parse};
+    use super::{SshLine, command_line, host_of, parse};
+
+    #[test]
+    fn the_command_line_keeps_empty_arguments_and_drops_only_the_trailing_one() {
+        assert_eq!(command_line(b"ssh\0\0x\0").as_deref(), Some("ssh  x"));
+        assert_eq!(command_line(b"ssh\0h").as_deref(), Some("ssh h"));
+        assert_eq!(command_line(b"ssh\0h\0\0").as_deref(), Some("ssh h "));
+    }
+
+    #[test]
+    fn an_unreadable_command_line_gives_none() {
+        assert_eq!(command_line(b""), None);
+        assert_eq!(command_line(b"\0"), None);
+    }
 
     fn line(args: &[&str]) -> SshLine {
         parse(&args.iter().map(|&a| a.to_owned()).collect::<Vec<_>>())

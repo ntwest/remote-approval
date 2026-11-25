@@ -866,7 +866,7 @@ fn peer_description(stream: &UnixStream) -> String {
     if text.is_empty() {
         format!("pid {pid}")
     } else {
-        format!("{} (pid {pid})", text.join(" "))
+        format!("{} (pid {pid})", card_client::clean_text(&text.join(" ")))
     }
 }
 
