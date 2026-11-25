@@ -26,6 +26,9 @@ pub struct Caller {
     pub verified: bool,
     /// The host its command line names, for a plain `publickey` login, which names none.
     pub destination: Option<String>,
+    /// Its whole command line as `/proc/<pid>/cmdline` gave it, arguments joined with single
+    /// spaces; `None` when that could not be read. Reported text, shown on the card cleaned.
+    pub command: Option<String>,
 }
 
 /// Who is on the other end of `stream`, where `ssh_exe` is the seat's ssh.
@@ -40,6 +43,7 @@ pub(crate) fn caller(stream: &UnixStream, ssh_exe: &Path) -> Caller {
         start: 0,
         verified: false,
         destination: None,
+        command: None,
     };
     let Ok(cred) = rustix::net::sockopt::socket_peercred(stream) else {
         return c;
@@ -66,6 +70,17 @@ pub(crate) fn caller(stream: &UnixStream, ssh_exe: &Path) -> Caller {
     }
     c.verified = is_ssh && loader_free && !line.overridden;
     c.destination = line.host;
+    let words: Vec<&[u8]> = cmdline
+        .split(|&b| b == 0)
+        .filter(|a| !a.is_empty())
+        .collect();
+    c.command = (!words.is_empty()).then(|| {
+        words
+            .iter()
+            .map(|w| String::from_utf8_lossy(w))
+            .collect::<Vec<_>>()
+            .join(" ")
+    });
     c
 }
 

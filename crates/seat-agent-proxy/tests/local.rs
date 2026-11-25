@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -244,6 +245,8 @@ fn peer_with(r: &Rig, args: &[&str], env: &[(&str, &str)]) -> Peer {
         }
     }
     let child = cmd
+        // As the seat's ssh is run: by the name `ssh`.
+        .arg0("ssh")
         .args(args)
         .envs(env.iter().copied())
         .env(PEER_SOCKET, &r.socket)
@@ -352,6 +355,27 @@ fn verified_ssh_caller() {
             .as_str()
             .expect("text")
             .contains("unverified"),
+        "{card}"
+    );
+}
+
+fn local_login_card_shows_the_callers_ssh_command_line() {
+    let r = rig(&this_exe());
+    let p = peer(
+        &r,
+        &[
+            "-o",
+            "BatchMode=yes",
+            "laptop",
+            "echo",
+            "PRESS-ESCAPE-DO-NOT-TOUCH",
+        ],
+    );
+    let reply = send(&p, &plain_login(&r.touch, "ntw"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed");
+    let card = first_card(&r);
+    assert_eq!(
+        card["command"], "ssh -o BatchMode=yes laptop echo PRESS-ESCAPE-DO-NOT-TOUCH",
         "{card}"
     );
 }
@@ -573,7 +597,11 @@ fn main() {
         relay(&socket);
         return;
     }
-    let tests: [(&str, fn()); 11] = [
+    let tests: [(&str, fn()); 12] = [
+        (
+            "local_login_card_shows_the_callers_ssh_command_line",
+            local_login_card_shows_the_callers_ssh_command_line,
+        ),
         (
             "two_local_logins_queue_not_refused",
             two_local_logins_queue_not_refused,

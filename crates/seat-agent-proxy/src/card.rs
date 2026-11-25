@@ -9,6 +9,7 @@ use machine_config::SecurityKey;
 
 use crate::KEY_TOUCH_SECS;
 use crate::conn::Front;
+use crate::local::Caller;
 
 /// What a connection asks the seat to sign, once classified and checked.
 pub(crate) enum Request {
@@ -74,11 +75,11 @@ pub(crate) fn build(
             key_name,
         },
         Request::Login(l, dest) => {
-            let local = match front {
+            let caller = match front {
                 Front::Forwarded => None,
-                Front::Local(c) => Some(c.verified),
+                Front::Local(c) => Some(c),
             };
-            login_card(l, dest, known, via, local, security_key, deadline_unix)
+            login_card(l, dest, known, via, caller, security_key, deadline_unix)
         }
     }
 }
@@ -103,10 +104,11 @@ fn login_card(
     dest: &Dest,
     known: &KnownHosts,
     via: &str,
-    local: Option<bool>,
+    caller: Option<&Caller>,
     security_key: Option<&SecurityKey>,
     deadline_unix: u64,
 ) -> Card {
+    let local = caller.map(|c| c.verified);
     let row = |label: &str, value: String, kind| Row {
         label: label.to_owned(),
         value,
@@ -193,7 +195,10 @@ fn login_card(
     Card {
         title: format!("Log in to {name} as {}", l.user),
         subtitle,
-        command: format!("ssh {}@{name}", l.user),
+        // A local caller's own command line, as reported; else the command this login implies.
+        command: caller
+            .and_then(|c| c.command.clone())
+            .unwrap_or_else(|| format!("ssh {}@{name}", l.user)),
         state: CardState::Touch,
         rows,
         deadline_unix,
