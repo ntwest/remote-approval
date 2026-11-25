@@ -74,10 +74,12 @@ struct Settings {
     touch_after: Duration,
     pin: Option<String>,
     ignores_cancel: bool,
-    /// Whether keys answer the PIN check; without it they say `Unsupported`.
+    /// Whether keys answer the PIN check; without it they say `CouldNotCheck`.
     credman: bool,
     /// How long a PIN check takes.
     check_delay: Duration,
+    /// An error every PIN check gives before it looks at the PIN, as a transport failure does.
+    check_error: Option<FidoError>,
     /// `"check_pin"` and `"sign"`, in the order they reached a key.
     calls: Vec<&'static str>,
 }
@@ -106,6 +108,7 @@ impl FakeAuthenticator {
                 ignores_cancel: false,
                 credman: true,
                 check_delay: Duration::ZERO,
+                check_error: None,
                 calls: Vec::new(),
             }),
         }
@@ -155,9 +158,14 @@ impl FakeAuthenticator {
     }
 
     /// Whether keys can check a PIN without a touch (the default); if not, they answer
-    /// [`FidoError::Unsupported`].
+    /// [`FidoError::CouldNotCheck`].
     pub fn set_credman(&self, credman: bool) {
         self.settings().credman = credman;
+    }
+
+    /// An error every PIN check gives at once, spending no try, or `None` for none.
+    pub fn set_check_error(&self, error: Option<FidoError>) {
+        self.settings().check_error = error;
     }
 
     /// How long a PIN check takes at the key.
@@ -316,6 +324,7 @@ impl Authenticator for FakeAuthenticator {
             devices,
             pin: expected,
             credman,
+            check_error,
             ..
         } = &mut *s;
         let d = devices.get_mut(dev).ok_or(FidoError::Other(FIDO_ERR_RX))?;
@@ -323,8 +332,11 @@ impl Authenticator for FakeAuthenticator {
         if d.in_flight > 0 {
             return Err(FidoError::Other(FIDO_ERR_RX));
         }
+        if let Some(e) = *check_error {
+            return Err(e);
+        }
         if !*credman {
-            return Err(FidoError::Unsupported);
+            return Err(FidoError::CouldNotCheck);
         }
         verify_pin(d, expected.as_deref(), pin)
     }

@@ -29,8 +29,10 @@ pub enum FidoError {
     PinRequired,
     Cancelled,
     Timeout,
-    /// The key has no credential management, so it cannot check a PIN without a touch.
-    Unsupported,
+    /// Only from [`Device::check_pin`]: the check could not be made (no credential management,
+    /// a permission the key refuses, a transport failure). It says nothing about the PIN; the
+    /// sign checks it again.
+    CouldNotCheck,
     Other(i32),
 }
 
@@ -46,7 +48,6 @@ impl FidoError {
             ffi::FIDO_ERR_PIN_NOT_SET => Self::PinNotSet,
             ffi::FIDO_ERR_PIN_REQUIRED => Self::PinRequired,
             ffi::FIDO_ERR_KEEPALIVE_CANCEL => Self::Cancelled,
-            ffi::FIDO_ERR_INVALID_COMMAND | ffi::FIDO_ERR_UNSUPPORTED_OPTION => Self::Unsupported,
             ffi::FIDO_ERR_USER_ACTION_TIMEOUT | ffi::FIDO_ERR_ACTION_TIMEOUT => Self::Timeout,
             other => Self::Other(other),
         }
@@ -64,7 +65,7 @@ impl fmt::Display for FidoError {
             Self::PinRequired => f.write_str("PIN required"),
             Self::Cancelled => f.write_str("cancelled"),
             Self::Timeout => f.write_str("timed out"),
-            Self::Unsupported => f.write_str("not supported by the key"),
+            Self::CouldNotCheck => f.write_str("the PIN could not be checked alone"),
             Self::Other(code) => write!(f, "libfido2 error {code}"),
         }
     }
@@ -169,6 +170,47 @@ pub struct Assertion {
     pub signature: Vec<u8>,
     pub flags: u8,
     pub counter: u32,
+}
+
+/// The error [`Device::check_pin`] gives for libfido2 return `code`: the PIN's own verdicts
+/// stay, and anything else that stops the check is [`FidoError::CouldNotCheck`].
+fn pin_check_error(code: c_int) -> FidoError {
+    match FidoError::from_code(code) {
+        FidoError::Timeout
+        | FidoError::Other(
+            ffi::FIDO_ERR_UNAUTHORIZED_PERM
+            | ffi::FIDO_ERR_PIN_AUTH_INVALID
+            | ffi::FIDO_ERR_NOT_ALLOWED
+            | ffi::FIDO_ERR_UNSUPPORTED_OPTION
+            | ffi::FIDO_ERR_INVALID_COMMAND
+            | ffi::FIDO_ERR_TIMEOUT
+            | ffi::FIDO_ERR_TX
+            | ffi::FIDO_ERR_RX
+            | ffi::FIDO_ERR_RX_NOT_CBOR
+            | ffi::FIDO_ERR_RX_INVALID_CBOR,
+        ) => FidoError::CouldNotCheck,
+        e => e,
+    }
+}
+
+/// Owns a `fido_cbor_info_t`.
+struct CborInfo(NonNull<ffi::FidoCborInfo>);
+
+impl CborInfo {
+    fn new() -> Result<Self, FidoError> {
+        // SAFETY: plain allocation call; a null result is handled below.
+        NonNull::new(unsafe { ffi::fido_cbor_info_new() })
+            .map(Self)
+            .ok_or(FidoError::Other(FIDO_ERR_INTERNAL))
+    }
+}
+
+impl Drop for CborInfo {
+    fn drop(&mut self) {
+        let mut raw = self.0.as_ptr();
+        // SAFETY: `raw` came from fido_cbor_info_new and is freed once, here.
+        unsafe { ffi::fido_cbor_info_free(&raw mut raw) };
+    }
 }
 
 /// Owns a `fido_credman_metadata_t`.
@@ -333,24 +375,64 @@ impl Device {
 
     /// Checks `pin` against the key with no touch, by reading the key's credential-management
     /// metadata, which the key allows only with a valid PIN token. A wrong PIN costs one try,
-    /// as at a sign.
+    /// as at a sign. This only spares the owner a misleading screen, since the sign checks the
+    /// PIN again, so it fails open: nothing is sent unless the key reports credential
+    /// management.
     ///
     /// # Errors
-    /// [`FidoError::PinInvalid`] and the other PIN errors as a sign gives them, and
-    /// [`FidoError::Unsupported`] for a key without credential management; the PIN is then
-    /// unchecked.
+    /// [`FidoError::PinInvalid`], [`FidoError::PinBlocked`], [`FidoError::PinAuthBlocked`],
+    /// [`FidoError::PinNotSet`], [`FidoError::PinRequired`] and [`FidoError::Cancelled`] as a
+    /// sign gives them. [`FidoError::CouldNotCheck`] for everything else that stops the check:
+    /// no credential management, a refused permission, a transport failure or a timeout. The
+    /// PIN is then unchecked, and no try was spent unless the key took the PIN.
     pub fn check_pin(&mut self, pin: &PinBuf) -> Result<(), FidoError> {
+        if !self.has_credman()? {
+            return Err(FidoError::CouldNotCheck);
+        }
         let metadata = CredmanMetadata::new()?;
         // SAFETY: the device is open and owned by `self`; `metadata` is the live object it
         // owns; the PIN is a NUL-terminated string (PinBuf's invariant) that outlives the call,
         // and libfido2 does not keep it.
-        check(unsafe {
+        let code = unsafe {
             ffi::fido_credman_get_dev_metadata(
                 self.handle.ptr.as_ptr(),
                 metadata.0.as_ptr(),
                 pin.as_c_ptr(),
             )
-        })
+        };
+        check(code).map_err(|_| pin_check_error(code))
+    }
+
+    /// Whether the key says its credential management works (`credMgmt`, or the older
+    /// `credentialMgmtPreview`), read from its `authenticatorGetInfo` with no PIN.
+    fn has_credman(&mut self) -> Result<bool, FidoError> {
+        let info = CborInfo::new()?;
+        let i = info.0.as_ptr();
+        // SAFETY: the device is open and owned by `self`; `i` is the live info `info` owns.
+        let code = unsafe { ffi::fido_dev_get_cbor_info(self.handle.ptr.as_ptr(), i) };
+        if code != FIDO_OK {
+            return Err(pin_check_error(code));
+        }
+        // SAFETY: `i` is live; the name and value arrays are owned by it, hold `len` entries
+        // each (libfido2 fills them together), and are read only inside this block, before
+        // `info` drops. A null array is checked before it is indexed.
+        unsafe {
+            let len = ffi::fido_cbor_info_options_len(i);
+            let names = ffi::fido_cbor_info_options_name_ptr(i);
+            let values = ffi::fido_cbor_info_options_value_ptr(i);
+            if names.is_null() || values.is_null() {
+                return Ok(false);
+            }
+            Ok((0..len).any(|n| {
+                let name = *names.add(n);
+                !name.is_null()
+                    && *values.add(n)
+                    && matches!(
+                        CStr::from_ptr(name).to_bytes(),
+                        b"credMgmt" | b"credentialMgmtPreview"
+                    )
+            }))
+        }
     }
 
     /// Sign `client_data_hash` with `cred`. Blocks until the key answers, the touch times out,
@@ -445,7 +527,7 @@ impl Canceller {
 
 #[cfg(test)]
 mod tests {
-    use super::{Canceller, Device, FidoError};
+    use super::{Canceller, Device, FidoError, pin_check_error};
 
     #[test]
     fn canceller_and_device_cross_threads() {
@@ -453,6 +535,26 @@ mod tests {
         fn send<T: Send>() {}
         send_clone::<Canceller>();
         send::<Device>();
+    }
+
+    #[test]
+    fn pin_check_errors_fail_open_except_pin_verdicts() {
+        for code in [
+            0x40, 0x33, 0x30, 0x2b, 0x01, 0x05, 0x2f, 0x3a, -1, -2, -3, -4,
+        ] {
+            assert_eq!(pin_check_error(code), FidoError::CouldNotCheck, "{code:#x}");
+        }
+        for (code, want) in [
+            (0x31, FidoError::PinInvalid),
+            (0x32, FidoError::PinBlocked),
+            (0x34, FidoError::PinAuthBlocked),
+            (0x35, FidoError::PinNotSet),
+            (0x36, FidoError::PinRequired),
+            (0x2d, FidoError::Cancelled),
+            (-9, FidoError::Other(-9)),
+        ] {
+            assert_eq!(pin_check_error(code), want, "{code:#x}");
+        }
     }
 
     #[test]
@@ -465,8 +567,6 @@ mod tests {
             (0x35, FidoError::PinNotSet),
             (0x36, FidoError::PinRequired),
             (0x2d, FidoError::Cancelled),
-            (0x01, FidoError::Unsupported),
-            (0x2b, FidoError::Unsupported),
             (0x2f, FidoError::Timeout),
             (0x3a, FidoError::Timeout),
             (-7, FidoError::Other(-7)),

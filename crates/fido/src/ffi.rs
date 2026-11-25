@@ -32,6 +32,13 @@ pub(crate) struct FidoCredmanMetadata {
     _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
 
+/// Opaque `fido_cbor_info_t`.
+#[repr(C)]
+pub(crate) struct FidoCborInfo {
+    _data: [u8; 0],
+    _marker: PhantomData<(*mut u8, PhantomPinned)>,
+}
+
 /// `fido_opt_t`, a C enum, so passed as `int`.
 pub(crate) type FidoOpt = c_int;
 pub(crate) const FIDO_OPT_OMIT: FidoOpt = 0;
@@ -39,6 +46,14 @@ pub(crate) const FIDO_OPT_FALSE: FidoOpt = 1;
 pub(crate) const FIDO_OPT_TRUE: FidoOpt = 2;
 
 pub(crate) const FIDO_OK: c_int = 0x00;
+pub(crate) const FIDO_ERR_TIMEOUT: c_int = 0x05;
+pub(crate) const FIDO_ERR_NOT_ALLOWED: c_int = 0x30;
+pub(crate) const FIDO_ERR_PIN_AUTH_INVALID: c_int = 0x33;
+pub(crate) const FIDO_ERR_UNAUTHORIZED_PERM: c_int = 0x40;
+pub(crate) const FIDO_ERR_TX: c_int = -1;
+pub(crate) const FIDO_ERR_RX: c_int = -2;
+pub(crate) const FIDO_ERR_RX_NOT_CBOR: c_int = -3;
+pub(crate) const FIDO_ERR_RX_INVALID_CBOR: c_int = -4;
 pub(crate) const FIDO_ERR_INVALID_COMMAND: c_int = 0x01;
 pub(crate) const FIDO_ERR_UNSUPPORTED_OPTION: c_int = 0x2b;
 pub(crate) const FIDO_ERR_KEEPALIVE_CANCEL: c_int = 0x2d;
@@ -107,4 +122,11 @@ unsafe extern "C" {
         metadata: *mut FidoCredmanMetadata,
         pin: *const c_char,
     ) -> c_int;
+
+    pub(crate) fn fido_cbor_info_new() -> *mut FidoCborInfo;
+    pub(crate) fn fido_cbor_info_free(info: *mut *mut FidoCborInfo);
+    pub(crate) fn fido_dev_get_cbor_info(dev: *mut FidoDev, info: *mut FidoCborInfo) -> c_int;
+    pub(crate) fn fido_cbor_info_options_len(info: *const FidoCborInfo) -> usize;
+    pub(crate) fn fido_cbor_info_options_name_ptr(info: *const FidoCborInfo) -> *mut *mut c_char;
+    pub(crate) fn fido_cbor_info_options_value_ptr(info: *const FidoCborInfo) -> *const bool;
 }

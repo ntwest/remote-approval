@@ -600,6 +600,7 @@ fn check_pin(
 ) -> Result<PinBuf, CheckEnd> {
     let (tx, answer) = mpsc::channel();
     let ended = Arc::new(AtomicBool::new(false));
+    let dev_name = dev.to_owned();
     let (s, dev, ended_there) = (Arc::clone(state), dev.to_owned(), Arc::clone(&ended));
     std::thread::spawn(move || {
         let checked = s.keyops.check_pin(&dev, &pin, &ended_there);
@@ -607,16 +608,32 @@ fn check_pin(
         let _ = tx.send((checked, pin));
     });
     let got = RefCell::new(None);
-    let reply = shown.wait(deadline, &|| {
-        if state.deps.lock.locked() || peer_gone(stream) {
-            return false;
+    let mut busy = false;
+    let reply = loop {
+        let switch = Cell::new(false);
+        let reply = shown.wait(deadline, &|| {
+            if state.deps.lock.locked() || peer_gone(stream) {
+                return false;
+            }
+            if let Ok(a) = answer.try_recv() {
+                *got.borrow_mut() = Some(a);
+                return false;
+            }
+            // Waiting behind another request's sign: say the key is busy, as a sign does. The
+            // card then stays Busy until the check's own outcome replaces it.
+            if !busy && state.keyops.behind_another(&dev_name, &ended) {
+                switch.set(true);
+                return false;
+            }
+            true
+        });
+        if !switch.get() {
+            break reply;
         }
-        if let Ok(a) = answer.try_recv() {
-            *got.borrow_mut() = Some(a);
-            return false;
-        }
-        true
-    });
+        busy = true;
+        let held_by = state.keyops.held_by(Instant::now());
+        shown.update(state.deps.shell.as_ref(), CardState::Busy, held_by);
+    };
     let Some((checked, pin)) = got.into_inner() else {
         ended.store(true, Ordering::SeqCst);
         return Err(CheckEnd::Ended(reply));
@@ -626,8 +643,8 @@ fn check_pin(
             (state.deps.log)("PIN accepted");
             Ok(pin)
         }
-        Err(FidoError::Unsupported) => {
-            (state.deps.log)("the key cannot check a PIN without a touch: signing unchecked");
+        Err(FidoError::CouldNotCheck) => {
+            (state.deps.log)("the PIN could not be checked alone: signing, which checks it");
             Ok(pin)
         }
         Err(FidoError::PinInvalid) => Err(CheckEnd::Wrong),

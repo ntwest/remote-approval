@@ -45,7 +45,7 @@ pub trait Authenticator: Send + Sync {
     /// Checks `pin` on the key at `dev` with no touch. A wrong PIN costs one try, as at a sign.
     ///
     /// # Errors
-    /// [`FidoError::PinInvalid`] and the other PIN errors, [`FidoError::Unsupported`] for a key
+    /// [`FidoError::PinInvalid`] and the other PIN errors, [`FidoError::CouldNotCheck`] for a key
     /// that cannot check a PIN without a touch (the PIN is then unchecked), or the key's error.
     fn check_pin(&self, dev: &str, pin: &PinBuf) -> Result<(), FidoError>;
 
@@ -99,6 +99,8 @@ impl Authenticator for Libfido2 {
     }
 
     fn check_pin(&self, dev: &str, pin: &PinBuf) -> Result<(), FidoError> {
+        // No canceller is registered: the check takes no touch, and the 2 s device timeout
+        // bounds it.
         open_for_question(dev)?.check_pin(pin)
     }
 

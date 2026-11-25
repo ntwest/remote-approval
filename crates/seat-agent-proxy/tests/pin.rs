@@ -721,6 +721,37 @@ fn key_without_credman_still_signs() {
 }
 
 #[test]
+fn key_without_credman_option_skips_check_without_spending_a_try() {
+    let r = rig(this_process_peers(), 6);
+    r.auth.set_credman(false);
+    r.auth.set_retries(DEV, 5);
+    let wrong = PinBuf::from_reader(&mut WRONG.as_bytes()).expect("pin");
+    assert_eq!(r.auth.check_pin(DEV, &wrong), Err(FidoError::CouldNotCheck));
+    assert_eq!(r.auth.retries(DEV), Ok(5), "no try spent");
+    let reply = r.ask();
+    assert!(send_pin(&socket_of(&r.pin_card(0)), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+    assert_eq!(r.auth.signs(DEV), 1);
+}
+
+#[test]
+fn check_error_other_than_pin_falls_back_to_sign() {
+    let r = rig(this_process_peers(), 6);
+    r.auth.set_check_error(Some(FidoError::CouldNotCheck));
+    let reply = r.ask();
+    assert!(send_pin(&socket_of(&r.pin_card(0)), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+    let states = states(&r);
+    let touch = states
+        .iter()
+        .position(|s| s == "touch")
+        .expect("touch card");
+    assert!(touch > 0, "{states:?}");
+    assert_eq!(r.auth.calls(), ["check_pin", "sign"]);
+    assert_eq!(r.auth.retries(DEV), Ok(8));
+}
+
+#[test]
 fn check_pin_wrong_pin_costs_one_try() {
     let r = rig(this_process_peers(), 6);
     let reply = r.ask();

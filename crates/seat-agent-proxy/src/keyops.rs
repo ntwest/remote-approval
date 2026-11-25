@@ -147,7 +147,7 @@ impl KeyOps {
     ///
     /// # Errors
     /// [`FidoError::Cancelled`] once `ended` is set, or the key's error, including
-    /// [`FidoError::Unsupported`] for a key that cannot check a PIN without a touch.
+    /// [`FidoError::CouldNotCheck`] for a key that cannot check a PIN without a touch.
     pub fn check_pin(&self, dev: &str, pin: &PinBuf, ended: &AtomicBool) -> Result<(), FidoError> {
         self.take_device(dev, ended)?;
         let checked = self.auth.check_pin(dev, pin);
