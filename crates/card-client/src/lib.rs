@@ -494,22 +494,3 @@ pub fn clean_text(text: &str) -> String {
     }
     out
 }
-
-/// `text` escaped like [`clean_text`] and cut to at most `max` characters of output, with no
-/// marker and never inside an escape. For text the plugin cleans again: only its `clean` says
-/// how much is left out, so the count is never given twice. This bounds the size of a card's
-/// fetched text.
-#[must_use]
-pub fn escape_bounded(text: &str, max: usize) -> String {
-    let mut out = String::new();
-    let mut one = String::new();
-    for c in text.chars() {
-        one.clear();
-        escape_char(c, &mut one);
-        if out.chars().count() + one.chars().count() > max {
-            break;
-        }
-        out.push_str(&one);
-    }
-    out
-}

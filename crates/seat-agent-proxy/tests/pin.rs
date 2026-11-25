@@ -390,7 +390,7 @@ fn a_pin_key_card_never_outlives_its_challenge() {
 /// The forwarded request's command is the far host's text: the card's fetched text, which
 /// card-pin reads through a 64 KiB limit, stays under it however long the argv is.
 #[test]
-fn a_huge_forwarded_argv_keeps_the_pin_fetch_under_64_kib() {
+fn a_huge_forwarded_argv_is_cleaned_once_with_its_true_count() {
     play_card_helper();
     let r = rig(this_process_peers(), 5);
     // 15 arguments of 4000 characters: 60 KB, the most the wire's 64 KiB message limit carries,
@@ -402,16 +402,17 @@ fn a_huge_forwarded_argv_keeps_the_pin_fetch_under_64_kib() {
     assert!(text.len() < 64 * 1024, "{}", text.len());
     let text: serde_json::Value = serde_json::from_str(&text).expect("json");
     let command = text["command"].as_str().expect("command");
-    // Only the size is bounded here; the plugin's own clean adds the one marker, with the count.
+    // The final text, cleaned once: 512 characters, then one marker counted on the original argv
+    // (15 x 4000 characters and 14 spaces). The plugin keeps it whole.
     assert_eq!(
-        command.chars().count(),
-        4096,
-        "bounded, no marker of its own"
+        command,
+        format!("{}… 59502 more characters", "x".repeat(512)),
+        "{command}"
     );
-    assert!(!command.contains("more characters"), "{command}");
-    let shown = card_client::clean_text(command);
-    assert!(shown.ends_with("… 3584 more characters"), "{shown}");
-    assert_eq!(shown.matches("more characters").count(), 1, "{shown}");
+    assert_eq!(
+        text["rows"].to_string().matches("more characters").count(),
+        1
+    );
     assert!(send_pin(&socket_of(&card), PIN));
     assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
 }

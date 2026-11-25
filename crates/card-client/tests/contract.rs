@@ -333,18 +333,6 @@ fn clean_text_matches_the_plugin() {
     );
 }
 
-/// `escape_bounded` escapes like `clean_text` and only bounds the size: no marker, so the plugin's
-/// own `clean` is the one place that counts what is left out.
-#[test]
-fn escape_bounded_caps_without_a_marker() {
-    use card_client::escape_bounded;
-    assert_eq!(escape_bounded("a\u{1b}b\u{61c}c", 4096), "a\\x1bb\\u061cc");
-    assert_eq!(escape_bounded(&"x".repeat(5000), 4096), "x".repeat(4096));
-    // An escape is never cut in half.
-    assert_eq!(escape_bounded("ab\u{1b}", 4), "ab");
-    assert_eq!(escape_bounded("ab\u{1b}", 6), "ab\\x1b");
-}
-
 #[test]
 fn pin_fields_only_in_the_pin_state() {
     let mut c = card();
