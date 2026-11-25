@@ -56,6 +56,39 @@ fn found_by_is_parsed_and_expanded() {
 }
 
 #[test]
+fn key_name_is_parsed() {
+    let seat = load_seat(
+        "[[key]]\nfile = \"/k\"\nname = \"ntw-nfc_a2\"\npurposes = [\"approval\"]\n\
+         [[key]]\nfile = \"/k2\"\npurposes = [\"approval\"]\n",
+        home(),
+    )
+    .unwrap();
+    assert_eq!(seat.keys[0].name.as_deref(), Some("ntw-nfc_a2"));
+    assert_eq!(seat.keys[1].name, None);
+}
+
+#[test]
+fn bad_key_name_is_refused() {
+    let long = "a".repeat(33);
+    for bad in [
+        "",
+        "has space",
+        "caf\u{e9}",
+        "semi;colon",
+        "dot.name",
+        long.as_str(),
+    ] {
+        let e = seat_err(&format!(
+            "[[key]]\nfile = \"/k\"\nname = {bad:?}\npurposes = [\"approval\"]\n"
+        ));
+        assert!(e.contains("/k") && e.contains("name"), "{bad:?}: {e}");
+    }
+    let ok = "a".repeat(32);
+    let text = format!("[[key]]\nfile = \"/k\"\nname = {ok:?}\npurposes = [\"approval\"]\n");
+    assert!(load_seat(&text, home()).is_ok());
+}
+
+#[test]
 fn unknown_field_is_refused() {
     let e = seat_err("[[key]]\nfile = \"/k\"\npurposes = [\"approval\"]\nextra = 1\n");
     assert!(e.contains("extra"), "{e}");

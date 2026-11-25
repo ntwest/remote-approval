@@ -27,6 +27,9 @@ pub struct EnrolledKey {
     pub flags: u8,
     /// The credential the probe asks the plugged keys about.
     pub probe: Probe,
+    /// The name the seat config gives the key; the login card shows it in place of the
+    /// fingerprint.
+    pub name: Option<String>,
     pub purposes: Purposes,
     pub logins: Vec<UserHost>,
 }
@@ -174,6 +177,7 @@ fn load_key(entry: &KeyEntry) -> Result<EnrolledKey, String> {
         application: own.application,
         flags: own.flags,
         probe,
+        name: entry.name.clone(),
         purposes: entry.purposes,
         logins: entry.logins.clone(),
     })

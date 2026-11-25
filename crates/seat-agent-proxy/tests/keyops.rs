@@ -216,6 +216,7 @@ fn seat_with(file: &Path) -> SeatConfig {
         keys: vec![KeyEntry {
             file: file.to_owned(),
             found_by: None,
+            name: None,
             purposes: Purposes {
                 login: false,
                 approval: true,

@@ -193,7 +193,15 @@ fn sign(
         return vec![wire::FAILURE];
     };
 
-    let mut card = card::build(&request, binds.first_hop(), &known, via, front, deadline);
+    let mut card = card::build(
+        &request,
+        binds.first_hop(),
+        &known,
+        via,
+        front,
+        key.name.as_deref(),
+        deadline,
+    );
     let pin = if key.needs_pin() {
         match first_pin_ask(state, &dev, &mut card) {
             Ok(ask) => Some(ask),

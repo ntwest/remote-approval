@@ -1145,6 +1145,39 @@ fn an_onward_login_shows_a_login_card_and_signs_on_touch() {
     assert_eq!(card["rows"][0]["kind"], "trusted", "{card}");
 }
 
+fn key_row(card: &serde_json::Value) -> String {
+    card["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["label"] == "Key")
+        .expect("key row")["value"]
+        .as_str()
+        .expect("text")
+        .to_owned()
+}
+
+#[test]
+fn the_login_card_shows_the_keys_name_when_it_has_one() {
+    let r = rig(None, 0, limits());
+    let (b, c) = (host(1), host(2));
+    name_hosts(&r, &[("legion", &b), ("laptop", &c)]);
+    r.keys.write().expect("keys")[0].name = Some("ntw-nfc-a".to_owned());
+    let s = onward(&r, &b, &c);
+    let _ = send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c)));
+    assert_eq!(key_row(&first_card(&r)), "ntw-nfc-a");
+}
+
+#[test]
+fn the_login_card_shows_the_fingerprint_for_an_unnamed_key() {
+    let r = rig(None, 0, limits());
+    let (b, c) = (host(1), host(2));
+    name_hosts(&r, &[("legion", &b), ("laptop", &c)]);
+    let s = onward(&r, &b, &c);
+    let _ = send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c)));
+    assert!(key_row(&first_card(&r)).starts_with("SHA256:"));
+}
+
 #[test]
 fn a_login_matches_any_name_the_host_key_has_in_known_hosts() {
     let r = rig(None, 0, limits());

@@ -78,6 +78,7 @@ purposes = ["approval"]                     # signs only approval challenges
 
 [[key]]
 file = "~/.ssh/id_ed25519_sk_login_a"
+name = "login-a"                            # shown in the card's Key row; optional
 purposes = ["login", "approval"]            # one key may do both
 logins = ["root@server-a", "admin@server-b"] # user@host it may log in as
 
@@ -102,6 +103,9 @@ Each `logins` entry is `user@host`. The host part is the name ssh records in
 the `host` of its `[[host]]`, which defaults to the alias. A login is allowed when any name the
 destination's host key has in `known_hosts` matches. A key with `login` in `purposes` needs at
 least one entry.
+
+`name` is optional: 1 to 32 ASCII letters, digits, `-` or `_`. A login card shows it in its Key
+row in place of the key's fingerprint.
 
 A key that needs the PIN (`verify-required`) hides itself from the question the service asks
 each plugged security key, so it must name `found_by`: the handle file of a touch key enrolled on

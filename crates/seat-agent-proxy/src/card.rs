@@ -41,7 +41,7 @@ pub(crate) fn label(r: &Request) -> String {
 }
 
 /// The card for `r`, asked on `front`, open until `deadline`. `bound` is the seat's own bind to
-/// the first hop.
+/// the first hop; `key_name` is the signing key's configured name.
 /// Every card opens asking for the touch. It says the key is busy only once the key has
 /// refused this request's sign, so it never calls a touch harmless while that sign may be
 /// waiting at the key.
@@ -51,6 +51,7 @@ pub(crate) fn build(
     known: &KnownHosts,
     via: &str,
     front: &Front,
+    key_name: Option<&str>,
     deadline: Instant,
 ) -> Card {
     let now = SystemTime::now()
@@ -74,7 +75,7 @@ pub(crate) fn build(
                 Front::Forwarded => None,
                 Front::Local(c) => Some(c.verified),
             };
-            login_card(l, dest, known, via, local, deadline_unix)
+            login_card(l, dest, known, via, local, key_name, deadline_unix)
         }
     }
 }
@@ -100,6 +101,7 @@ fn login_card(
     known: &KnownHosts,
     via: &str,
     local: Option<bool>,
+    key_name: Option<&str>,
     deadline_unix: u64,
 ) -> Card {
     let row = |label: &str, value: String, kind| Row {
@@ -143,8 +145,14 @@ fn login_card(
         .first()
         .cloned()
         .unwrap_or_else(|| "an unknown first hop".to_owned());
-    let key = ssh_key::PublicKey::from_bytes(&l.key_blob)
-        .map_or_else(|_| l.algorithm.clone(), |k| fingerprint(&k));
+    // The seat config's name for the key, else its fingerprint.
+    let key = key_name.map_or_else(
+        || {
+            ssh_key::PublicKey::from_bytes(&l.key_blob)
+                .map_or_else(|_| l.algorithm.clone(), |k| fingerprint(&k))
+        },
+        str::to_owned,
+    );
     rows.push(row("User", l.user.clone(), RowKind::Reported));
     rows.push(row("Key", key, RowKind::Reported));
     // The seat's own ssh going straight to its destination has no hops to name.

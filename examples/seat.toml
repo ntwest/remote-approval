@@ -6,6 +6,7 @@ purposes = ["approval"]                     # signs only approval challenges
 
 [[key]]
 file = "~/.ssh/id_ed25519_sk_login_a"
+name = "login-a"                            # shown in the card's Key row; optional
 purposes = ["login", "approval"]            # one key may do both
 logins = ["root@server-a", "admin@server-b"] # user@host it may log in as
 

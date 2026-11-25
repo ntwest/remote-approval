@@ -21,6 +21,9 @@ pub struct KeyEntry {
     /// service asks the plugged keys about that credential to find this key, because a key that
     /// needs the PIN hides its own credential from a question asked without the PIN.
     pub found_by: Option<PathBuf>,
+    /// A short name for the card's "Key" row, such as `ntw-nfc-a`: 1 to 32 ASCII letters, digits,
+    /// `-` and `_`.
+    pub name: Option<String>,
     pub purposes: Purposes,
     /// Logins this key may sign; non-empty exactly when `purposes.login`.
     pub logins: Vec<UserHost>,
@@ -84,6 +87,7 @@ struct RawSeat {
 struct RawKey {
     file: String,
     found_by: Option<String>,
+    name: Option<String>,
     purposes: Vec<Purpose>,
     #[serde(default)]
     logins: Vec<String>,
@@ -105,6 +109,16 @@ struct RawHost {
     forward: bool,
 }
 
+/// The longest `name` a key may have.
+const MAX_NAME_LEN: usize = 32;
+
+fn valid_name(name: &str) -> bool {
+    (1..=MAX_NAME_LEN).contains(&name.len())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 fn expand(file: &str, home: &Path) -> PathBuf {
     match file.strip_prefix('~') {
         Some("") => home.to_path_buf(),
@@ -122,6 +136,11 @@ fn check_key(raw: &RawKey, home: &Path) -> Result<KeyEntry, ConfigError> {
         login: raw.purposes.contains(&Purpose::Login),
         approval: raw.purposes.contains(&Purpose::Approval),
     };
+    if let Some(name) = raw.name.as_deref().filter(|n| !valid_name(n)) {
+        return Err(ConfigError::Invalid(format!(
+            "key {shown}: name {name:?} must be 1 to {MAX_NAME_LEN} ASCII letters, digits, - or _"
+        )));
+    }
     if !purposes.login && !purposes.approval {
         return Err(ConfigError::Invalid(format!(
             "key {shown}: purposes is empty"
@@ -148,6 +167,7 @@ fn check_key(raw: &RawKey, home: &Path) -> Result<KeyEntry, ConfigError> {
     Ok(KeyEntry {
         file,
         found_by: raw.found_by.as_deref().map(|f| expand(f, home)),
+        name: raw.name.clone(),
         purposes,
         logins,
     })
