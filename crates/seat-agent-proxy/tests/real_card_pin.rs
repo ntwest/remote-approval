@@ -75,6 +75,8 @@ fn real_hardened_card_pin_is_accepted() {
         held_by: None,
         pin: None,
         key_name: None,
+        look: None,
+        root_login: false,
     };
     let tmp = tempfile::tempdir().expect("tmp");
     // A service manager that never answers: `systemctl --user` waits on it for its reply.

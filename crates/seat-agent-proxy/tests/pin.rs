@@ -79,6 +79,10 @@ fn now() -> u64 {
 }
 
 fn challenge() -> Vec<u8> {
+    challenge_with(vec!["/usr/bin/true PIN-TEST".to_owned()])
+}
+
+fn challenge_with(argv: Vec<String>) -> Vec<u8> {
     encode(&Challenge {
         host_key_fingerprint: "SHA256:x".to_owned(),
         user: "ntw".to_owned(),
@@ -86,7 +90,7 @@ fn challenge() -> Vec<u8> {
         request_hash: [1; 32],
         action_id: "org.freedesktop.policykit.exec".to_owned(),
         program: "/usr/bin/true".to_owned(),
-        argv: vec!["/usr/bin/true PIN-TEST".to_owned()],
+        argv,
         reported_chain: vec![],
         nonce: [2; 32],
         expires_unix: now() + 25,
@@ -201,9 +205,13 @@ fn rig_with(peers: PinPeers, limits: Limits) -> Rig {
 impl Rig {
     /// Sends an approval sign request; the thread answers with the proxy's reply.
     fn ask(&self) -> JoinHandle<Vec<u8>> {
+        self.ask_challenge(&challenge())
+    }
+
+    fn ask_challenge(&self, challenge: &[u8]) -> JoinHandle<Vec<u8>> {
         let mut body = Vec::new();
         wire::put_string(&mut body, &self.key.public().to_bytes().expect("blob")).expect("put");
-        wire::put_string(&mut body, &challenge()).expect("put");
+        wire::put_string(&mut body, challenge).expect("put");
         body.extend_from_slice(&0u32.to_be_bytes());
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
@@ -304,6 +312,10 @@ fn pin_from_the_card_signs() {
     let reply = r.ask();
     let card = r.pin_card(0);
     assert_eq!(card["pinTries"], 8, "tries asked before the card");
+    assert_eq!(
+        card["look"], "remote-approval",
+        "the PIN card looks like an approval"
+    );
     assert!(
         card.get("pinHelper").is_none(),
         "the card picks its own helper"
@@ -375,6 +387,26 @@ fn a_pin_key_card_never_outlives_its_challenge() {
     assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
 }
 
+/// The forwarded request's command is the far host's text: the card's fetched text, which
+/// card-pin reads through a 64 KiB limit, stays under it however long the argv is.
+#[test]
+fn a_huge_forwarded_argv_keeps_the_pin_fetch_under_64_kib() {
+    play_card_helper();
+    let r = rig(this_process_peers(), 5);
+    // 15 arguments of 4000 characters: 60 KB, the most the wire's 64 KiB message limit carries,
+    // each argument within the message's own limit. Command is on the card twice (box and row).
+    let argv = vec!["x".repeat(4000); 15];
+    let reply = r.ask_challenge(&challenge_with(argv));
+    let card = r.pin_card(0);
+    let text = fetch(&socket_of(&card)).expect("fetched");
+    assert!(text.len() < 64 * 1024, "{}", text.len());
+    let text: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let command = text["command"].as_str().expect("command");
+    assert!(command.ends_with("more characters"), "{command}");
+    assert!(send_pin(&socket_of(&card), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+}
+
 #[test]
 fn wrong_shell_refused() {
     play_card_helper();
@@ -402,6 +434,8 @@ fn channel(dir: &Path, peers: &PinPeers) -> PinChannel {
         held_by: None,
         pin: None,
         key_name: None,
+        look: None,
+        root_login: false,
     };
     PinChannel::open(dir, "test-key-0001", &card, peers, log).expect("opens")
 }

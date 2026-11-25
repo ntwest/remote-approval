@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use card_client::{
-    Card, CardState, PinPrompt, Reply, Row, RowKind, Shell, close_payload, open, payload, text_json,
+    Card, CardState, Look, PinPrompt, Reply, Row, RowKind, Shell, close_payload, open, payload,
+    text_json,
 };
 
 fn examples() -> PathBuf {
@@ -47,6 +48,8 @@ fn payload_matches_contract_examples() {
         held_by: None,
         pin: None,
         key_name: None,
+        look: Some(Look::RemoteApproval),
+        root_login: false,
     };
     let reply = "/run/user/1000/remote-approval/cards/r.a1b2c3d4e5f6";
     let got: serde_json::Value =
@@ -57,6 +60,7 @@ fn payload_matches_contract_examples() {
     touch.state = CardState::Touch;
     touch.key_name = Some("ntw-nano-a".to_owned());
     touch.rows = vec![row("Command", "/usr/bin/true", RowKind::Trusted)];
+    touch.look = Some(Look::SshLogin);
     let got: serde_json::Value = serde_json::from_str(&payload(
         &touch,
         "t1t2t3t4t5t6",
@@ -68,6 +72,7 @@ fn payload_matches_contract_examples() {
     let mut busy = touch.clone();
     busy.state = CardState::Busy;
     busy.key_name = None;
+    busy.look = None;
     busy.held_by = Some("/usr/bin/true PRESS-ESCAPE-1".to_owned());
     let got: serde_json::Value = serde_json::from_str(&payload(
         &busy,
@@ -96,6 +101,8 @@ fn pin_payload_matches_contract_example() {
             socket: "/run/user/1000/remote-approval/pin/p1p2p3p4p5p6.sock".into(),
         }),
         key_name: Some("ntw-nano-a".to_owned()),
+        look: Some(Look::SshLogin),
+        root_login: false,
     };
     let got: serde_json::Value = serde_json::from_str(&payload(
         &card,
@@ -104,6 +111,45 @@ fn pin_payload_matches_contract_example() {
     ))
     .expect("json");
     assert_eq!(got, example("pin.json"));
+
+    let mut root = card.clone();
+    root.title = "Sign in to omarchy-basement as root".to_owned();
+    root.command = "ssh root@omarchy-basement".to_owned();
+    root.root_login = true;
+    if let Some(pin) = root.pin.as_mut() {
+        pin.socket = "/run/user/1000/remote-approval/pin/r1r2r3r4r5r6.sock".into();
+    }
+    let got: serde_json::Value = serde_json::from_str(&payload(
+        &root,
+        "r1r2r3r4r5r6",
+        "/run/user/1000/remote-approval/cards/r.r1r2r3r4r5r6",
+    ))
+    .expect("json");
+    assert_eq!(got, example("pin-root.json"));
+}
+
+#[test]
+fn look_and_root_login_are_in_the_payload_only_when_set() {
+    let mut c = card();
+    let plain: serde_json::Value =
+        serde_json::from_str(&payload(&c, "k1k2k3k4", "/r")).expect("json");
+    assert!(plain.get("look").is_none() && plain.get("rootLogin").is_none());
+    c.look = Some(Look::RemoteApproval);
+    let v: serde_json::Value = serde_json::from_str(&payload(&c, "k1k2k3k4", "/r")).expect("json");
+    assert_eq!(v["look"], "remote-approval");
+    assert!(v.get("rootLogin").is_none(), "false is left out");
+    c.look = Some(Look::SshLogin);
+    c.root_login = true;
+    let v: serde_json::Value = serde_json::from_str(&payload(&c, "k1k2k3k4", "/r")).expect("json");
+    assert_eq!(
+        (v["look"].as_str(), v["rootLogin"].as_bool()),
+        (Some("ssh-login"), Some(true))
+    );
+    let text: serde_json::Value = serde_json::from_str(&text_json(&c)).expect("json");
+    assert!(
+        text.get("look").is_none(),
+        "the fetched text carries no look"
+    );
 }
 
 /// A fake shell: records payloads, and answers a `show` by writing `answer` into the reply FIFO.
@@ -147,6 +193,8 @@ fn card() -> Card {
         held_by: None,
         pin: None,
         key_name: None,
+        look: None,
+        root_login: false,
     }
 }
 
@@ -255,6 +303,22 @@ fn clean_text_matches_the_plugin() {
         "{long}"
     );
     assert_eq!(clean_text("plain ← text"), "plain ← text");
+    assert_eq!(clean_text("a\u{200b}b"), "a\\u200bb");
+    assert_eq!(
+        clean_text("a\u{200c}b\u{200d}c\u{200e}b\u{200f}"),
+        "a\\u200cb\\u200dc\\u200eb\\u200f"
+    );
+    assert_eq!(
+        clean_text("\u{2060}\u{2061}\u{2062}\u{2063}\u{2064}\u{2065}\u{2066}\u{2069}"),
+        "\\u2060\\u2061\\u2062\\u2063\\u2064\\u2065\\u2066\\u2069"
+    );
+    assert_eq!(clean_text("a\u{feff}b"), "a\\ufeffb");
+    assert_eq!(clean_text("a\u{61c}b"), "a\\u61cb");
+    assert_eq!(clean_text("a\u{80}b\u{9f}c\u{85}"), "a\\x80b\\x9fc\\x85");
+    assert_eq!(
+        clean_text("caf\u{e9} \u{a0} \u{ad} \u{a1}"),
+        "caf\u{e9} \u{a0} \u{ad} \u{a1}"
+    );
 }
 
 #[test]

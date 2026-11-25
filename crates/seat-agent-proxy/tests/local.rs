@@ -390,6 +390,8 @@ fn caller_command_line_with_control_chars_is_escaped() {
         card["command"], "ssh laptop echo a\\x0ab \\x1b[0m",
         "{card}"
     );
+    assert_eq!(card["look"], "ssh-login", "{card}");
+    assert!(card.get("rootLogin").is_none(), "{card}");
 }
 
 fn huge_caller_argv_is_capped_and_the_pin_fetch_still_fits() {
@@ -524,6 +526,8 @@ fn a_reported_alias_is_matched_as_its_host() {
     let dest = row(&card, "Destination");
     assert_eq!(dest["value"], "basement-root → basement", "{card}");
     assert_eq!(dest["kind"], "reported", "{card}");
+    assert_eq!(card["look"], "ssh-login", "{card}");
+    assert_eq!(card["rootLogin"], true, "{card}");
     // An alias the seat config does not list stays as typed.
     let p = peer(&r, &["root-basement"]);
     assert_eq!(

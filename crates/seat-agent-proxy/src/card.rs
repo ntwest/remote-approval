@@ -3,7 +3,7 @@
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use approval_msg::Challenge;
-use card_client::{Card, CardState, Row, RowKind};
+use card_client::{Card, CardState, Look, Row, RowKind};
 use classify::{Bound, HostKind, KnownHosts, Login, Target, host_name};
 use machine_config::SecurityKey;
 
@@ -66,13 +66,15 @@ pub(crate) fn build(
         Request::Approval(c) => Card {
             title: format!("Approve root on {}", host_name(c, bound, known).name),
             subtitle: format!("as {} (uid {})", c.user, c.uid),
-            command: c.argv.join(" "),
+            command: approval_command(c),
             state: CardState::Touch,
             rows: rows(c, bound, known, via),
             deadline_unix,
             held_by: None,
             pin: None,
             key_name,
+            look: Some(Look::RemoteApproval),
+            root_login: false,
         },
         Request::Login(l, dest) => {
             let caller = match front {
@@ -206,6 +208,8 @@ fn login_card(
         held_by: None,
         pin: None,
         key_name: security_key.map(|k| k.name.clone()),
+        look: Some(Look::SshLogin),
+        root_login: l.user == "root",
     }
 }
 
@@ -227,6 +231,13 @@ fn describe(k: &SecurityKey) -> String {
     .flatten()
     .collect::<Vec<_>>()
     .join(" \u{b7} ")
+}
+
+/// The forwarded request's command line, from the far host: cleaned and capped like every
+/// reported text, so a hostile or huge argv can neither hide text nor outgrow the card's fetched
+/// text. Nothing upstream cleans it: the message only limits each argument to 4096 bytes.
+fn approval_command(c: &Challenge) -> String {
+    card_client::clean_text(&c.argv.join(" "))
 }
 
 fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> Vec<Row> {
@@ -255,7 +266,7 @@ fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> 
     ));
     rows.push(row("Action", c.action_id.clone(), RowKind::Trusted));
     rows.push(row("Program", c.program.clone(), RowKind::Trusted));
-    rows.push(row("Command", c.argv.join(" "), RowKind::Trusted));
+    rows.push(row("Command", approval_command(c), RowKind::Trusted));
     if !c.reported_chain.is_empty() {
         rows.push(row(
             "Asked by",

@@ -38,6 +38,17 @@ pub struct Row {
     pub kind: RowKind,
 }
 
+/// How a card looks, so a request from elsewhere never passes for the local pkexec dialog. The
+/// plugin gives each look the accent its old prompt had; a card with no look keeps the shell's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Look {
+    /// An ssh login, asking for a touch or the PIN.
+    SshLogin,
+    /// An approval challenge from another host.
+    RemoteApproval,
+}
+
 /// The card's state line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardState {
@@ -101,6 +112,10 @@ pub struct Card {
     /// The security key the card asks about, by the name the seat config gives it: 1 to 32
     /// ASCII letters, digits, `-` and `_`. The card words its status line with it.
     pub key_name: Option<String>,
+    /// How the card looks; `None` keeps the shell's own accent.
+    pub look: Option<Look>,
+    /// An ssh login whose user is root: the card carries a root warning.
+    pub root_login: bool,
 }
 
 /// How a shown card ended.
@@ -173,6 +188,10 @@ struct ShowPayload<'a> {
     pin_tries: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     key_name: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    look: Option<Look>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    root_login: bool,
 }
 
 /// What a card says, without its state: the text the key service hands the card over the
@@ -217,6 +236,8 @@ pub fn payload(card: &Card, request_key: &str, reply: &str) -> String {
         pin_socket: pin.map(|p| p.socket.as_path()),
         pin_tries,
         key_name: card.key_name.as_deref(),
+        look: card.look,
+        root_login: card.root_login,
     })
     .unwrap_or_default()
 }
@@ -437,7 +458,8 @@ pub fn random_key() -> std::io::Result<String> {
 }
 
 /// Text cleaned the way the auth-cards plugin cleans every value before showing it: control
-/// characters as `\xNN`, bidirectional marks as `\uNNNN`, at most 512 characters with a count of
+/// characters (C0 and C1) as `\xNN`, bidirectional marks and zero-width or other format
+/// characters as `\uNNNN`, at most 512 characters with a count of
 /// the rest, so a value can neither hide text nor reorder what is shown. Anything shown outside a
 /// card, such as a notification, goes through this too.
 #[must_use]
@@ -448,9 +470,12 @@ pub fn clean_text(text: &str) -> String {
     let mut chars = text.chars();
     for c in chars.by_ref().take(MAX_TEXT) {
         let code = u32::from(c);
-        if code < 0x20 || code == 0x7f {
+        if code < 0x20 || (0x7f..=0x9f).contains(&code) {
             let _ = write!(out, "\\x{code:02x}");
-        } else if matches!(code, 0x202a..=0x202e | 0x2066..=0x2069 | 0x200e | 0x200f | 0x061c) {
+        } else if matches!(
+            code,
+            0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2069 | 0xfeff | 0x061c
+        ) {
             let _ = write!(out, "\\u{code:x}");
         } else {
             out.push(c);

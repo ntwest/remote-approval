@@ -1732,6 +1732,18 @@ fn unplug_between_probe_and_touch_refuses_in_time() {
 }
 
 #[test]
+fn an_approval_card_has_the_remote_approval_look() {
+    let r = rig(None, 0, limits());
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x")))[0],
+        14
+    );
+    let card = first_card(&r);
+    assert_eq!(card["look"], "remote-approval", "{card}");
+    assert!(card.get("rootLogin").is_none(), "{card}");
+}
+
+#[test]
 fn hop_root_login_card_says_the_hop_controls_the_session() {
     let r = rig(None, 0, limits());
     let (b, c) = (host(1), host(2));
@@ -1744,6 +1756,8 @@ fn hop_root_login_card_says_the_hop_controls_the_session() {
     assert_eq!(reply[0], 14);
     let card = first_card(&r);
     assert_eq!(card["title"], "Log in to laptop as root", "{card}");
+    assert_eq!(card["look"], "ssh-login", "{card}");
+    assert_eq!(card["rootLogin"], true, "{card}");
     let rows = card["rows"].as_array().expect("rows");
     assert!(
         rows.iter().any(
@@ -1769,6 +1783,8 @@ fn a_login_as_another_user_has_no_root_warning() {
         !card.to_string().contains("will control this root session"),
         "{card}"
     );
+    assert_eq!(card["look"], "ssh-login", "{card}");
+    assert!(card.get("rootLogin").is_none(), "{card}");
 }
 
 /// Names the directory a child proxy serves in; see [`child_proxy_for_restart_test`].
