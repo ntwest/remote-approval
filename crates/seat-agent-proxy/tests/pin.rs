@@ -417,6 +417,47 @@ fn a_huge_forwarded_argv_is_cleaned_once_with_its_true_count() {
     assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
 }
 
+/// `reported_chain` is the far host's text too. Ten strings of quotes fit the agent's 64 KiB
+/// message and, once JSON escapes each quote, pass card-pin's 64 KiB read unless the row is capped.
+#[test]
+fn a_long_reported_chain_stays_inside_the_pin_fetch() {
+    play_card_helper();
+    let r = rig(this_process_peers(), 5);
+    let chain = vec!["\"".repeat(4096); 10];
+    let bytes = encode(&Challenge {
+        host_key_fingerprint: "SHA256:x".to_owned(),
+        user: "ntw".to_owned(),
+        uid: 1000,
+        request_hash: [1; 32],
+        action_id: "org.freedesktop.policykit.exec".to_owned(),
+        program: "/usr/bin/true".to_owned(),
+        argv: vec!["/usr/bin/true".to_owned()],
+        reported_chain: chain,
+        nonce: [2; 32],
+        expires_unix: now() + 25,
+    })
+    .expect("encodes");
+    assert!(bytes.len() < 60 * 1024, "{}", bytes.len());
+    let reply = r.ask_challenge(&bytes);
+    let card = r.pin_card(0);
+    let text = fetch(&socket_of(&card)).expect("fetched");
+    assert!(text.len() < 64 * 1024, "{}", text.len());
+    let text: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let asked = text["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["label"] == "Asked by")
+        .expect("Asked by");
+    // 10 x 4096 quotes and 9 joins of " ← " (3 characters each): 40987, then the 512 cap.
+    assert_eq!(
+        asked["value"].as_str().expect("value"),
+        format!("{}… 40475 more characters", "\"".repeat(512))
+    );
+    assert!(send_pin(&socket_of(&card), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+}
+
 #[test]
 fn wrong_shell_refused() {
     play_card_helper();

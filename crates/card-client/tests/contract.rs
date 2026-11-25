@@ -331,6 +331,20 @@ fn clean_text_matches_the_plugin() {
         clean_text("caf\u{e9} \u{a0} \u{ad} \u{a1}"),
         "caf\u{e9} \u{a0} \u{ad} \u{a1}"
     );
+    // A second pass must not invent a new count. Format characters expand when escaped, and a
+    // marker's number is the original length, so either one shrinks if it is cleaned again.
+    let formats = clean_text(&"\u{200b}".repeat(86));
+    assert_eq!(clean_text(&formats), formats, "{formats}");
+    assert!(!formats.contains("more characters"), "{formats}");
+    let marked = clean_text(&"x".repeat(60_014));
+    assert_eq!(clean_text(&marked), marked, "{marked}");
+    assert!(marked.ends_with("… 59502 more characters"), "{marked}");
+    // A trailing newline is part of the text. The plugin's `$` would otherwise treat the
+    // marker as finished and drop the newline.
+    assert_eq!(
+        clean_text("hello\u{2026} 5 more characters\n"),
+        "hello\u{2026} 5 more characters\\x0a"
+    );
 }
 
 #[test]

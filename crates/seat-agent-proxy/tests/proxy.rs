@@ -957,6 +957,10 @@ fn the_still_waiting_notice_cannot_be_rewritten_by_the_command() {
         body.contains("&lt;b&gt;x&lt;/b&gt; &amp; \\u202eevil\\x1b[2J"),
         "{body}"
     );
+    // The card already cleaned this command. The notice must keep that count.
+    let cleaned = card_client::clean_text(&"x".repeat(60_014));
+    let again = seat_agent_proxy::still_waiting_body(&cleaned);
+    assert!(again.contains("… 59502 more characters"), "{again}");
 }
 
 #[test]

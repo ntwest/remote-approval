@@ -243,9 +243,11 @@ fn approval_command(c: &Challenge) -> String {
 }
 
 fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> Vec<Row> {
+    // Every value is the far host's text. The same cap as the command keeps one row, and the
+    // JSON of all of them, inside the PIN card's 64 KiB fetch.
     let row = |label: &str, value: String, kind| Row {
         label: label.to_owned(),
-        value,
+        value: card_client::clean_text(&value),
         kind,
     };
     let host = host_name(c, bound, known);
