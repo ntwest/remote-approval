@@ -17,6 +17,10 @@ pub struct SeatConfig {
 pub struct KeyEntry {
     /// The handle file, with `~` already expanded.
     pub file: PathBuf,
+    /// A touch key's handle file on the same security key, with `~` already expanded. The
+    /// service asks the plugged keys about that credential to find this key, because a key that
+    /// needs the PIN hides its own credential from a question asked without the PIN.
+    pub found_by: Option<PathBuf>,
     pub purposes: Purposes,
     /// Logins this key may sign; non-empty exactly when `purposes.login`.
     pub logins: Vec<UserHost>,
@@ -79,6 +83,7 @@ struct RawSeat {
 #[serde(deny_unknown_fields)]
 struct RawKey {
     file: String,
+    found_by: Option<String>,
     purposes: Vec<Purpose>,
     #[serde(default)]
     logins: Vec<String>,
@@ -142,6 +147,7 @@ fn check_key(raw: &RawKey, home: &Path) -> Result<KeyEntry, ConfigError> {
         .collect::<Result<_, _>>()?;
     Ok(KeyEntry {
         file,
+        found_by: raw.found_by.as_deref().map(|f| expand(f, home)),
         purposes,
         logins,
     })

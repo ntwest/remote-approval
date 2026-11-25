@@ -81,6 +81,12 @@ file = "~/.ssh/id_ed25519_sk_login_a"
 purposes = ["login", "approval"]            # one key may do both
 logins = ["root@server-a", "admin@server-b"] # user@host it may log in as
 
+[[key]]
+file = "~/.ssh/id_ed25519_sk_login_pin_a"   # a key that needs the PIN (verify-required)
+found_by = "~/.ssh/id_ed25519_sk_approval_a" # touch key on the same security key; finds it
+purposes = ["login"]
+logins = ["root@server-b"]
+
 [[host]]
 alias = "server-a-root"   # ssh alias
 host = "server-a"         # name used in logins: the name ssh records in known_hosts for
@@ -96,6 +102,12 @@ Each `logins` entry is `user@host`. The host part is the name ssh records in
 the `host` of its `[[host]]`, which defaults to the alias. A login is allowed when any name the
 destination's host key has in `known_hosts` matches. A key with `login` in `purposes` needs at
 least one entry.
+
+A key that needs the PIN (`verify-required`) hides itself from the question the service asks
+each plugged security key, so it must name `found_by`: the handle file of a touch key enrolled on
+the same security key. The service finds the device through that touch key, then signs with the
+PIN key there. A touch key needs no `found_by`; the service refuses to start on a PIN key
+without one, or when `found_by` names a PIN key. `fido-probe` shows the result per key.
 
 ## Example: target.toml
 

@@ -29,7 +29,8 @@ pub trait Authenticator: Send + Sync {
     /// The device paths of the keys plugged in now.
     fn devices(&self) -> Vec<String>;
 
-    /// Whether the key at `dev` holds `key`'s credential, asked without a touch or a PIN.
+    /// Whether the key at `dev` holds `key`'s probe credential (the key's own, or the touch key
+    /// named by `found_by`), asked without a touch or a PIN.
     ///
     /// # Errors
     /// The key's error.
@@ -83,7 +84,7 @@ impl Authenticator for Libfido2 {
     }
 
     fn holds(&self, dev: &str, key: &EnrolledKey) -> Result<bool, FidoError> {
-        open_for_question(dev)?.holds(&key.credential())
+        open_for_question(dev)?.holds(&key.probe_credential())
     }
 
     fn retries(&self, dev: &str) -> Result<u32, FidoError> {

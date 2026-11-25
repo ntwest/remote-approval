@@ -16,7 +16,7 @@ use card_client::{Card, CardState, Shell};
 use fido::{FidoError, PinBuf};
 use seat_agent_proxy::auth::Authenticator;
 use seat_agent_proxy::pin::{PinChannel, PinPeers};
-use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled};
+use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled, enrolled_found_by};
 use seat_agent_proxy::{Deps, Limits, LockState, SeatQueue, Turn, serve};
 use trust::testkit::SoftSkKey;
 
@@ -148,14 +148,16 @@ fn rig_with(peers: PinPeers, limits: Limits) -> Rig {
     let proxy = tmp.path().join("seat.sock");
     let key = SoftSkKey::generate();
     let auth = Arc::new(FakeAuthenticator::new());
-    auth.plug(DEV, std::slice::from_ref(&key));
+    // A PIN key hides from the probe, so the device also holds the touch key that finds it.
+    let touch = SoftSkKey::generate();
+    auth.plug(DEV, &[key.clone(), touch.clone()]);
     auth.set_pin(Some(PIN));
     let shell = Arc::new(FakeShell::default());
     let lock = Arc::new(FakeLock(AtomicBool::new(false)));
     let listener = UnixListener::bind(&proxy).expect("bind");
     let deps = Deps {
         auth: auth.clone(),
-        keys: Arc::new(RwLock::new(vec![enrolled(&key, 0x05)])),
+        keys: Arc::new(RwLock::new(vec![enrolled_found_by(&key, 0x05, &touch)])),
         runtime_dir: tmp.path().to_owned(),
         hosts: Arc::default(),
         known_hosts: tmp.path().join("known_hosts"),

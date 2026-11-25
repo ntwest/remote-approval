@@ -2,7 +2,7 @@
 //! cancel, a key that ignores cancel, PIN failures and the key store. No real key is touched.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use seat_agent_proxy::auth::Authenticator;
 use seat_agent_proxy::keyops::KeyOps;
 use seat_agent_proxy::keys::{EnrolledKey, load_keys, reload_keys};
 use seat_agent_proxy::sksig::sk_signature;
-use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled};
+use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled, enrolled_found_by};
 use signature::Verifier;
 use ssh_key::private::{Ed25519Keypair, KeypairData};
 use ssh_key::{LineEnding, PrivateKey};
@@ -215,6 +215,7 @@ fn seat_with(file: &Path) -> SeatConfig {
     SeatConfig {
         keys: vec![KeyEntry {
             file: file.to_owned(),
+            found_by: None,
             purposes: Purposes {
                 login: false,
                 approval: true,
@@ -256,7 +257,7 @@ fn load_keys_reads_an_sk_handle() {
     let soft = SoftSkKey::generate();
     let public = soft.public();
     let sk_public = public.key_data().sk_ed25519().expect("sk").clone();
-    let pair = ssh_key::private::SkEd25519::new(sk_public, 0x05, vec![1, 2, 3]).expect("pair");
+    let pair = ssh_key::private::SkEd25519::new(sk_public, 0x01, vec![1, 2, 3]).expect("pair");
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("id_ed25519_sk");
     PrivateKey::new(KeypairData::SkEd25519(pair), "")
@@ -272,8 +273,124 @@ fn load_keys_reads_an_sk_handle() {
     assert_eq!(key.public, public);
     assert_eq!(key.handle, [1, 2, 3]);
     assert_eq!(key.application, "ssh:");
-    assert_eq!(key.flags, 0x05);
+    assert_eq!(key.flags, 0x01);
     assert!(key.purposes.approval && !key.purposes.login);
+}
+
+/// Writes `soft`'s handle file with `flags` and credential id `handle`.
+fn write_handle(dir: &Path, name: &str, soft: &SoftSkKey, flags: u8, handle: &[u8]) -> PathBuf {
+    let public = soft.public();
+    let sk_public = public.key_data().sk_ed25519().expect("sk").clone();
+    let pair = ssh_key::private::SkEd25519::new(sk_public, flags, handle.to_vec()).expect("pair");
+    let file = dir.join(name);
+    PrivateKey::new(KeypairData::SkEd25519(pair), "")
+        .expect("sk key")
+        .write_openssh_file(&file, LineEnding::LF)
+        .expect("write key");
+    file
+}
+
+fn seat_found_by(file: &Path, found_by: Option<&Path>) -> SeatConfig {
+    let mut seat = seat_with(file);
+    seat.keys[0].found_by = found_by.map(Path::to_owned);
+    seat
+}
+
+#[test]
+fn pin_key_without_found_by_is_refused_naming_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = write_handle(dir.path(), "id_pin", &SoftSkKey::generate(), 0x05, &[1]);
+    let err = load_keys(&seat_found_by(&file, None)).expect_err("PIN key needs found_by");
+    assert!(err.contains(&file.display().to_string()), "{err}");
+    assert!(err.contains("found_by"), "{err}");
+}
+
+#[test]
+fn found_by_pointing_at_a_pin_key_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = write_handle(dir.path(), "id_pin", &SoftSkKey::generate(), 0x05, &[1]);
+    let other = write_handle(dir.path(), "id_pin2", &SoftSkKey::generate(), 0x05, &[2]);
+    let err = load_keys(&seat_found_by(&file, Some(&other))).expect_err("partner needs PIN");
+    assert!(err.contains(&other.display().to_string()), "{err}");
+    assert!(err.contains("PIN"), "{err}");
+}
+
+#[test]
+fn found_by_that_cannot_be_read_is_refused_naming_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = write_handle(dir.path(), "id_pin", &SoftSkKey::generate(), 0x05, &[1]);
+    let missing = dir.path().join("no_such_key");
+    let err = load_keys(&seat_found_by(&file, Some(&missing))).expect_err("missing partner");
+    assert!(err.contains(&missing.display().to_string()), "{err}");
+}
+
+#[test]
+fn found_by_sets_the_probe_credential() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (pin, touch) = (SoftSkKey::generate(), SoftSkKey::generate());
+    let file = write_handle(dir.path(), "id_pin", &pin, 0x05, &[1]);
+    let partner = write_handle(dir.path(), "id_touch", &touch, 0x01, &[9, 9]);
+
+    let keys = load_keys(&seat_found_by(&file, Some(&partner))).expect("loads");
+
+    let [key] = keys.as_slice() else {
+        panic!("one key, got {}", keys.len())
+    };
+    assert_eq!(key.public, pin.public());
+    assert_eq!(key.handle, [1]);
+    assert_eq!(key.probe.public, touch.public());
+    assert_eq!(key.probe.handle, [9, 9]);
+    assert_eq!(key.probe.application, "ssh:");
+    assert_eq!(key.probe_credential().handle, [9, 9]);
+}
+
+#[test]
+fn a_touch_key_probes_its_own_credential() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let touch = SoftSkKey::generate();
+    let file = write_handle(dir.path(), "id_touch", &touch, 0x01, &[4, 5]);
+    let keys = load_keys(&seat_found_by(&file, None)).expect("loads");
+    assert_eq!(keys[0].probe.public, touch.public());
+    assert_eq!(keys[0].probe.handle, [4, 5]);
+}
+
+#[test]
+fn pin_key_is_found_through_its_touch_credential() {
+    let (pin_soft, touch) = (SoftSkKey::generate(), SoftSkKey::generate());
+    let fake = Arc::new(FakeAuthenticator::new());
+    fake.plug(DEV, &[pin_soft.clone(), touch.clone()]);
+    let ops = KeyOps::new(
+        Arc::clone(&fake) as Arc<dyn Authenticator>,
+        no_log,
+        Arc::new(|| {}),
+    );
+    let key = enrolled_found_by(&pin_soft, 0x05, &touch);
+
+    assert_eq!(ops.find_device(&key).as_deref(), Some(DEV));
+    let ended = AtomicBool::new(false);
+    let blob = ops
+        .sign(DEV, &key, b"data", Some(&pin(b"1234")), &ended)
+        .expect("right PIN signs");
+    assert!(verifies(&pin_soft, b"data", &blob));
+}
+
+#[test]
+fn a_pin_key_is_invisible_to_a_probe_of_itself() {
+    // The fake models credProtect: the PIN key alone answers no without the PIN.
+    let soft = SoftSkKey::generate();
+    let (_fake, ops, _) = rig(&soft);
+    assert_eq!(ops.find_device(&enrolled(&soft, 0x05)), None);
+}
+
+#[test]
+fn pin_key_whose_partner_is_unplugged_gets_no_card() {
+    let (pin_soft, touch) = (SoftSkKey::generate(), SoftSkKey::generate());
+    // The device holds the PIN key only; its touch partner is on another security key.
+    let (_fake, ops, _) = rig(&pin_soft);
+    assert_eq!(
+        ops.find_device(&enrolled_found_by(&pin_soft, 0x05, &touch)),
+        None
+    );
 }
 
 #[test]

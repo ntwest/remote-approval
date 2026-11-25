@@ -25,8 +25,20 @@ pub struct EnrolledKey {
     /// The FIDO relying party, `ssh:` or `ssh:<name>`.
     pub application: String,
     pub flags: u8,
+    /// The credential the probe asks the plugged keys about.
+    pub probe: Probe,
     pub purposes: Purposes,
     pub logins: Vec<UserHost>,
+}
+
+/// The credential the service asks a device about, with no touch and no PIN, to find the key.
+/// A key that needs the PIN is hidden from that question, so it is found through a touch
+/// credential on the same security key (`found_by` in the seat config).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    pub public: ssh_key::PublicKey,
+    pub handle: Vec<u8>,
+    pub application: String,
 }
 
 impl EnrolledKey {
@@ -50,6 +62,15 @@ impl EnrolledKey {
             handle: &self.handle,
         }
     }
+
+    /// The credential the probe asks about, as libfido2 asks for it.
+    #[must_use]
+    pub fn probe_credential(&self) -> Credential<'_> {
+        Credential {
+            application: &self.probe.application,
+            handle: &self.probe.handle,
+        }
+    }
 }
 
 /// Reads every key file in `cfg`.
@@ -57,7 +78,8 @@ impl EnrolledKey {
 /// # Errors
 ///
 /// The first file that cannot be read, is encrypted, or is not an `sk-ssh-ed25519` handle,
-/// named in the message.
+/// named in the message; also a key that needs the PIN with no `found_by`, or whose `found_by`
+/// needs the PIN too.
 pub fn load_keys(cfg: &SeatConfig) -> Result<Vec<EnrolledKey>, String> {
     cfg.keys.iter().map(load_key).collect()
 }
@@ -87,9 +109,17 @@ pub fn reload_keys<S: BuildHasher + Default>(
     Ok(count)
 }
 
-fn load_key(entry: &KeyEntry) -> Result<EnrolledKey, String> {
-    let name = entry.file.display();
-    let key = PrivateKey::read_openssh_file(&entry.file).map_err(|e| format!("{name}: {e}"))?;
+/// What a handle file holds.
+struct HandleFile {
+    public: ssh_key::PublicKey,
+    handle: Vec<u8>,
+    application: String,
+    flags: u8,
+}
+
+fn read_handle(file: &Path) -> Result<HandleFile, String> {
+    let name = file.display();
+    let key = PrivateKey::read_openssh_file(file).map_err(|e| format!("{name}: {e}"))?;
     if key.is_encrypted() {
         return Err(format!(
             "{name}: encrypted key file; a security-key handle needs no passphrase"
@@ -98,11 +128,52 @@ fn load_key(entry: &KeyEntry) -> Result<EnrolledKey, String> {
     let Some(sk) = key.key_data().sk_ed25519() else {
         return Err(format!("{name}: not an sk-ssh-ed25519 security-key handle"));
     };
-    Ok(EnrolledKey {
+    Ok(HandleFile {
         public: key.public_key().clone(),
         handle: sk.key_handle().to_vec(),
         application: sk.public().application().to_owned(),
         flags: sk.flags(),
+    })
+}
+
+fn load_key(entry: &KeyEntry) -> Result<EnrolledKey, String> {
+    let own = read_handle(&entry.file)?;
+    let name = entry.file.display();
+    let needs_pin = own.flags & USER_VERIFICATION != 0;
+    let probe = match &entry.found_by {
+        Some(partner) => {
+            let found = read_handle(partner).map_err(|e| format!("{name}: found_by {e}"))?;
+            if found.flags & USER_VERIFICATION != 0 {
+                return Err(format!(
+                    "{name}: found_by {}: needs the PIN, so it cannot find another key; \
+                     name a touch key",
+                    partner.display()
+                ));
+            }
+            Probe {
+                public: found.public,
+                handle: found.handle,
+                application: found.application,
+            }
+        }
+        None if needs_pin => {
+            return Err(format!(
+                "{name}: the key needs the PIN, so it hides itself from the no-PIN probe; \
+                 set found_by to a touch key on the same security key"
+            ));
+        }
+        None => Probe {
+            public: own.public.clone(),
+            handle: own.handle.clone(),
+            application: own.application.clone(),
+        },
+    };
+    Ok(EnrolledKey {
+        public: own.public,
+        handle: own.handle,
+        application: own.application,
+        flags: own.flags,
+        probe,
         purposes: entry.purposes,
         logins: entry.logins.clone(),
     })

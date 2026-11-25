@@ -9,7 +9,7 @@ use machine_config::Purposes;
 use trust::testkit::SoftSkKey;
 
 use crate::auth::Authenticator;
-use crate::keys::{EnrolledKey, USER_PRESENCE, USER_VERIFICATION};
+use crate::keys::{EnrolledKey, Probe, USER_PRESENCE, USER_VERIFICATION};
 
 /// PIN tries a fresh key has.
 const FULL_RETRIES: u32 = 8;
@@ -30,6 +30,11 @@ pub fn enrolled(soft: &SoftSkKey, flags: u8) -> EnrolledKey {
         |sk| (sk.application().to_owned(), sk.public_key().0.to_vec()),
     );
     EnrolledKey {
+        probe: Probe {
+            public: public.clone(),
+            handle: handle.clone(),
+            application: application.clone(),
+        },
         public,
         handle,
         application,
@@ -39,6 +44,16 @@ pub fn enrolled(soft: &SoftSkKey, flags: u8) -> EnrolledKey {
             approval: true,
         },
         logins: Vec::new(),
+    }
+}
+
+/// An enrolled key for `soft` found through `touch`'s credential, as a `found_by` key is: the
+/// probe asks about `touch`, which the device must hold.
+#[must_use]
+pub fn enrolled_found_by(soft: &SoftSkKey, flags: u8, touch: &SoftSkKey) -> EnrolledKey {
+    EnrolledKey {
+        probe: enrolled(touch, USER_PRESENCE).probe,
+        ..enrolled(soft, flags)
     }
 }
 
@@ -237,7 +252,12 @@ impl Authenticator for FakeAuthenticator {
         if d.in_flight > 0 {
             return Err(FidoError::Other(FIDO_ERR_RX));
         }
-        Ok(d.keys.iter().any(|k| k.public() == key.public))
+        // As a real key enrolled with credProtect "UV required": a PIN key asked about itself
+        // answers no without the PIN, so it is found through its `found_by` touch credential.
+        if key.needs_pin() && key.probe.public == key.public {
+            return Ok(false);
+        }
+        Ok(d.keys.iter().any(|k| k.public() == key.probe.public))
     }
 
     fn retries(&self, dev: &str) -> Result<u32, FidoError> {

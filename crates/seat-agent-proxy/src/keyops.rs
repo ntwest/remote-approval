@@ -88,15 +88,15 @@ impl KeyOps {
         devices.into_iter().find(|dev| {
             let known = found.entry(dev.clone()).or_default();
             if at_key.contains_key(dev) || held_dev.as_deref() == Some(dev.as_str()) {
-                return known.contains(&key.handle);
+                return known.contains(&key.probe.handle);
             }
             match self.auth.holds(dev, key) {
                 Ok(true) | Err(FidoError::PinRequired) => {
-                    known.insert(key.handle.clone());
+                    known.insert(key.probe.handle.clone());
                     true
                 }
                 Ok(false) => {
-                    known.remove(&key.handle);
+                    known.remove(&key.probe.handle);
                     false
                 }
                 Err(_) => false,

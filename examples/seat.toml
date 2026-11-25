@@ -9,6 +9,12 @@ file = "~/.ssh/id_ed25519_sk_login_a"
 purposes = ["login", "approval"]            # one key may do both
 logins = ["root@server-a", "admin@server-b"] # user@host it may log in as
 
+[[key]]
+file = "~/.ssh/id_ed25519_sk_login_pin_a"   # a key that needs the PIN (verify-required)
+found_by = "~/.ssh/id_ed25519_sk_approval_a" # touch key on the same security key; finds it
+purposes = ["login"]
+logins = ["root@server-b"]
+
 [[host]]
 alias = "server-a-root"   # ssh alias
 host = "server-a"         # name used in logins: the name ssh records in known_hosts for

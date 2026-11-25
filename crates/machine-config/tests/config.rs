@@ -19,7 +19,7 @@ fn seat_err(text: &str) -> String {
 fn examples_parse() {
     let seat = include_str!("../../../examples/seat.toml");
     let seat = load_seat(seat, home()).unwrap();
-    assert_eq!(seat.keys.len(), 2);
+    assert_eq!(seat.keys.len(), 3);
     assert_eq!(seat.hosts.len(), 2);
     assert!(seat.hosts[0].forward);
     assert!(!seat.hosts[1].forward);
@@ -38,6 +38,21 @@ fn tilde_expands_to_home() {
     .unwrap();
     assert_eq!(seat.keys[0].file, PathBuf::from("/home/someone/.ssh/k"));
     assert_eq!(seat.keys[1].file, PathBuf::from("/abs/k2"));
+}
+
+#[test]
+fn found_by_is_parsed_and_expanded() {
+    let seat = load_seat(
+        "[[key]]\nfile = \"/abs/pin\"\npurposes = [\"approval\"]\nfound_by = \"~/.ssh/touch\"\n\
+         [[key]]\nfile = \"/abs/touch\"\npurposes = [\"approval\"]\n",
+        home(),
+    )
+    .unwrap();
+    assert_eq!(
+        seat.keys[0].found_by,
+        Some(PathBuf::from("/home/someone/.ssh/touch"))
+    );
+    assert_eq!(seat.keys[1].found_by, None);
 }
 
 #[test]
