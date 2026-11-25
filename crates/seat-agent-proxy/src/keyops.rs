@@ -132,29 +132,54 @@ impl KeyOps {
         pin: Option<&PinBuf>,
         ended: &AtomicBool,
     ) -> Result<Vec<u8>, FidoError> {
-        {
-            let mut at_key = lock(&self.at_key);
-            loop {
-                if ended.load(Ordering::SeqCst) {
-                    return Err(FidoError::Cancelled);
-                }
-                if !at_key.contains_key(dev) {
-                    at_key.insert(dev.to_owned(), address(ended));
-                    break;
-                }
-                at_key = self
-                    .device_free
-                    .wait_timeout(at_key, POLL)
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .0;
-            }
-        }
+        self.take_device(dev, ended)?;
         let signed = self.sign_until_ended(dev, key, data, pin, ended);
         self.let_go(dev, ended);
         if ended.load(Ordering::SeqCst) {
             return Err(FidoError::Cancelled);
         }
         signed
+    }
+
+    /// Checks `pin` on `dev` with no touch, once no sign or other check is there. As
+    /// [`KeyOps::sign`], `ended` set before the key is reached ends it, and it never overlaps
+    /// another call on the device.
+    ///
+    /// # Errors
+    /// [`FidoError::Cancelled`] once `ended` is set, or the key's error, including
+    /// [`FidoError::Unsupported`] for a key that cannot check a PIN without a touch.
+    pub fn check_pin(&self, dev: &str, pin: &PinBuf, ended: &AtomicBool) -> Result<(), FidoError> {
+        self.take_device(dev, ended)?;
+        let checked = self.auth.check_pin(dev, pin);
+        {
+            let mut at_key = lock(&self.at_key);
+            at_key.remove(dev);
+            self.device_free.notify_all();
+        }
+        if ended.load(Ordering::SeqCst) {
+            return Err(FidoError::Cancelled);
+        }
+        checked
+    }
+
+    /// Waits until no call of ours is on `dev`, then takes it for the request whose `ended` flag
+    /// this is.
+    fn take_device(&self, dev: &str, ended: &AtomicBool) -> Result<(), FidoError> {
+        let mut at_key = lock(&self.at_key);
+        loop {
+            if ended.load(Ordering::SeqCst) {
+                return Err(FidoError::Cancelled);
+            }
+            if !at_key.contains_key(dev) {
+                at_key.insert(dev.to_owned(), address(ended));
+                return Ok(());
+            }
+            at_key = self
+                .device_free
+                .wait_timeout(at_key, POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// The sign itself, with a watcher that cancels it when `ended` is set.

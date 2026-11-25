@@ -480,6 +480,27 @@ fn at_the_card(
             None => (None, None),
             Some(ask) => match take_pin(state, stream, &shown, &ask.channel, deadline) {
                 Ok(p) => {
+                    // The card keeps saying the PIN is being checked: the key icon comes only
+                    // once the key has accepted the PIN, so a wrong one never shows it.
+                    let p = match check_pin(state, stream, &mut shown, &job.dev, p, deadline) {
+                        Ok(p) => p,
+                        Err(CheckEnd::Wrong) => {
+                            match next_pin_ask(state, &mut shown, &job.dev, ask.tries) {
+                                Ok(next) => {
+                                    pin = Some(next);
+                                    continue;
+                                }
+                                Err(text) => return key_failed(state, shown, text, deadline),
+                            }
+                        }
+                        Err(CheckEnd::Failed(e)) => {
+                            log(&format!("refused: the security key failed: {e:?}"));
+                            return key_failed(state, shown, pin::refusal(e), deadline);
+                        }
+                        Err(CheckEnd::Ended(reply)) => {
+                            return ended_at_pin(state, stream, shown, reply, deadline);
+                        }
+                    };
                     shown.update(shell, CardState::Touch, None);
                     (Some(p), ask.tries)
                 }
@@ -554,6 +575,64 @@ fn take_pin(
             Reply::Stopped
         })
     })
+}
+
+/// Why a PIN check did not end in "accepted".
+enum CheckEnd {
+    /// The key said the PIN is wrong.
+    Wrong,
+    /// The key failed some other way.
+    Failed(FidoError),
+    /// The request ended while the key was being asked.
+    Ended(Reply),
+}
+
+/// Has the key check `pin` with no touch on a thread of its own, and waits for the answer, the
+/// card's, a lock or the deadline. The PIN comes back for the sign when the key accepted it or
+/// cannot check it; otherwise the thread wipes it once the key has answered.
+fn check_pin(
+    state: &Arc<State>,
+    stream: &UnixStream,
+    shown: &mut Shown,
+    dev: &str,
+    pin: PinBuf,
+    deadline: Instant,
+) -> Result<PinBuf, CheckEnd> {
+    let (tx, answer) = mpsc::channel();
+    let ended = Arc::new(AtomicBool::new(false));
+    let (s, dev, ended_there) = (Arc::clone(state), dev.to_owned(), Arc::clone(&ended));
+    std::thread::spawn(move || {
+        let checked = s.keyops.check_pin(&dev, &pin, &ended_there);
+        // Nobody listens once the request has ended; the PIN is wiped when the send fails.
+        let _ = tx.send((checked, pin));
+    });
+    let got = RefCell::new(None);
+    let reply = shown.wait(deadline, &|| {
+        if state.deps.lock.locked() || peer_gone(stream) {
+            return false;
+        }
+        if let Ok(a) = answer.try_recv() {
+            *got.borrow_mut() = Some(a);
+            return false;
+        }
+        true
+    });
+    let Some((checked, pin)) = got.into_inner() else {
+        ended.store(true, Ordering::SeqCst);
+        return Err(CheckEnd::Ended(reply));
+    };
+    match checked {
+        Ok(()) => {
+            (state.deps.log)("PIN accepted");
+            Ok(pin)
+        }
+        Err(FidoError::Unsupported) => {
+            (state.deps.log)("the key cannot check a PIN without a touch: signing unchecked");
+            Ok(pin)
+        }
+        Err(FidoError::PinInvalid) => Err(CheckEnd::Wrong),
+        Err(e) => Err(CheckEnd::Failed(e)),
+    }
 }
 
 /// The request ended while its card waited for the PIN; the key was never asked.

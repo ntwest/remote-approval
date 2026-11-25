@@ -25,6 +25,13 @@ pub(crate) struct FidoAssert {
     _marker: PhantomData<(*mut u8, PhantomPinned)>,
 }
 
+/// Opaque `fido_credman_metadata_t`.
+#[repr(C)]
+pub(crate) struct FidoCredmanMetadata {
+    _data: [u8; 0],
+    _marker: PhantomData<(*mut u8, PhantomPinned)>,
+}
+
 /// `fido_opt_t`, a C enum, so passed as `int`.
 pub(crate) type FidoOpt = c_int;
 pub(crate) const FIDO_OPT_OMIT: FidoOpt = 0;
@@ -32,6 +39,8 @@ pub(crate) const FIDO_OPT_FALSE: FidoOpt = 1;
 pub(crate) const FIDO_OPT_TRUE: FidoOpt = 2;
 
 pub(crate) const FIDO_OK: c_int = 0x00;
+pub(crate) const FIDO_ERR_INVALID_COMMAND: c_int = 0x01;
+pub(crate) const FIDO_ERR_UNSUPPORTED_OPTION: c_int = 0x2b;
 pub(crate) const FIDO_ERR_KEEPALIVE_CANCEL: c_int = 0x2d;
 pub(crate) const FIDO_ERR_NO_CREDENTIALS: c_int = 0x2e;
 pub(crate) const FIDO_ERR_USER_ACTION_TIMEOUT: c_int = 0x2f;
@@ -90,4 +99,12 @@ unsafe extern "C" {
     pub(crate) fn fido_assert_sig_len(assert: *const FidoAssert, idx: usize) -> usize;
     pub(crate) fn fido_assert_flags(assert: *const FidoAssert, idx: usize) -> u8;
     pub(crate) fn fido_assert_sigcount(assert: *const FidoAssert, idx: usize) -> u32;
+
+    pub(crate) fn fido_credman_metadata_new() -> *mut FidoCredmanMetadata;
+    pub(crate) fn fido_credman_metadata_free(metadata: *mut *mut FidoCredmanMetadata);
+    pub(crate) fn fido_credman_get_dev_metadata(
+        dev: *mut FidoDev,
+        metadata: *mut FidoCredmanMetadata,
+        pin: *const c_char,
+    ) -> c_int;
 }

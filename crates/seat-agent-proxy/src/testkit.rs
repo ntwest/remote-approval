@@ -74,6 +74,12 @@ struct Settings {
     touch_after: Duration,
     pin: Option<String>,
     ignores_cancel: bool,
+    /// Whether keys answer the PIN check; without it they say `Unsupported`.
+    credman: bool,
+    /// How long a PIN check takes.
+    check_delay: Duration,
+    /// `"check_pin"` and `"sign"`, in the order they reached a key.
+    calls: Vec<&'static str>,
 }
 
 /// Plugged devices holding software keys. Defaults: touched after 50 ms, PIN `1234`, eight
@@ -98,6 +104,9 @@ impl FakeAuthenticator {
                 touch_after: Duration::from_millis(50),
                 pin: Some("1234".to_owned()),
                 ignores_cancel: false,
+                credman: true,
+                check_delay: Duration::ZERO,
+                calls: Vec::new(),
             }),
         }
     }
@@ -145,6 +154,23 @@ impl FakeAuthenticator {
         self.settings().ignores_cancel = ignores;
     }
 
+    /// Whether keys can check a PIN without a touch (the default); if not, they answer
+    /// [`FidoError::Unsupported`].
+    pub fn set_credman(&self, credman: bool) {
+        self.settings().credman = credman;
+    }
+
+    /// How long a PIN check takes at the key.
+    pub fn set_check_delay(&self, delay: Duration) {
+        self.settings().check_delay = delay;
+    }
+
+    /// The calls that reached a key, `"check_pin"` and `"sign"`, in order.
+    #[must_use]
+    pub fn calls(&self) -> Vec<&'static str> {
+        self.settings().calls.clone()
+    }
+
     /// Whether a sign is at `dev` now.
     #[must_use]
     pub fn signing(&self, dev: &str) -> bool {
@@ -190,27 +216,11 @@ impl FakeAuthenticator {
             .ok_or(FidoError::NoCredential)?
             .clone();
         if key.needs_pin() {
-            let expected = expected.as_deref().ok_or(FidoError::PinNotSet)?;
+            if expected.is_none() {
+                return Err(FidoError::PinNotSet);
+            }
             let given = pin.ok_or(FidoError::PinRequired)?;
-            if d.retries == 0 {
-                return Err(FidoError::PinBlocked);
-            }
-            if d.wrong_in_row >= PIN_AUTH_BLOCK {
-                return Err(FidoError::PinAuthBlocked);
-            }
-            if given.expose() != expected.as_bytes() {
-                d.retries -= 1;
-                d.wrong_in_row += 1;
-                return Err(if d.retries == 0 {
-                    FidoError::PinBlocked
-                } else if d.wrong_in_row >= PIN_AUTH_BLOCK {
-                    FidoError::PinAuthBlocked
-                } else {
-                    FidoError::PinInvalid
-                });
-            }
-            d.retries = FULL_RETRIES;
-            d.wrong_in_row = 0;
+            verify_pin(d, expected.as_deref(), given)?;
         }
         d.signs += 1;
         d.in_flight += 1;
@@ -236,6 +246,31 @@ impl FakeAuthenticator {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// Checks `given` against `expected` as a key does, counting a wrong one against `d`.
+fn verify_pin(d: &mut FakeDevice, expected: Option<&str>, given: &PinBuf) -> Result<(), FidoError> {
+    let expected = expected.ok_or(FidoError::PinNotSet)?;
+    if d.retries == 0 {
+        return Err(FidoError::PinBlocked);
+    }
+    if d.wrong_in_row >= PIN_AUTH_BLOCK {
+        return Err(FidoError::PinAuthBlocked);
+    }
+    if given.expose() != expected.as_bytes() {
+        d.retries -= 1;
+        d.wrong_in_row += 1;
+        return Err(if d.retries == 0 {
+            FidoError::PinBlocked
+        } else if d.wrong_in_row >= PIN_AUTH_BLOCK {
+            FidoError::PinAuthBlocked
+        } else {
+            FidoError::PinInvalid
+        });
+    }
+    d.retries = FULL_RETRIES;
+    d.wrong_in_row = 0;
+    Ok(())
 }
 
 impl Authenticator for FakeAuthenticator {
@@ -269,6 +304,31 @@ impl Authenticator for FakeAuthenticator {
             .ok_or(FidoError::Other(FIDO_ERR_RX))
     }
 
+    fn check_pin(&self, dev: &str, pin: &PinBuf) -> Result<(), FidoError> {
+        let delay = {
+            let mut s = self.settings();
+            s.calls.push("check_pin");
+            s.check_delay
+        };
+        std::thread::sleep(delay);
+        let mut s = self.settings();
+        let Settings {
+            devices,
+            pin: expected,
+            credman,
+            ..
+        } = &mut *s;
+        let d = devices.get_mut(dev).ok_or(FidoError::Other(FIDO_ERR_RX))?;
+        // As a real key: a device busy with a sign answers no other call.
+        if d.in_flight > 0 {
+            return Err(FidoError::Other(FIDO_ERR_RX));
+        }
+        if !*credman {
+            return Err(FidoError::Unsupported);
+        }
+        verify_pin(d, expected.as_deref(), pin)
+    }
+
     fn sign(
         &self,
         dev: &str,
@@ -276,6 +336,7 @@ impl Authenticator for FakeAuthenticator {
         data: &[u8],
         pin: Option<&PinBuf>,
     ) -> Result<Vec<u8>, FidoError> {
+        self.settings().calls.push("sign");
         let soft = self.admit(dev, key, pin)?;
         let touched = if key.needs_touch() {
             self.touch(dev)

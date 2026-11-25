@@ -29,6 +29,8 @@ pub enum FidoError {
     PinRequired,
     Cancelled,
     Timeout,
+    /// The key has no credential management, so it cannot check a PIN without a touch.
+    Unsupported,
     Other(i32),
 }
 
@@ -44,6 +46,7 @@ impl FidoError {
             ffi::FIDO_ERR_PIN_NOT_SET => Self::PinNotSet,
             ffi::FIDO_ERR_PIN_REQUIRED => Self::PinRequired,
             ffi::FIDO_ERR_KEEPALIVE_CANCEL => Self::Cancelled,
+            ffi::FIDO_ERR_INVALID_COMMAND | ffi::FIDO_ERR_UNSUPPORTED_OPTION => Self::Unsupported,
             ffi::FIDO_ERR_USER_ACTION_TIMEOUT | ffi::FIDO_ERR_ACTION_TIMEOUT => Self::Timeout,
             other => Self::Other(other),
         }
@@ -61,6 +64,7 @@ impl fmt::Display for FidoError {
             Self::PinRequired => f.write_str("PIN required"),
             Self::Cancelled => f.write_str("cancelled"),
             Self::Timeout => f.write_str("timed out"),
+            Self::Unsupported => f.write_str("not supported by the key"),
             Self::Other(code) => write!(f, "libfido2 error {code}"),
         }
     }
@@ -165,6 +169,26 @@ pub struct Assertion {
     pub signature: Vec<u8>,
     pub flags: u8,
     pub counter: u32,
+}
+
+/// Owns a `fido_credman_metadata_t`.
+struct CredmanMetadata(NonNull<ffi::FidoCredmanMetadata>);
+
+impl CredmanMetadata {
+    fn new() -> Result<Self, FidoError> {
+        // SAFETY: plain allocation call; a null result is handled below.
+        NonNull::new(unsafe { ffi::fido_credman_metadata_new() })
+            .map(Self)
+            .ok_or(FidoError::Other(FIDO_ERR_INTERNAL))
+    }
+}
+
+impl Drop for CredmanMetadata {
+    fn drop(&mut self) {
+        let mut raw = self.0.as_ptr();
+        // SAFETY: `raw` came from fido_credman_metadata_new and is freed once, here.
+        unsafe { ffi::fido_credman_metadata_free(&raw mut raw) };
+    }
 }
 
 /// Owns a `fido_dev_t`, closing it (if opened) and freeing it on drop.
@@ -307,6 +331,28 @@ impl Device {
         u32::try_from(left).map_err(|_| FidoError::Other(FIDO_ERR_INTERNAL))
     }
 
+    /// Checks `pin` against the key with no touch, by reading the key's credential-management
+    /// metadata, which the key allows only with a valid PIN token. A wrong PIN costs one try,
+    /// as at a sign.
+    ///
+    /// # Errors
+    /// [`FidoError::PinInvalid`] and the other PIN errors as a sign gives them, and
+    /// [`FidoError::Unsupported`] for a key without credential management; the PIN is then
+    /// unchecked.
+    pub fn check_pin(&mut self, pin: &PinBuf) -> Result<(), FidoError> {
+        let metadata = CredmanMetadata::new()?;
+        // SAFETY: the device is open and owned by `self`; `metadata` is the live object it
+        // owns; the PIN is a NUL-terminated string (PinBuf's invariant) that outlives the call,
+        // and libfido2 does not keep it.
+        check(unsafe {
+            ffi::fido_credman_get_dev_metadata(
+                self.handle.ptr.as_ptr(),
+                metadata.0.as_ptr(),
+                pin.as_c_ptr(),
+            )
+        })
+    }
+
     /// Sign `client_data_hash` with `cred`. Blocks until the key answers, the touch times out,
     /// or a [`Canceller`] cancels it.
     ///
@@ -419,6 +465,8 @@ mod tests {
             (0x35, FidoError::PinNotSet),
             (0x36, FidoError::PinRequired),
             (0x2d, FidoError::Cancelled),
+            (0x01, FidoError::Unsupported),
+            (0x2b, FidoError::Unsupported),
             (0x2f, FidoError::Timeout),
             (0x3a, FidoError::Timeout),
             (-7, FidoError::Other(-7)),

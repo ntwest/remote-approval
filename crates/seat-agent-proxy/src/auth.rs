@@ -42,6 +42,13 @@ pub trait Authenticator: Send + Sync {
     /// The key's error.
     fn retries(&self, dev: &str) -> Result<u32, FidoError>;
 
+    /// Checks `pin` on the key at `dev` with no touch. A wrong PIN costs one try, as at a sign.
+    ///
+    /// # Errors
+    /// [`FidoError::PinInvalid`] and the other PIN errors, [`FidoError::Unsupported`] for a key
+    /// that cannot check a PIN without a touch (the PIN is then unchecked), or the key's error.
+    fn check_pin(&self, dev: &str, pin: &PinBuf) -> Result<(), FidoError>;
+
     /// Signs `data` with `key` on the key at `dev`, returning the finished SSH signature blob.
     /// Blocks until the key answers, its touch times out, or [`Authenticator::cancel`].
     ///
@@ -89,6 +96,10 @@ impl Authenticator for Libfido2 {
 
     fn retries(&self, dev: &str) -> Result<u32, FidoError> {
         open_for_question(dev)?.retries()
+    }
+
+    fn check_pin(&self, dev: &str, pin: &PinBuf) -> Result<(), FidoError> {
+        open_for_question(dev)?.check_pin(pin)
     }
 
     fn sign(

@@ -663,6 +663,75 @@ fn wrong_pin_with_tries_left_asks_again_within_the_deadline() {
     assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
 }
 
+/// The state of every card payload shown or updated so far, in order.
+fn states(r: &Rig) -> Vec<String> {
+    r.shows()
+        .iter()
+        .map(|v| v["state"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn wrong_pin_never_shows_the_touch_state() {
+    let r = rig(this_process_peers(), 6);
+    let reply = r.ask();
+    let next = enter(&r, 0, WRONG);
+    assert!(rows_have(&next, "Wrong PIN, 7 tries left"), "{next}");
+    assert!(
+        !states(&r).iter().any(|s| s == "touch"),
+        "the key icon showed for a wrong PIN: {:?}",
+        states(&r)
+    );
+    assert_eq!(r.auth.signs(DEV), 0, "a wrong PIN never reaches the sign");
+    assert_eq!(r.auth.calls(), ["check_pin"]);
+    assert!(send_pin(&socket_of(&next), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+}
+
+#[test]
+fn right_pin_shows_touch_only_after_the_check() {
+    let r = rig(this_process_peers(), 6);
+    r.auth.set_check_delay(Duration::from_millis(600));
+    let reply = r.ask();
+    assert!(send_pin(&socket_of(&r.pin_card(0)), PIN));
+    // Mid-check: the card still says the PIN is being checked, and no sign has started.
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(states(&r).last().map(String::as_str), Some("pin"));
+    assert!(!states(&r).iter().any(|s| s == "touch"), "{:?}", states(&r));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+    let states = states(&r);
+    let pin = states.iter().position(|s| s == "pin").expect("pin card");
+    let touch = states
+        .iter()
+        .position(|s| s == "touch")
+        .expect("touch card");
+    assert!(pin < touch, "{states:?}");
+    assert_eq!(r.auth.calls(), ["check_pin", "sign"]);
+}
+
+#[test]
+fn key_without_credman_still_signs() {
+    let r = rig(this_process_peers(), 6);
+    r.auth.set_credman(false);
+    let reply = r.ask();
+    assert!(send_pin(&socket_of(&r.pin_card(0)), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+    assert!(states(&r).iter().any(|s| s == "touch"), "{:?}", states(&r));
+    assert_eq!(r.auth.calls(), ["check_pin", "sign"]);
+}
+
+#[test]
+fn check_pin_wrong_pin_costs_one_try() {
+    let r = rig(this_process_peers(), 6);
+    let reply = r.ask();
+    let next = enter(&r, 0, WRONG);
+    assert_eq!(next["pinTries"], 7);
+    assert_eq!(r.auth.retries(DEV), Ok(7), "one try gone, not two");
+    assert!(send_pin(&socket_of(&next), PIN));
+    assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
+    assert_eq!(r.auth.retries(DEV), Ok(8), "a right PIN restores them");
+}
+
 #[test]
 fn wrong_pin_with_one_try_left_warns() {
     let r = rig(this_process_peers(), 6);

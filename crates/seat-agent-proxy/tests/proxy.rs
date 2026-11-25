@@ -158,6 +158,10 @@ impl Authenticator for Recording {
         self.fake.retries(dev)
     }
 
+    fn check_pin(&self, dev: &str, pin: &PinBuf) -> Result<(), FidoError> {
+        self.fake.check_pin(dev, pin)
+    }
+
     fn sign(
         &self,
         dev: &str,
