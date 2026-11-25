@@ -28,6 +28,9 @@ const OVERSIZED: &str = "oversized-pin-oversized-pin-oversized-pin-oversized-pin
 
 const DEV: &str = "/dev/fake-key-0";
 
+/// The helper's process name.
+const CARD_PIN: &str = "card-pin";
+
 /// Every log line from every test in this binary.
 static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -44,12 +47,25 @@ fn logged(what: &str) -> bool {
         .any(|l| l.contains(what))
 }
 
+/// Names this process `comm`, as the kernel lists it in `/proc/<pid>/stat`. The name belongs
+/// to the process's first thread; writing `/proc/<pid>/comm` sets it from any thread.
+fn name_process(comm: &str) {
+    let pid = std::process::id();
+    std::fs::write(format!("/proc/{pid}/comm"), comm).expect("sets the process name");
+}
+
+/// Names this process as the card helper, once, for the tests that connect from it.
+fn play_card_helper() {
+    static NAMED: std::sync::Once = std::sync::Once::new();
+    NAMED.call_once(|| name_process(CARD_PIN));
+}
+
 /// This test binary as the card helper and whatever started it as the desktop shell: a
 /// connection from this process passes the service's peer check.
 fn this_process_peers() -> PinPeers {
+    play_card_helper();
     let parent = rustix::process::getppid().expect("a parent");
     PinPeers {
-        card_pin: std::env::current_exe().expect("exe"),
         shell: std::fs::read_link(format!("/proc/{}/exe", parent.as_raw_nonzero()))
             .expect("parent exe"),
     }
@@ -360,24 +376,10 @@ fn a_pin_key_card_never_outlives_its_challenge() {
 }
 
 #[test]
-fn wrong_peer_refused() {
-    let peers = PinPeers {
-        card_pin: PathBuf::from("/nonexistent/card-pin"),
-        ..this_process_peers()
-    };
-    let r = rig(peers, 2);
-    let reply = r.ask();
-    let socket = socket_of(&r.pin_card(0));
-    assert_eq!(fetch(&socket), None, "no text for another program");
-    assert!(!send_pin(&socket, PIN));
-    assert!(logged("not the card helper"));
-    assert_eq!(reply.join().expect("reply"), vec![wire::FAILURE]);
-    assert_eq!(r.auth.signs(DEV), 0);
-    assert!(!socket.exists());
-
+fn wrong_shell_refused() {
+    play_card_helper();
     let peers = PinPeers {
         shell: PathBuf::from("/nonexistent/quickshell"),
-        ..this_process_peers()
     };
     let r = rig(peers, 2);
     let reply = r.ask();
@@ -538,10 +540,7 @@ fn shell_restart_ends_the_request_and_removes_socket() {
 fn a_new_shell_cannot_send_to_the_old_shells_card() {
     // Children of this test process play the card helper; this process plays the shell.
     let exe = std::env::current_exe().expect("exe");
-    let peers = PinPeers {
-        card_pin: exe.clone(),
-        shell: exe,
-    };
+    let peers = PinPeers { shell: exe };
     let tmp = tempfile::tempdir().expect("tmp");
     let ch = channel(tmp.path(), &peers);
     let socket = ch.path().to_owned();
@@ -561,8 +560,38 @@ fn a_new_shell_cannot_send_to_the_old_shells_card() {
     assert!(logged("not the shell that first used this card"));
 }
 
+#[test]
+fn peer_with_other_comm_is_refused() {
+    // Everything but the process name is right: this user, started by the "shell" (this
+    // process), and so the program file is this test binary's too.
+    let exe = std::env::current_exe().expect("exe");
+    let peers = PinPeers { shell: exe };
+    let tmp = tempfile::tempdir().expect("tmp");
+    let ch = channel(tmp.path(), &peers);
+    let socket = ch.path().to_owned();
+    let client = std::thread::spawn(move || {
+        (
+            helper_named(&socket, "fetch", "not-card-pin"),
+            helper_named(&socket, "send", "card-pin-x"),
+            helper(&socket, "send"),
+        )
+    });
+    let pin = ch.take(Instant::now() + Duration::from_secs(20), &|| true);
+    let (other, longer, card_pin) = client.join().expect("client");
+    assert!(!other, "another name is refused");
+    assert!(!longer, "a name that only starts with card-pin is refused");
+    assert!(card_pin, "the right name sends");
+    assert_eq!(pin.expect("pin").expose(), PIN.as_bytes());
+    assert!(logged("not the card helper"));
+}
+
 /// Runs this test binary as a card helper doing `role` on `socket`; whether it succeeded.
 fn helper(socket: &Path, role: &str) -> bool {
+    helper_named(socket, role, CARD_PIN)
+}
+
+/// [`helper`], with the process named `comm`.
+fn helper_named(socket: &Path, role: &str, comm: &str) -> bool {
     std::process::Command::new(std::env::current_exe().expect("exe"))
         .args([
             "--exact",
@@ -571,6 +600,7 @@ fn helper(socket: &Path, role: &str) -> bool {
             "--test-threads=1",
         ])
         .env("PIN_TEST_ROLE", role)
+        .env("PIN_TEST_COMM", comm)
         .env("PIN_TEST_SOCKET", socket)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -588,6 +618,7 @@ fn helper_process() {
         return;
     };
     let socket = PathBuf::from(socket);
+    name_process(&std::env::var("PIN_TEST_COMM").unwrap_or_else(|_| CARD_PIN.to_owned()));
     let ok = match role.to_str() {
         Some("fetch") => fetch(&socket).is_some(),
         Some("send") => send_pin(&socket, PIN),

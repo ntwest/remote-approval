@@ -124,7 +124,7 @@ pub struct Deps {
     pub notify: Arc<Notify>,
     /// Closes that notification, if it is still up.
     pub clear_notice: Arc<dyn Fn() + Send + Sync>,
-    /// The programs a PIN card's helper must be run by.
+    /// What may send a PIN: the card helper, run by the desktop shell.
     pub pin_peers: pin::PinPeers,
     /// The seat's ssh: a local caller running anything else is unverified.
     pub ssh_exe: PathBuf,

@@ -4,10 +4,13 @@
 //!
 //! The protocol has one line per message. The helper writes `FETCH` and reads the card's text
 //! as one line of JSON, or writes `PIN` and then the PIN line, and reads `OK` once the service
-//! has taken it. A connection is served only if its peer, as the same user, runs the installed
-//! card helper, whose parent runs the desktop shell; and every connection on one channel must
-//! come from the shell the first one came from. Anything else closes the connection, and the
-//! log says why, never what was sent. A channel takes one PIN, then removes its socket.
+//! has taken it. A connection is served only if its peer is the same user's process named
+//! `card-pin`, whose parent runs the desktop shell; and every connection on one channel must
+//! come from the shell the first one came from. The helper is known by its name, not its
+//! program file: it makes itself non-dumpable before it connects, so the kernel hides its
+//! `/proc/<pid>/exe` from every other process, while its name in `/proc/<pid>/stat` stays
+//! readable. Anything else closes the connection, and the log says why, never what was sent.
+//! A channel takes one PIN, then removes its socket.
 
 use std::cell::Cell;
 use std::io::{self, Read, Write};
@@ -64,12 +67,13 @@ pub(crate) fn show_on(card: &mut Card, text: &str) {
     });
 }
 
-/// The programs a PIN may come from.
+/// The process name of the card helper, as `/proc/<pid>/stat` gives it.
+const CARD_HELPER: &str = "card-pin";
+
+/// What a PIN may come from: a process named `card-pin` that this program runs.
 #[derive(Debug, Clone)]
 pub struct PinPeers {
-    /// The installed card helper.
-    pub card_pin: PathBuf,
-    /// The desktop shell that runs it.
+    /// The desktop shell that runs the card helper.
     pub shell: PathBuf,
 }
 
@@ -235,7 +239,8 @@ impl PinChannel {
     }
 
     /// Whether the peer is the card helper, run by this user, started by the desktop shell
-    /// that the channel's first connection came from.
+    /// that the channel's first connection came from. The helper is known by its process name
+    /// and its parent, not its program file; see the module docs.
     fn check_peer(&self, stream: &UnixStream) -> Result<(), &'static str> {
         let cred =
             rustix::net::sockopt::socket_peercred(stream).map_err(|_| "no peer credentials")?;
@@ -244,7 +249,7 @@ impl PinChannel {
         }
         let helper = cred.pid.as_raw_nonzero().get();
         let (parent, started) = stat(helper).ok_or("the peer is gone")?;
-        if !runs(helper, &self.peers.card_pin) {
+        if comm(helper).as_deref() != Some(CARD_HELPER) {
             return Err("not the card helper");
         }
         if !runs(parent, &self.peers.shell) {
@@ -339,6 +344,15 @@ fn read_command(stream: &mut impl Read) -> Command {
 pub(crate) fn runs(pid: i32, exe: &Path) -> bool {
     let want = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_owned());
     std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|got| got == want)
+}
+
+/// Process `pid`'s name, from `/proc/<pid>/stat`: at most 15 bytes, which the process may set.
+fn comm(pid: i32) -> Option<String> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // In parentheses, and may hold parentheses itself: from the first '(' to the last ')'.
+    let (_, rest) = text.split_once('(')?;
+    let (name, _) = rest.rsplit_once(')')?;
+    Some(name.to_owned())
 }
 
 /// Process `pid`'s parent and start time, from `/proc/<pid>/stat`.

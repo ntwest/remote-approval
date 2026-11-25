@@ -76,9 +76,6 @@ fn main() -> ExitCode {
         notify: Arc::new(notify),
         clear_notice: Arc::new(clear_notice),
         pin_peers: PinPeers {
-            card_pin: home
-                .join(layout::USER_LIB_SUBDIR)
-                .join(layout::CARD_PIN_BIN),
             shell: PathBuf::from(layout::DESKTOP_SHELL),
         },
         ssh_exe: PathBuf::from("/usr/bin/ssh"),

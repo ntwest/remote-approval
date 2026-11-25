@@ -192,7 +192,6 @@ fn rig_with(ssh_exe: &Path, limits: Limits, touch_after: Duration) -> Rig {
         notify: Arc::new(|_: &str, _: &str| {}),
         clear_notice: Arc::new(|| {}),
         pin_peers: seat_agent_proxy::pin::PinPeers {
-            card_pin: PathBuf::from("/nonexistent/card-pin"),
             shell: PathBuf::from("/nonexistent/quickshell"),
         },
         ssh_exe: ssh_exe.to_owned(),

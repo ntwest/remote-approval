@@ -300,7 +300,6 @@ fn rig_in(
             clear_count.fetch_add(1, Ordering::SeqCst);
         }),
         pin_peers: seat_agent_proxy::pin::PinPeers {
-            card_pin: PathBuf::from("/nonexistent/card-pin"),
             shell: PathBuf::from("/nonexistent/quickshell"),
         },
         ssh_exe: PathBuf::from("/nonexistent/ssh"),
