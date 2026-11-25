@@ -1,0 +1,33 @@
+@startuml
+!include <C4/C4_Sequence>
+!include names.puml
+
+actor "Owner" as owner
+participant "seat-agent-proxy" as seat_agent_proxy
+participant "auth-cards" as auth_cards
+participant "card-pin" as card_pin
+participant "Security key" as security_key
+
+seat_agent_proxy -> seat_agent_proxy: open one pin socket and set the card to Pin
+seat_agent_proxy -> auth_cards: show, with the pin socket
+auth_cards --> seat_agent_proxy: SHOWN
+auth_cards -> card_pin: card-pin fetch, then card-pin send
+card_pin -> seat_agent_proxy: FETCH
+seat_agent_proxy --> card_pin: one line of card JSON
+card_pin --> auth_cards: the card text
+owner -> auth_cards: types the PIN
+card_pin -> seat_agent_proxy: PIN, then the PIN line
+seat_agent_proxy -> security_key: check the PIN, with no touch
+alt the key accepts the PIN
+  security_key --> seat_agent_proxy: accepted
+  seat_agent_proxy -> auth_cards: update to Touch
+  seat_agent_proxy -> security_key: sign with that PIN
+else the PIN is wrong and tries remain
+  security_key --> seat_agent_proxy: wrong PIN
+  seat_agent_proxy -> seat_agent_proxy: drop this socket and open another
+  seat_agent_proxy -> auth_cards: update, still asking for a PIN
+else the PIN is blocked, unset, or the card says no
+  seat_agent_proxy -> auth_cards: show the error, then close
+  seat_agent_proxy --> seat_agent_proxy: FAILURE to the asker
+end
+@enduml

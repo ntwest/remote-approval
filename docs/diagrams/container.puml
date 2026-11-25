@@ -1,0 +1,37 @@
+@startuml
+!include <C4/C4_Container>
+!include names.puml
+
+Person(owner, $ownerLabel, "Sits at the seat and touches the key")
+System_Ext(polkit, $polkitLabel, "The target's polkit")
+System_Ext(openssh, $opensshLabel, "Forwards the seat's agent socket")
+System_Ext(auth_cards, $authCardsLabel, "Card UI in the auth-cards repo")
+System_Ext(security_key, $securityKeyLabel, "FIDO2 key plugged into the seat")
+
+System_Boundary(remote_approval, "remote-approval", $link="context.svg") {
+  Container_Boundary(target, "Target") {
+    Container(approval_record, $approvalRecordLabel, "Rust", "Writes the polkit request record")
+    Container(approve_pam, $approvePamLabel, "Rust", "Asks the seat and checks the signature")
+    Container(session_agent, $sessionAgentLabel, "Rust", "polkit agent for an SSH session")
+    Container(approval_seat, $approvalSeatLabel, "Rust", "Stores the owner's seat choice")
+  }
+  Container_Boundary(seat, "Seat") {
+    Container(seat_agent_proxy, $seatAgentProxyLabel, "Rust", "Signs with the keys seat.toml lists", $link="component-seat_agent_proxy.svg")
+    Container(card_pin, $cardPinLabel, "Rust", "Fetches the card text and sends one PIN")
+  }
+}
+
+Rel(owner, polkit, "Runs pkexec")
+Rel(owner, approval_seat, "Picks a seat")
+Rel(owner, auth_cards, "Reads the card, or presses Escape")
+Rel(owner, security_key, "Touches the key")
+Rel(polkit, approval_record, "Records the action and the command")
+Rel(polkit, approve_pam, "Runs through pam_exec")
+Rel(polkit, session_agent, "Uses this agent for an SSH session")
+Rel(approve_pam, seat_agent_proxy, "SIGN_REQUEST", "forwarded seat.sock")
+Rel(openssh, seat_agent_proxy, "Forwards seat.sock, and the seat's own ssh uses local.sock")
+Rel(seat_agent_proxy, auth_cards, "show, update, close", "JSON")
+Rel(auth_cards, card_pin, "Runs the helper")
+Rel(card_pin, seat_agent_proxy, "FETCH, then PIN", "pin socket")
+Rel(seat_agent_proxy, security_key, "Checks the PIN, then signs", "libfido2")
+@enduml

@@ -5,6 +5,12 @@ another. A program on machine B asks for root through `pkexec`. A card appears o
 machine, the seat, and you touch the key plugged in there. B checks the signature and lets the
 action through.
 
+## Pictures of the request path
+
+[The architecture](docs/architecture.md) walks from the whole system down to the seat key service, then through an approval, the PIN check, and a login. The pictures are on that page. Click one to open the next step.
+
+[The picture index](docs/diagrams/README.md) is the same set, one picture per section.
+
 ## Roles
 
 A machine can play either role, or both.

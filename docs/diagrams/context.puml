@@ -1,0 +1,19 @@
+@startuml
+!include <C4/C4_Context>
+!include names.puml
+
+Person(owner, $ownerLabel, "Sits at the seat and touches the key")
+System(remote_approval, "remote-approval", "Approves a root action on the target from a key at the seat", $link="container.svg")
+System_Ext(polkit, $polkitLabel, "The target's polkit")
+System_Ext(openssh, $opensshLabel, "Forwards the seat's agent socket")
+System_Ext(auth_cards, $authCardsLabel, "Card UI in the auth-cards repo")
+System_Ext(security_key, $securityKeyLabel, "FIDO2 key plugged into the seat")
+
+Rel(owner, polkit, "Runs pkexec")
+Rel(owner, auth_cards, "Reads the card")
+Rel(owner, security_key, "Touches the key")
+Rel(polkit, remote_approval, "Asks for a decision")
+Rel(openssh, remote_approval, "Carries the agent socket")
+Rel(remote_approval, auth_cards, "Shows the card")
+Rel(remote_approval, security_key, "Checks the PIN and signs")
+@enduml

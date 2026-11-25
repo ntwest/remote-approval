@@ -1,0 +1,24 @@
+@startuml
+!include <C4/C4_Component>
+!include names.puml
+
+System_Ext(auth_cards, $authCardsLabel, "Card UI in the auth-cards repo")
+System_Ext(security_key, $securityKeyLabel, "FIDO2 key plugged into the seat")
+Container_Ext(card_pin, $cardPinLabel, "Rust", "Fetches the card text and sends one PIN")
+
+Container_Boundary(seat_agent_proxy, $seatAgentProxyLabel, $link="container.svg") {
+  Component(conn, $connLabel, "Rust", "Reads each agent message and runs the checks in order")
+  Component(queue, $queueLabel, "Rust", "One auth turn at a time")
+  Component(card, $cardLabel, "Rust", "Builds the rows the card shows")
+  Component(pin, $pinLabel, "Rust", "One socket per PIN ask, removed after one PIN")
+  Component(keyops, $keyopsLabel, "Rust", "Finds the device and keeps one sign on it")
+}
+
+Rel(conn, queue, "Takes a turn after the request is allowed")
+Rel(conn, card, "Builds the card once a key is plugged in")
+Rel(conn, pin, "Opens a socket when the key needs a PIN")
+Rel(conn, keyops, "Probes, checks the PIN, and signs")
+Rel(card, auth_cards, "show, update, close", "JSON")
+Rel(card_pin, pin, "FETCH, then PIN", "pin socket")
+Rel(keyops, security_key, "check PIN, then sign", "libfido2")
+@enduml

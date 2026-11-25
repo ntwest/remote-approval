@@ -1,0 +1,33 @@
+' Registry. One line per thing: alias, label, technology, kind.
+' owner: Owner. Person. The person at the seat.
+!$ownerLabel = "Owner"
+' polkit: polkit. polkit. System_Ext. The target's polkit.
+!$polkitLabel = "polkit"
+' openssh: OpenSSH. OpenSSH. System_Ext. Forwards the seat socket.
+!$opensshLabel = "OpenSSH"
+' auth_cards: auth-cards. Quickshell. System_Ext. UI. The card plugin in the auth-cards repo.
+!$authCardsLabel = "auth-cards"
+' security_key: Security key. FIDO2. System_Ext. The key plugged into the seat.
+!$securityKeyLabel = "Security key"
+' approval_record: approval-record. Rust. Container. Writes the polkit request record.
+!$approvalRecordLabel = "approval-record"
+' approve_pam: approve-pam. Rust. Container. Asks the seat and checks the signature.
+!$approvePamLabel = "approve-pam"
+' session_agent: session-agent. Rust. Container. polkit agent for an SSH session.
+!$sessionAgentLabel = "session-agent"
+' approval_seat: approval-seat. Rust. Container. Stores the seat choice.
+!$approvalSeatLabel = "approval-seat"
+' seat_agent_proxy: seat-agent-proxy. Rust. Container. The seat key service.
+!$seatAgentProxyLabel = "seat-agent-proxy"
+' card_pin: card-pin. Rust. Container. Fetches the card text and sends the PIN.
+!$cardPinLabel = "card-pin"
+' conn: conn. Rust. Component. Reads agent messages.
+!$connLabel = "conn"
+' queue: queue. Rust. Component. Holds the auth turn.
+!$queueLabel = "queue"
+' card: card. Rust. Component. Builds the card.
+!$cardLabel = "card"
+' pin: pin. Rust. Component. One socket per PIN ask.
+!$pinLabel = "pin"
+' keyops: keyops. Rust. Component. One sign per device.
+!$keyopsLabel = "keyops"
