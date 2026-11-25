@@ -323,6 +323,7 @@ fn rig_in(
 fn limits() -> Limits {
     Limits {
         total: 4,
+        local_total: 8,
         card_secs: 3,
         pin_card_secs: 45,
         connections: 16,
@@ -621,6 +622,32 @@ fn a_second_request_while_one_is_pending_is_refused_at_once() {
         "refused at once"
     );
     assert_eq!(first.join().expect("join")[0], 14);
+    assert_eq!(shows(&r), 1, "one card only");
+}
+
+#[test]
+fn seat_socket_still_refuses_a_second_request() {
+    // The cap for the local socket does not raise the seat socket's: one request at a time.
+    let r = Arc::new(rig_touch(
+        None,
+        0,
+        Limits::default(),
+        Duration::from_millis(1500),
+    ));
+    let rr = Arc::clone(&r);
+    let first =
+        std::thread::spawn(move || ask(&rr, &sign_request(&rr.key, &challenge("SHA256:x"))));
+    assert!(
+        within(Duration::from_secs(2), || shows(&r) == 1),
+        "the first request's card"
+    );
+    let start = Instant::now();
+    assert_eq!(
+        ask(&r, &sign_request(&r.key, &challenge("SHA256:x"))),
+        vec![wire::FAILURE]
+    );
+    assert!(start.elapsed() < Duration::from_millis(500), "at once");
+    assert_eq!(first.join().expect("join")[0], wire::SIGN_RESPONSE);
     assert_eq!(shows(&r), 1, "one card only");
 }
 

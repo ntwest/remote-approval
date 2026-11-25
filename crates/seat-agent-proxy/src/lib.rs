@@ -65,9 +65,14 @@ pub const KEY_WAIT: std::time::Duration = std::time::Duration::from_secs(KEY_TOU
 /// Caps that keep a flood of requests from burying the real card or holding the seat.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
-    /// Requests waiting or showing a card across all connections. One by default: a second
-    /// request is refused at once, so a flood cannot hold the seat's turn queue.
+    /// Requests waiting or showing a card across the forwarded socket's connections. One by
+    /// default: a second request is refused at once, so a flood from B cannot hold the seat's
+    /// turn queue.
     pub total: usize,
+    /// The same for the local socket, whose callers are the seat's own ssh: its logins queue
+    /// for their turn, so several at once (a reconnect) are not refused. Counted apart from
+    /// [`Limits::total`].
+    pub local_total: usize,
     /// Seconds a card for a touch key waits for an answer. Shorter than [`KEY_WAIT`], so the
     /// card closes before the key's own wait for a touch is over.
     pub card_secs: u64,
@@ -85,6 +90,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             total: 1,
+            local_total: 8,
             card_secs: 20,
             pin_card_secs: 45,
             connections: 16,
@@ -129,7 +135,10 @@ pub struct Deps {
 pub struct State {
     pub(crate) deps: Deps,
     pub(crate) limits: Limits,
+    /// Requests pending from the forwarded socket.
     pub(crate) pending: AtomicUsize,
+    /// Requests pending from the local socket.
+    pub(crate) pending_local: AtomicUsize,
     pub(crate) keyops: KeyOps,
 }
 
@@ -145,6 +154,7 @@ impl State {
             deps,
             limits,
             pending: AtomicUsize::new(0),
+            pending_local: AtomicUsize::new(0),
             keyops,
         })
     }

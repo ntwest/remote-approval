@@ -12,7 +12,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use agent_wire as wire;
@@ -75,15 +75,39 @@ impl LockState for Unlocked {
     }
 }
 
-/// Gives every request a turn, counting them.
+/// Gives requests their turns one at a time, in the order they ask, counting them.
 #[derive(Default)]
-struct CountingQueue(AtomicUsize);
-struct FreeTurn;
-impl Turn for FreeTurn {}
+struct CountingQueue {
+    taken: AtomicUsize,
+    gate: Arc<Gate>,
+}
+
+/// Whether a turn is out, and the wait for it to come back.
+#[derive(Default)]
+struct Gate {
+    busy: Mutex<bool>,
+    freed: Condvar,
+}
+
+struct SerialTurn(Arc<Gate>);
+impl Turn for SerialTurn {}
+impl Drop for SerialTurn {
+    fn drop(&mut self) {
+        *self.0.busy.lock().expect("busy") = false;
+        self.0.freed.notify_one();
+    }
+}
+
 impl SeatQueue for CountingQueue {
-    fn take(&self, _: &str, _: Instant, _: &dyn Fn() -> bool) -> Option<Box<dyn Turn>> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Some(Box::new(FreeTurn))
+    fn take(&self, _: &str, deadline: Instant, _: &dyn Fn() -> bool) -> Option<Box<dyn Turn>> {
+        let mut busy = self.gate.busy.lock().expect("busy");
+        while *busy {
+            let left = deadline.checked_duration_since(Instant::now())?;
+            busy = self.gate.freed.wait_timeout(busy, left).expect("wait").0;
+        }
+        *busy = true;
+        self.taken.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(SerialTurn(Arc::clone(&self.gate))))
     }
 }
 
@@ -123,6 +147,11 @@ fn login_key(k: &SoftSkKey, flags: u8) -> EnrolledKey {
 /// ntw or root to laptop and as root to basement, and an approval-only key. The seat config's
 /// `[[host]]` alias `basement-root` is host `basement`.
 fn rig(ssh_exe: &Path) -> Rig {
+    rig_with(ssh_exe, Limits::default(), Duration::from_millis(50))
+}
+
+/// [`rig`] with the given `limits`, and a key that takes `touch_after` to sign.
+fn rig_with(ssh_exe: &Path, limits: Limits, touch_after: Duration) -> Rig {
     let tmp = tempfile::tempdir().expect("tmp");
     let socket = tmp.path().join("local.sock");
     let (touch, pin, approval) = (
@@ -132,6 +161,7 @@ fn rig(ssh_exe: &Path) -> Rig {
     );
     let auth = Arc::new(FakeAuthenticator::new());
     auth.plug(DEV, &[touch.clone(), pin.clone(), approval.clone()]);
+    auth.set_touch_after(touch_after);
     let approval_only = EnrolledKey {
         purposes: Purposes {
             login: false,
@@ -166,13 +196,6 @@ fn rig(ssh_exe: &Path) -> Rig {
             shell: PathBuf::from("/nonexistent/quickshell"),
         },
         ssh_exe: ssh_exe.to_owned(),
-    };
-    let limits = Limits {
-        total: 4,
-        card_secs: 3,
-        pin_card_secs: 45,
-        connections: 16,
-        hello_secs: 30,
     };
     let listener = UnixListener::bind(&socket).expect("bind");
     let state = State::new(deps, limits);
@@ -334,13 +357,32 @@ fn verified_ssh_caller() {
     );
 }
 
+fn two_local_logins_queue_not_refused() {
+    // Default limits, a slow touch: the second login arrives while the first holds the key.
+    let r = rig_with(&this_exe(), Limits::default(), Duration::from_millis(600));
+    let (a, b) = (peer(&r, &["laptop"]), peer(&r, &["laptop"]));
+    let (first, second) = std::thread::scope(|s| {
+        let first = s.spawn(|| send(&a, &plain_login(&r.touch, "ntw")));
+        let second = s.spawn(|| send(&b, &plain_login(&r.touch, "ntw")));
+        (first.join().expect("first"), second.join().expect("second"))
+    });
+    assert_eq!(first[0], wire::SIGN_RESPONSE, "the first signed");
+    assert_eq!(
+        second[0],
+        wire::SIGN_RESPONSE,
+        "the second waited and signed"
+    );
+    assert_eq!(cards(&r).len(), 2, "each login got its card");
+    assert_eq!(r.queue.taken.load(Ordering::SeqCst), 2);
+}
+
 fn non_ssh_caller_unverified_and_pin_key_refused() {
     let r = rig(Path::new("/nonexistent/ssh"));
     let p = peer(&r, &["laptop"]);
     let refusals = log_count("unverified caller");
     assert_eq!(send(&p, &plain_login(&r.pin, "ntw")), vec![wire::FAILURE]);
     assert_eq!(cards(&r).len(), 0, "no card for the PIN key");
-    assert_eq!(r.queue.0.load(Ordering::SeqCst), 0, "no turn taken");
+    assert_eq!(r.queue.taken.load(Ordering::SeqCst), 0, "no turn taken");
     assert_eq!(log_count("unverified caller"), refusals + 1);
     // A touch key still gets a card, and it says the caller is unverified.
     let reply = send(&p, &plain_login(&r.touch, "ntw"));
@@ -475,7 +517,7 @@ fn login_not_in_key_logins_refused_without_card() {
     let p = peer(&r, &["-v"]);
     assert_eq!(send(&p, &plain_login(&r.touch, "ntw")), vec![wire::FAILURE]);
     assert_eq!(cards(&r).len(), 0, "no card");
-    assert_eq!(r.queue.0.load(Ordering::SeqCst), 0, "no turn taken");
+    assert_eq!(r.queue.taken.load(Ordering::SeqCst), 0, "no turn taken");
 }
 
 fn approval_on_local_socket_refused() {
@@ -507,7 +549,7 @@ fn approval_on_local_socket_refused() {
         vec![wire::FAILURE]
     );
     assert_eq!(cards(&r).len(), 0, "no card");
-    assert_eq!(r.queue.0.load(Ordering::SeqCst), 0, "no turn taken");
+    assert_eq!(r.queue.taken.load(Ordering::SeqCst), 0, "no turn taken");
 }
 
 fn listing_offers_login_keys_only() {
@@ -532,7 +574,11 @@ fn main() {
         relay(&socket);
         return;
     }
-    let tests: [(&str, fn()); 10] = [
+    let tests: [(&str, fn()); 11] = [
+        (
+            "two_local_logins_queue_not_refused",
+            two_local_logins_queue_not_refused,
+        ),
         ("verified_ssh_caller", verified_ssh_caller),
         (
             "non_ssh_caller_unverified_and_pin_key_refused",

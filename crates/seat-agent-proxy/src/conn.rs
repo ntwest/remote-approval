@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -102,12 +102,23 @@ fn list_keys(keys: &RwLock<Vec<EnrolledKey>>, front: &Front) -> Vec<u8> {
     out
 }
 
-/// Counts a request as pending for as long as it lives.
-struct Pending<'a>(&'a State);
+/// Counts a request as pending, on its socket's count, for as long as it lives.
+struct Pending<'a>(&'a AtomicUsize);
+
+impl<'a> Pending<'a> {
+    /// A place on `count`, unless `cap` are taken already.
+    fn take(count: &'a AtomicUsize, cap: usize) -> Option<Self> {
+        if count.fetch_add(1, Ordering::SeqCst) >= cap {
+            count.fetch_sub(1, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self(count))
+    }
+}
 
 impl Drop for Pending<'_> {
     fn drop(&mut self) {
-        self.0.pending.fetch_sub(1, Ordering::SeqCst);
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -152,12 +163,15 @@ fn sign(
     if refused_locked(state) {
         return vec![wire::FAILURE];
     }
-    if state.pending.fetch_add(1, Ordering::SeqCst) >= state.limits.total {
-        state.pending.fetch_sub(1, Ordering::SeqCst);
+    // Each socket has its own cap; a local request then waits for its turn like any other.
+    let (count, cap) = match front {
+        Front::Forwarded => (&state.pending, state.limits.total),
+        Front::Local(_) => (&state.pending_local, state.limits.local_total),
+    };
+    let Some(_pending) = Pending::take(count, cap) else {
         log("refused: too many requests");
         return vec![wire::FAILURE];
-    }
-    let _pending = Pending(state);
+    };
 
     let card_secs = if key.needs_pin() {
         state.limits.pin_card_secs

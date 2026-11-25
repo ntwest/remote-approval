@@ -135,6 +135,7 @@ fn rig(peers: PinPeers, card_secs: u64) -> Rig {
         peers,
         Limits {
             total: 4,
+            local_total: 8,
             card_secs,
             pin_card_secs: card_secs,
             connections: 16,
