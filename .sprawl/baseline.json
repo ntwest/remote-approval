@@ -1,0 +1,455 @@
+{
+  "graph_rule": 1,
+  "sections": {
+    "arch-api-break": {},
+    "arch-crossing": {},
+    "arch-dead-code": {},
+    "arch-dead-shim": {},
+    "arch-divergent": {},
+    "arch-middle-man": {
+      "crates/approve-pam/src/lib.rs::Ended": {
+        "value": 1
+      },
+      "crates/fido/src/pin.rs::Secret": {
+        "value": 1
+      },
+      "crates/polkit-agent/src/agent.rs::AgentError": {
+        "value": 1
+      },
+      "crates/socket-resolver/src/sessions.rs::SeatFile": {
+        "value": 1
+      }
+    },
+    "arch-passthrough": {
+      "crates/approve-pam/src/lib.rs::<module>": {
+        "value": 1
+      },
+      "crates/card-client/src/lib.rs::<module>": {
+        "value": 1
+      },
+      "crates/fido/src/pin.rs::<module>": {
+        "value": 2
+      },
+      "crates/polkit-agent/src/agent.rs::<module>": {
+        "value": 2
+      },
+      "crates/remote-approval-install/src/lib.rs::<module>": {
+        "value": 1
+      },
+      "crates/requester/src/record.rs::<module>": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/auth.rs::<module>": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/testkit.rs::<module>": {
+        "value": 2
+      },
+      "crates/seat-choice/src/seats.rs::<module>": {
+        "value": 1
+      },
+      "crates/socket-resolver/src/sessions.rs::<module>": {
+        "value": 2
+      }
+    },
+    "arch-repeated-literal": {
+      "literal::/dev/urandom": {
+        "value": 3
+      },
+      "literal::/etc/pam.d/polkit-1": {
+        "value": 2
+      },
+      "literal::/org/freedesktop/login1": {
+        "value": 2
+      },
+      "literal::/proc": {
+        "value": 2
+      },
+      "literal::HOME": {
+        "value": 3
+      },
+      "literal::XDG_RUNTIME_DIR": {
+        "value": 4
+      }
+    },
+    "arch-shim": {},
+    "arch-single-impl": {
+      "crates/card-client/src/lib.rs::Shell": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/lock.rs::LockState": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/queue.rs::SeatQueue": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/queue.rs::Turn": {
+        "value": 1
+      },
+      "crates/socket-resolver/src/lib.rs::SeatAddresses": {
+        "value": 1
+      }
+    },
+    "arch-unstable-interface": {},
+    "arch-unused-dependency": {},
+    "arch-version-pair": {},
+    "boundary-edges": {},
+    "clones": {},
+    "edges": {},
+    "exceptions": {},
+    "fork-or-upstream": {},
+    "functions": {
+      "crates/classify/src/login.rs::parse": {
+        "value": 21
+      },
+      "crates/host-lock/src/lib.rs::ask": {
+        "value": 16
+      },
+      "crates/remote-approval-install/src/main.rs::main": {
+        "value": 18
+      },
+      "crates/remote-approval-install/src/main.rs::parse": {
+        "value": 16
+      },
+      "crates/seat-agent-proxy/src/conn.rs::at_the_card": {
+        "value": 17
+      },
+      "crates/seat-agent-proxy/src/conn.rs::sign": {
+        "value": 20
+      },
+      "crates/seat-choice/src/lib.rs::load": {
+        "value": 16
+      },
+      "crates/seat/src/testkit.rs::serve": {
+        "value": 18
+      }
+    },
+    "module-capability": {},
+    "module-cluster": {
+      "agent-wire-src::clusters": {
+        "value": 0
+      },
+      "approval-msg-src::clusters": {
+        "value": 0
+      },
+      "approval-record-src::clusters": {
+        "value": 0
+      },
+      "approval-seat-src::clusters": {
+        "value": 0
+      },
+      "approve-pam-src::clusters": {
+        "value": 0
+      },
+      "card-client-src::clusters": {
+        "value": 0
+      },
+      "card-pin-src::clusters": {
+        "value": 0
+      },
+      "classify-src::clusters": {
+        "value": 0
+      },
+      "fido-src::clusters": {
+        "value": 0
+      },
+      "host-lock-src::clusters": {
+        "value": 0
+      },
+      "journal-src::clusters": {
+        "value": 0
+      },
+      "layout-src::clusters": {
+        "value": 0
+      },
+      "machine-config-src::clusters": {
+        "value": 0
+      },
+      "polkit-agent-src::clusters": {
+        "value": 0
+      },
+      "race-src::clusters": {
+        "value": 0
+      },
+      "remote-approval-install-src::clusters": {
+        "value": 0
+      },
+      "requester-src::clusters": {
+        "value": 0
+      },
+      "seat-agent-proxy-src::clusters": {
+        "value": 0
+      },
+      "seat-choice-src::clusters": {
+        "value": 0
+      },
+      "seat-locator-src::clusters": {
+        "value": 0
+      },
+      "seat-src::clusters": {
+        "value": 0
+      },
+      "session-agent-src::clusters": {
+        "value": 0
+      },
+      "socket-resolver-src::clusters": {
+        "value": 0
+      },
+      "trust-src::clusters": {
+        "value": 0
+      }
+    },
+    "module-cochange": {
+      "crates/card-client/src/lib.rs <> crates/seat-agent-proxy/src/card.rs": {
+        "value": 1
+      },
+      "crates/card-client/src/lib.rs <> crates/seat-agent-proxy/src/conn.rs": {
+        "value": 1
+      }
+    },
+    "module-consumer": {},
+    "module-prefixes": {},
+    "module-surface": {
+      "agent-wire-src::pub": {
+        "value": 7
+      },
+      "approval-msg-src::pub": {
+        "value": 5
+      },
+      "approve-pam-src::pub": {
+        "value": 7
+      },
+      "card-client-src::pub": {
+        "value": 15
+      },
+      "card-pin-src::pub": {
+        "value": 4
+      },
+      "classify-src::pub": {
+        "value": 16
+      },
+      "fido-src::pub": {
+        "value": 9
+      },
+      "host-lock-src::pub": {
+        "value": 3
+      },
+      "journal-src::pub": {
+        "value": 3
+      },
+      "layout-src::pub": {
+        "value": 2
+      },
+      "machine-config-src::pub": {
+        "value": 10
+      },
+      "polkit-agent-src::pub": {
+        "value": 7
+      },
+      "race-src::pub": {
+        "value": 3
+      },
+      "remote-approval-install-src::pub": {
+        "value": 14
+      },
+      "requester-src::pub": {
+        "value": 12
+      },
+      "seat-agent-proxy-src::pub": {
+        "value": 27
+      },
+      "seat-choice-src::pub": {
+        "value": 14
+      },
+      "seat-locator-src::pub": {
+        "value": 5
+      },
+      "seat-src::pub": {
+        "value": 5
+      },
+      "socket-resolver-src::pub": {
+        "value": 6
+      },
+      "trust-src::pub": {
+        "value": 11
+      }
+    },
+    "reimplementation": {
+      "crates/seat-choice/src/lib.rs::store#atomic-write": {
+        "value": 1
+      }
+    },
+    "smell-async": {},
+    "smell-changelog-comment": {},
+    "smell-cognitive-complexity": {},
+    "smell-cognitive-complexity-full": {},
+    "smell-commented-out-code": {
+      "crates/fido/src/pin.rs::pin_wiped_on_drop": {
+        "value": 1
+      }
+    },
+    "smell-commented-out-code-full": {},
+    "smell-complex-boolean": {},
+    "smell-deep-nesting": {
+      "crates/remote-approval-install/src/doctor.rs::target": {
+        "value": 1
+      }
+    },
+    "smell-doc-signature-mismatch": {},
+    "smell-file-complexity": {
+      "crates/approval-msg/src/lib.rs::<module>": {
+        "value": 1
+      },
+      "crates/card-client/src/lib.rs::<module>": {
+        "value": 1
+      },
+      "crates/fido/src/lib.rs::<module>": {
+        "value": 1
+      },
+      "crates/remote-approval-install/src/main.rs::<module>": {
+        "value": 1
+      },
+      "crates/remote-approval-install/src/seat.rs::<module>": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/conn.rs::<module>": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/pin.rs::<module>": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/testkit.rs::<module>": {
+        "value": 1
+      },
+      "crates/seat-choice/src/lib.rs::<module>": {
+        "value": 1
+      }
+    },
+    "smell-furb": {},
+    "smell-hedging-comment": {
+      "crates/trust/src/lib.rs::<module>": {
+        "value": 1
+      }
+    },
+    "smell-narrating-comment": {},
+    "smell-numbered-name": {},
+    "smell-or-true": {},
+    "smell-perf": {},
+    "smell-placeholder": {},
+    "smell-skipped-test": {},
+    "smell-suppression": {
+      "crates/machine-config/src/seat.rs::<module>": {
+        "value": 1
+      },
+      "crates/seat/src/testkit.rs::<module>": {
+        "value": 2
+      }
+    },
+    "smell-swallowed-exception": {},
+    "smell-swallowed-exception-full": {},
+    "smell-test-without-assertion": {
+      "crates/approve-pam/tests/run.rs::<module>": {
+        "value": 1
+      },
+      "crates/card-pin/tests/card_pin.rs::<module>": {
+        "value": 3
+      },
+      "crates/fido/src/lib.rs::canceller_and_device_cross_threads": {
+        "value": 1
+      },
+      "crates/journal/tests/journal.rs::<module>": {
+        "value": 1
+      },
+      "crates/remote-approval-install/tests/install.rs::<module>": {
+        "value": 2
+      },
+      "crates/seat-agent-proxy/tests/pin.rs::<module>": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/tests/proxy.rs::<module>": {
+        "value": 1
+      }
+    },
+    "smell-todo-without-owner": {},
+    "smell-too-many-parameters": {
+      "crates/approve-pam/src/lib.rs::approve": {
+        "value": 1
+      },
+      "crates/approve-pam/src/lib.rs::contenders": {
+        "value": 1
+      },
+      "crates/approve-pam/src/lib.rs::run": {
+        "value": 1
+      },
+      "crates/polkit-agent/src/agent.rs::begin_authentication": {
+        "value": 1
+      },
+      "crates/race/src/lib.rs::race": {
+        "value": 1
+      },
+      "crates/requester/src/testkit.rs::fake_proc": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/card.rs::build": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/card.rs::login_card": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/conn.rs::at_the_card": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/conn.rs::check_pin": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/conn.rs::checked_request": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/conn.rs::sign": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/keyops.rs::sign": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/keyops.rs::sign_until_ended": {
+        "value": 1
+      },
+      "crates/seat-locator/src/lib.rs::locate": {
+        "value": 1
+      },
+      "crates/socket-resolver/src/lib.rs::resolve_from": {
+        "value": 1
+      }
+    },
+    "smell-too-many-returns": {
+      "crates/classify/src/login.rs::parse": {
+        "value": 1
+      },
+      "crates/host-lock/src/lib.rs::ask": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/conn.rs::at_the_card": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/conn.rs::sign": {
+        "value": 1
+      }
+    },
+    "smell-vague-name": {
+      "crates/polkit-agent/src/helper.rs::<module>": {
+        "value": 1
+      },
+      "crates/requester/src/process.rs::<module>": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/conn.rs::handle": {
+        "value": 1
+      },
+      "crates/seat-agent-proxy/src/pin.rs::<module>": {
+        "value": 1
+      }
+    },
+    "vendor-or-clean-room": {}
+  },
+  "version": 1
+}

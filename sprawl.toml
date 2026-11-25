@@ -1,0 +1,240 @@
+[growth]
+mode = "observe"
+dup_min_lines = 8
+source = ["crates/*/**/*.rs"]
+tests = ["crates/*/tests/**", "crates/*/**/tests/**", "crates/*/**/test_*.py", "crates/*/**/*_test.py", "crates/*/**/*.test.*", "crates/*/**/*.spec.*"]
+generated = []
+vendor = []
+
+[hygiene]
+require_files = ["AGENTS.md"]
+pytest_timeout = true
+max_unpushed_commits = 30
+
+[[module]]
+name = "tests"
+paths = ["crates/*/tests/**", "crates/*/**/tests/**", "crates/*/**/test_*.py", "crates/*/**/*_test.py", "crates/*/**/*.test.*", "crates/*/**/*.spec.*"]
+budget_lines = 10691
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+
+[[module]]
+name = "agent-wire-src"
+paths = ["crates/agent-wire/src/**"]
+budget_lines = 150
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "The ssh-agent wire format: messages, strings, and deadlines"
+capabilities = []
+consumers = []
+
+[[module]]
+name = "approval-msg-src"
+paths = ["crates/approval-msg/src/**"]
+budget_lines = 226
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "The challenge format: encode, strict decode, prefix, and challenge life"
+capabilities = []
+consumers = []
+
+[[module]]
+name = "approval-record-src"
+paths = ["crates/approval-record/src/**"]
+budget_lines = 34
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "The program the polkit rule runs to write the request record"
+capabilities = []
+consumers = []
+
+[[module]]
+name = "approval-seat-src"
+paths = ["crates/approval-seat/src/**"]
+budget_lines = 227
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "The command that stores and shows the owner's seat choice"
+capabilities = ["subprocess"]
+consumers = []
+
+[[module]]
+name = "approve-pam-src"
+paths = ["crates/approve-pam/src/**"]
+budget_lines = 452
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "PAM glue: find the record, race the seats, and accept only a trusted touch"
+capabilities = []
+consumers = []
+
+[[module]]
+name = "card-client-src"
+paths = ["crates/card-client/src/**"]
+budget_lines = 611
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "The auth-cards display protocol and the text cleaning every shown value uses"
+capabilities = ["subprocess"]
+consumers = []
+
+[[module]]
+name = "card-pin-src"
+paths = ["crates/card-pin/src/**"]
+budget_lines = 227
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "The helper the card runs to fetch card text and send one PIN"
+capabilities = ["subprocess"]
+consumers = []
+
+[[module]]
+name = "classify-src"
+paths = ["crates/classify/src/**"]
+budget_lines = 527
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "What a sign request is: an approval, an onward login, or a refusal"
+capabilities = ["crypto"]
+consumers = []
+
+[[module]]
+name = "fido-src"
+paths = ["crates/fido/src/**"]
+budget_lines = 1083
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "The libfido2 binding, the PIN buffer, and the fido-probe tool"
+capabilities = []
+consumers = []
+
+[[module]]
+name = "host-lock-src"
+paths = ["crates/host-lock/src/**"]
+budget_lines = 212
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "This host's lock state from Hyprland's socket"
+capabilities = []
+consumers = []
+
+[[module]]
+name = "journal-src"
+paths = ["crates/journal/src/**"]
+budget_lines = 50
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "One syslog line for every program"
+capabilities = []
+consumers = []
+
+[[module]]
+name = "layout-src"
+paths = ["crates/layout/src/**"]
+budget_lines = 107
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "Every path and name more than one part uses"
+capabilities = []
+consumers = []
+
+[[module]]
+name = "machine-config-src"
+paths = ["crates/machine-config/src/**"]
+budget_lines = 398
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "seat.toml and target.toml"
+capabilities = []
+consumers = []
+
+[[module]]
+name = "polkit-agent-src"
+paths = ["crates/polkit-agent/src/**"]
+budget_lines = 394
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "A polkit agent for one session"
+capabilities = ["network", "system-bus"]
+consumers = []
+
+[[module]]
+name = "race-src"
+paths = ["crates/race/src/**"]
+budget_lines = 121
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "Ask several seats; the first accepted signature wins and Escape ends it"
+capabilities = ["network"]
+consumers = []
+
+[[module]]
+name = "remote-approval-install-src"
+paths = ["crates/remote-approval-install/src/**"]
+budget_lines = 1351
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "install, uninstall, and doctor for the seat and target roles"
+capabilities = ["subprocess"]
+consumers = []
+
+[[module]]
+name = "requester-src"
+paths = ["crates/requester/src/**"]
+budget_lines = 285
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "The polkit request record and the requester's process lineage"
+capabilities = []
+consumers = []
+
+[[module]]
+name = "seat-src"
+paths = ["crates/seat/src/**"]
+budget_lines = 255
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "Ask one seat to sign a challenge or to refuse"
+capabilities = []
+consumers = []
+
+[[module]]
+name = "seat-agent-proxy-src"
+paths = ["crates/seat-agent-proxy/src/**"]
+budget_lines = 3772
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "The seat key service: classify, show the card, check the PIN, and sign"
+capabilities = ["subprocess"]
+consumers = []
+
+[[module]]
+name = "seat-choice-src"
+paths = ["crates/seat-choice/src/**"]
+budget_lines = 318
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "Seat names and the stored seat choice"
+capabilities = ["network"]
+consumers = []
+
+[[module]]
+name = "seat-locator-src"
+paths = ["crates/seat-locator/src/**"]
+budget_lines = 209
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "Choose which seat is asked, from the choice, the SSH session, or the desktop rule"
+capabilities = ["network"]
+consumers = []
+
+[[module]]
+name = "session-agent-src"
+paths = ["crates/session-agent/src/**"]
+budget_lines = 65
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "The polkit agent for every SSH-started session"
+capabilities = ["subprocess"]
+consumers = []
+
+[[module]]
+name = "socket-resolver-src"
+paths = ["crates/socket-resolver/src/**"]
+budget_lines = 242
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "A seat name to the forwarded agent socket of its SSH session"
+capabilities = ["network", "system-bus"]
+consumers = []
+
+[[module]]
+name = "trust-src"
+paths = ["crates/trust/src/**"]
+budget_lines = 344
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+owns = "The trusted credential list and every signature check"
+capabilities = ["crypto"]
+consumers = []
+
+[[module]]
+name = "unassigned"
+paths = []
+budget_lines = 0
+reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
