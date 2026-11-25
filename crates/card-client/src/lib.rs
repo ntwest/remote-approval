@@ -457,11 +457,28 @@ pub fn random_key() -> std::io::Result<String> {
     }))
 }
 
+/// One character as the plugin shows it: control characters (C0 and C1) as `\xNN`, bidirectional
+/// marks and zero-width or other format characters as `\uNNNN`, anything else unchanged.
+fn escape_char(c: char, out: &mut String) {
+    use std::fmt::Write;
+    let code = u32::from(c);
+    if code < 0x20 || (0x7f..=0x9f).contains(&code) {
+        let _ = write!(out, "\\x{code:02x}");
+    } else if matches!(
+        code,
+        0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2069 | 0xfeff | 0x061c
+    ) {
+        let _ = write!(out, "\\u{code:04x}");
+    } else {
+        out.push(c);
+    }
+}
+
 /// Text cleaned the way the auth-cards plugin cleans every value before showing it: control
 /// characters (C0 and C1) as `\xNN`, bidirectional marks and zero-width or other format
-/// characters as `\uNNNN`, at most 512 characters with a count of
-/// the rest, so a value can neither hide text nor reorder what is shown. Anything shown outside a
-/// card, such as a notification, goes through this too.
+/// characters as `\uNNNN`, at most 512 characters with a count of the rest, so a value can
+/// neither hide text nor reorder what is shown. Anything shown outside a card, such as a
+/// notification, goes through this too.
 #[must_use]
 pub fn clean_text(text: &str) -> String {
     use std::fmt::Write;
@@ -469,21 +486,30 @@ pub fn clean_text(text: &str) -> String {
     let mut out = String::new();
     let mut chars = text.chars();
     for c in chars.by_ref().take(MAX_TEXT) {
-        let code = u32::from(c);
-        if code < 0x20 || (0x7f..=0x9f).contains(&code) {
-            let _ = write!(out, "\\x{code:02x}");
-        } else if matches!(
-            code,
-            0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2069 | 0xfeff | 0x061c
-        ) {
-            let _ = write!(out, "\\u{code:x}");
-        } else {
-            out.push(c);
-        }
+        escape_char(c, &mut out);
     }
     let rest = chars.count();
     if rest > 0 {
         let _ = write!(out, "… {rest} more characters");
+    }
+    out
+}
+
+/// `text` escaped like [`clean_text`] and cut to at most `max` characters of output, with no
+/// marker and never inside an escape. For text the plugin cleans again: only its `clean` says
+/// how much is left out, so the count is never given twice. This bounds the size of a card's
+/// fetched text.
+#[must_use]
+pub fn escape_bounded(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut one = String::new();
+    for c in text.chars() {
+        one.clear();
+        escape_char(c, &mut one);
+        if out.chars().count() + one.chars().count() > max {
+            break;
+        }
+        out.push_str(&one);
     }
     out
 }

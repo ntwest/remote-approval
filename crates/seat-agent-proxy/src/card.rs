@@ -233,11 +233,15 @@ fn describe(k: &SecurityKey) -> String {
     .join(" \u{b7} ")
 }
 
-/// The forwarded request's command line, from the far host: cleaned and capped like every
-/// reported text, so a hostile or huge argv can neither hide text nor outgrow the card's fetched
-/// text. Nothing upstream cleans it: the message only limits each argument to 4096 bytes.
+/// The most characters of the far host's command line that go into a card's text.
+const COMMAND_LIMIT: usize = 4096;
+
+/// The forwarded request's command line, from the far host: escaped and bounded to
+/// [`COMMAND_LIMIT`] characters, so a hostile or huge argv can neither hide text nor outgrow the
+/// card's fetched text. Nothing upstream bounds it: the message only limits each argument to 4096
+/// bytes. No marker is added: the plugin's own `clean` is the only place that counts what is left.
 fn approval_command(c: &Challenge) -> String {
-    card_client::clean_text(&c.argv.join(" "))
+    card_client::escape_bounded(&c.argv.join(" "), COMMAND_LIMIT)
 }
 
 fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> Vec<Row> {

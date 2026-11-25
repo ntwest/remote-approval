@@ -59,7 +59,14 @@ fn payload_matches_contract_examples() {
     let mut touch = card.clone();
     touch.state = CardState::Touch;
     touch.key_name = Some("ntw-nano-a".to_owned());
-    touch.rows = vec![row("Command", "/usr/bin/true", RowKind::Trusted)];
+    touch.title = "Log in to omarchy-legion-laptop as ntw".to_owned();
+    touch.subtitle = "asked by this seat's ssh".to_owned();
+    touch.command = "ssh ntw@omarchy-legion-laptop".to_owned();
+    touch.rows = vec![row(
+        "Destination",
+        "omarchy-legion-laptop",
+        RowKind::Reported,
+    )];
     touch.look = Some(Look::SshLogin);
     let got: serde_json::Value = serde_json::from_str(&payload(
         &touch,
@@ -73,6 +80,10 @@ fn payload_matches_contract_examples() {
     busy.state = CardState::Busy;
     busy.key_name = None;
     busy.look = None;
+    busy.title = "Approve root on omarchy-legion-laptop".to_owned();
+    busy.subtitle = "as ntw (uid 1000)".to_owned();
+    busy.command = "/usr/bin/true APPROVE-1".to_owned();
+    busy.rows = vec![row("Command", "/usr/bin/true", RowKind::Trusted)];
     busy.held_by = Some("/usr/bin/true PRESS-ESCAPE-1".to_owned());
     let got: serde_json::Value = serde_json::from_str(&payload(
         &busy,
@@ -313,12 +324,25 @@ fn clean_text_matches_the_plugin() {
         "\\u2060\\u2061\\u2062\\u2063\\u2064\\u2065\\u2066\\u2069"
     );
     assert_eq!(clean_text("a\u{feff}b"), "a\\ufeffb");
-    assert_eq!(clean_text("a\u{61c}b"), "a\\u61cb");
+    assert_eq!(clean_text("a\u{200b}b"), "a\\u200bb");
+    assert_eq!(clean_text("a\u{61c}b"), "a\\u061cb");
     assert_eq!(clean_text("a\u{80}b\u{9f}c\u{85}"), "a\\x80b\\x9fc\\x85");
     assert_eq!(
         clean_text("caf\u{e9} \u{a0} \u{ad} \u{a1}"),
         "caf\u{e9} \u{a0} \u{ad} \u{a1}"
     );
+}
+
+/// `escape_bounded` escapes like `clean_text` and only bounds the size: no marker, so the plugin's
+/// own `clean` is the one place that counts what is left out.
+#[test]
+fn escape_bounded_caps_without_a_marker() {
+    use card_client::escape_bounded;
+    assert_eq!(escape_bounded("a\u{1b}b\u{61c}c", 4096), "a\\x1bb\\u061cc");
+    assert_eq!(escape_bounded(&"x".repeat(5000), 4096), "x".repeat(4096));
+    // An escape is never cut in half.
+    assert_eq!(escape_bounded("ab\u{1b}", 4), "ab");
+    assert_eq!(escape_bounded("ab\u{1b}", 6), "ab\\x1b");
 }
 
 #[test]

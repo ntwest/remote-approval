@@ -402,7 +402,16 @@ fn a_huge_forwarded_argv_keeps_the_pin_fetch_under_64_kib() {
     assert!(text.len() < 64 * 1024, "{}", text.len());
     let text: serde_json::Value = serde_json::from_str(&text).expect("json");
     let command = text["command"].as_str().expect("command");
-    assert!(command.ends_with("more characters"), "{command}");
+    // Only the size is bounded here; the plugin's own clean adds the one marker, with the count.
+    assert_eq!(
+        command.chars().count(),
+        4096,
+        "bounded, no marker of its own"
+    );
+    assert!(!command.contains("more characters"), "{command}");
+    let shown = card_client::clean_text(command);
+    assert!(shown.ends_with("… 3584 more characters"), "{shown}");
+    assert_eq!(shown.matches("more characters").count(), 1, "{shown}");
     assert!(send_pin(&socket_of(&card), PIN));
     assert_eq!(reply.join().expect("reply")[0], wire::SIGN_RESPONSE);
 }
