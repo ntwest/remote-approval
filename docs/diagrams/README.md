@@ -1,58 +1,74 @@
 # Pictures of the request path
 
-A touch on the seat approves a root action on the target. These pictures follow the code in this repository. Click a picture to open the next step.
+A touch on the seat approves a root action on the target.
 
-`names.puml` holds the labels and is not a picture. Render a source from this directory with `plantuml -tpng` or `plantuml -tsvg`. The pages below show the PNG. The SVG is the same drawing.
+These pictures follow the code in this repository.
 
-## System
+Render a source with `plantuml -tsvg` or `plantuml -tpng` from this directory.
 
-[context.puml](context.puml) is the system zoom. The picture opens the container zoom.
+`names.puml` holds the labels and is not a picture.
 
-[![System zoom. The owner, polkit, OpenSSH, auth-cards, and the security key sit around remote-approval.](context.png)](container.png)
+Each picture is an embedded PNG. The image is a Markdown link to the next picture. A text link beside it opens that picture's SVG, which is the same drawing. Click the PNG to follow the path. Sequence sources have no `$link` to another picture.
+
+## System zoom
+
+[![System zoom. Click the picture to open the container zoom.](context.png)](container.png)
 
 [SVG](context.svg)
 
-## Containers
+Source: [context.puml](context.puml).
 
-[container.puml](container.puml) is the container zoom. The picture opens the seat key service.
+## Container zoom
 
-[![Container zoom. The target runs approval-record, approve-pam, session-agent, and approval-seat. The seat runs seat-agent-proxy and card-pin.](container.png)](component-seat_agent_proxy.png)
+[![Container zoom. Click the picture to open the seat key service.](container.png)](component-seat_agent_proxy.png)
 
-[SVG](container.svg). [Back to the system picture](context.png).
+[SVG](container.svg)
+
+Source: [container.puml](container.puml).
 
 ## Seat key service
 
-[component-seat_agent_proxy.puml](component-seat_agent_proxy.puml) is the component zoom. The picture opens the approval flow.
+[![Seat key service. Click the picture to open one approval.](component-seat_agent_proxy.png)](sequence-approval.png)
 
-[![Inside the seat key service: conn, queue, card, pin, and keyops.](component-seat_agent_proxy.png)](sequence-approval.png)
+[SVG](component-seat_agent_proxy.svg)
 
-[SVG](component-seat_agent_proxy.svg). [Back to the container picture](container.png).
+Source: [component-seat_agent_proxy.puml](component-seat_agent_proxy.puml).
 
-## Approval
+## One approval
 
-[sequence-approval.puml](sequence-approval.puml) is one approval, from pkexec through the signature check. The picture opens the PIN check. That check runs first when the key requires a PIN.
+This is one approval, from pkexec through the signature check.
 
-[![Approval, from pkexec through the signature check.](sequence-approval.png)](sequence-pin.png)
+[![One approval, from pkexec through the signature check. Click the picture to open the PIN check.](sequence-approval.png)](sequence-pin.png)
 
 [SVG](sequence-approval.svg)
 
-## PIN
+Source: [sequence-approval.puml](sequence-approval.puml).
 
-[sequence-pin.puml](sequence-pin.puml) is the PIN check before that touch. The picture returns to the approval flow. An accepted PIN continues into the sign that flow shows.
+## PIN before the touch
 
-[![PIN check. The card fetches its text, the owner types a PIN, and the key checks it with no touch.](sequence-pin.png)](sequence-approval.png)
+This is the PIN check that runs before that touch when the key requires a PIN.
+
+[![PIN check before the touch. Click the picture to return to one approval.](sequence-pin.png)](sequence-approval.png)
 
 [SVG](sequence-pin.svg)
 
+Source: [sequence-pin.puml](sequence-pin.puml).
+
 ## Login
 
-[sequence-login.puml](sequence-login.puml) is an onward login on the forwarded socket, and a login from the seat's own ssh. The picture returns to the seat key service.
+This is an onward login on the forwarded socket. It is also a login from the seat's own ssh.
 
-[![Login. A forwarded login is host-bound. A local login takes the destination from the caller. An unverified caller with a PIN key gets FAILURE and no card.](sequence-login.png)](component-seat_agent_proxy.png)
+[![Login on the forwarded socket and from the seat's own ssh. Click the picture to return to the seat key service.](sequence-login.png)](component-seat_agent_proxy.png)
 
 [SVG](sequence-login.svg)
 
-The seat signs through `libfido2`, the library that talks to the security key. The installer is not on these pictures.
+Source: [sequence-login.puml](sequence-login.puml).
+
+## What the pictures leave in prose
+
+The seat signs through `libfido2`, the library that talks to the security key.
+
+The installer is not on these pictures.
 
 A touch is the approval. The proxy returns `SIGN_RESPONSE`, the agent message that carries the signature, only when the key signed and the card stopped for that signature.
 

@@ -19,8 +19,8 @@ approve_pam -> seat_agent_proxy: SIGN_REQUEST on the forwarded socket
 seat_agent_proxy -> seat_agent_proxy: classify as approval, take the turn, probe the key
 seat_agent_proxy -> auth_cards: show the touch card
 auth_cards --> seat_agent_proxy: SHOWN
+seat_agent_proxy -> security_key: sign, asking for a touch
 alt the owner touches the key
-  seat_agent_proxy -> security_key: sign, asking for a touch
   owner -> security_key: touch
   security_key --> seat_agent_proxy: signature with user presence
   seat_agent_proxy -> auth_cards: close
@@ -31,15 +31,28 @@ alt the owner touches the key
   else trust rejects the signature
     approve_pam --> polkit: step aside
   end
-else Escape
+else Escape, with 1.5 seconds or more left
   auth_cards --> seat_agent_proxy: CANCEL
-  seat_agent_proxy --> approve_pam: REFUSED_BY_OWNER (28)
-  approve_pam --> polkit: record the refusal; the next PAM line stops the stack
-else lock, expiry, or the asker is gone
-  seat_agent_proxy --> approve_pam: FAILURE (5)
-  approve_pam --> polkit: step aside, so later lines can ask this host's own key
-  opt the key is still waiting for the cancelled sign
+  seat_agent_proxy -> auth_cards: close
+  opt the sign is still at the key after 400 ms
     seat_agent_proxy --> owner: Security key still waiting
   end
+  seat_agent_proxy --> approve_pam: REFUSED_BY_OWNER (28)
+  approve_pam --> polkit: record the refusal; the next PAM line stops the stack
+else Escape, with fewer than 1.5 seconds left
+  auth_cards --> seat_agent_proxy: CANCEL
+  seat_agent_proxy -> auth_cards: close
+  opt the sign is still at the key after 400 ms
+    seat_agent_proxy --> owner: Security key still waiting
+  end
+  seat_agent_proxy --> approve_pam: FAILURE (5)
+  approve_pam --> polkit: step aside, so later lines can ask this host's own key
+else lock, expiry, or the asker is gone
+  seat_agent_proxy -> auth_cards: close
+  opt the sign is still at the key after 400 ms
+    seat_agent_proxy --> owner: Security key still waiting
+  end
+  seat_agent_proxy --> approve_pam: FAILURE (5)
+  approve_pam --> polkit: step aside, so later lines can ask this host's own key
 end
 @enduml

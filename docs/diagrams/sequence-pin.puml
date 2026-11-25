@@ -15,19 +15,34 @@ auth_cards -> card_pin: card-pin fetch, then card-pin send
 card_pin -> seat_agent_proxy: FETCH
 seat_agent_proxy --> card_pin: one line of card JSON
 card_pin --> auth_cards: the card text
-owner -> auth_cards: types the PIN
-card_pin -> seat_agent_proxy: PIN, then the PIN line
-seat_agent_proxy -> security_key: check the PIN, with no touch
 alt the key accepts the PIN
+  owner -> auth_cards: types the PIN
+  card_pin -> seat_agent_proxy: PIN, then the PIN line
+  seat_agent_proxy -> security_key: check the PIN, with no touch
   security_key --> seat_agent_proxy: accepted
   seat_agent_proxy -> auth_cards: update to Touch
   seat_agent_proxy -> security_key: sign with that PIN
 else the PIN is wrong and tries remain
+  owner -> auth_cards: types the PIN
+  card_pin -> seat_agent_proxy: PIN, then the PIN line
+  seat_agent_proxy -> security_key: check the PIN, with no touch
   security_key --> seat_agent_proxy: wrong PIN
   seat_agent_proxy -> seat_agent_proxy: drop this socket and open another
   seat_agent_proxy -> auth_cards: update, still asking for a PIN
-else the PIN is blocked, unset, or the card says no
+else PinBlocked, PinNotSet, PinAuthBlocked, or a repeat with an unknown try count
   seat_agent_proxy -> auth_cards: show the error, then close
-  seat_agent_proxy --> seat_agent_proxy: FAILURE to the asker
+  seat_agent_proxy --> seat_agent_proxy: FAILURE (5)
+else Escape during the PIN wait
+  auth_cards --> seat_agent_proxy: CANCEL
+  alt fewer than 1.5 seconds left
+    seat_agent_proxy -> auth_cards: close, no error card
+    seat_agent_proxy --> seat_agent_proxy: FAILURE (5)
+  else time remains
+    seat_agent_proxy -> auth_cards: close, no error card
+    seat_agent_proxy --> seat_agent_proxy: REFUSED_BY_OWNER (28)
+  end
+else lock, expiry, or the asker is gone
+  seat_agent_proxy -> auth_cards: close, no error card
+  seat_agent_proxy --> seat_agent_proxy: FAILURE (5)
 end
 @enduml
