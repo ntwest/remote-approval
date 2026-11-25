@@ -98,6 +98,9 @@ pub struct Card {
     pub held_by: Option<String>,
     /// For [`CardState::Pin`]: where the PIN goes.
     pub pin: Option<PinPrompt>,
+    /// The security key the card asks about, by the name the seat config gives it: 1 to 32
+    /// ASCII letters, digits, `-` and `_`. The card words its status line with it.
+    pub key_name: Option<String>,
 }
 
 /// How a shown card ended.
@@ -168,6 +171,8 @@ struct ShowPayload<'a> {
     pin_socket: Option<&'a Path>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pin_tries: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_name: Option<&'a str>,
 }
 
 /// What a card says, without its state: the text the key service hands the card over the
@@ -178,6 +183,8 @@ struct CardText<'a> {
     subtitle: &'a str,
     command: &'a str,
     rows: &'a [Row],
+    #[serde(rename = "keyName", skip_serializing_if = "Option::is_none")]
+    key_name: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -209,11 +216,12 @@ pub fn payload(card: &Card, request_key: &str, reply: &str) -> String {
         reply,
         pin_socket: pin.map(|p| p.socket.as_path()),
         pin_tries,
+        key_name: card.key_name.as_deref(),
     })
     .unwrap_or_default()
 }
 
-/// `card`'s text as one line of JSON: title, subtitle, command and rows.
+/// `card`'s text as one line of JSON: title, subtitle, command, rows and, when set, `keyName`.
 #[must_use]
 pub fn text_json(card: &Card) -> String {
     serde_json::to_string(&CardText {
@@ -221,6 +229,7 @@ pub fn text_json(card: &Card) -> String {
         subtitle: &card.subtitle,
         command: &card.command,
         rows: &card.rows,
+        key_name: card.key_name.as_deref(),
     })
     .unwrap_or_default()
 }

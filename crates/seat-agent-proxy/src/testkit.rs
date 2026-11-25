@@ -39,7 +39,7 @@ pub fn enrolled(soft: &SoftSkKey, flags: u8) -> EnrolledKey {
         handle,
         application,
         flags,
-        name: None,
+        security_key: None,
         purposes: Purposes {
             login: true,
             approval: true,

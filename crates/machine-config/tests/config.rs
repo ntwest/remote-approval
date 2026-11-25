@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use machine_config::{ConfigError, UserHost, load_seat, load_target};
+use machine_config::{ConfigError, SecurityKey, UserHost, load_seat, load_target};
 
 const SK_KEY: &str = "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gAAAABHNzaDo=";
 
@@ -56,19 +56,31 @@ fn found_by_is_parsed_and_expanded() {
 }
 
 #[test]
-fn key_name_is_parsed() {
+fn security_key_table_is_parsed() {
     let seat = load_seat(
-        "[[key]]\nfile = \"/k\"\nname = \"ntw-nfc_a2\"\npurposes = [\"approval\"]\n\
+        "[[security_key]]\nname = \"ntw-nano_a2\"\nmaker = \"Yubico\"\n\
+         model = \"YubiKey 5 Nano (USB-A)\"\nserial = 12345678\n\
+         [[security_key]]\nname = \"bare\"\n\
+         [[key]]\nfile = \"/k\"\non = \"ntw-nano_a2\"\npurposes = [\"approval\"]\n\
          [[key]]\nfile = \"/k2\"\npurposes = [\"approval\"]\n",
         home(),
     )
     .unwrap();
-    assert_eq!(seat.keys[0].name.as_deref(), Some("ntw-nfc_a2"));
-    assert_eq!(seat.keys[1].name, None);
+    assert_eq!(seat.security_keys.len(), 2);
+    let want = SecurityKey {
+        name: "ntw-nano_a2".to_owned(),
+        maker: Some("Yubico".to_owned()),
+        model: Some("YubiKey 5 Nano (USB-A)".to_owned()),
+        serial: Some(12_345_678),
+    };
+    assert_eq!(seat.security_keys[0], want);
+    assert_eq!(seat.security_keys[1].maker, None);
+    assert_eq!(seat.keys[0].security_key.as_ref(), Some(&want));
+    assert_eq!(seat.keys[1].security_key, None);
 }
 
 #[test]
-fn bad_key_name_is_refused() {
+fn bad_security_key_text_is_refused() {
     let long = "a".repeat(33);
     for bad in [
         "",
@@ -78,14 +90,56 @@ fn bad_key_name_is_refused() {
         "dot.name",
         long.as_str(),
     ] {
-        let e = seat_err(&format!(
-            "[[key]]\nfile = \"/k\"\nname = {bad:?}\npurposes = [\"approval\"]\n"
-        ));
-        assert!(e.contains("/k") && e.contains("name"), "{bad:?}: {e}");
+        let e = seat_err(&format!("[[security_key]]\nname = {bad:?}\n"));
+        assert!(
+            e.contains("security_key") && e.contains("name"),
+            "{bad:?}: {e}"
+        );
+    }
+    let text = "x".repeat(65);
+    for field in ["maker", "model"] {
+        for bad in [text.as_str(), "tab\there", "new\nline", ""] {
+            let e = seat_err(&format!(
+                "[[security_key]]\nname = \"n\"\n{field} = {bad:?}\n"
+            ));
+            assert!(
+                e.contains("\"n\"") && e.contains(field),
+                "{field} {bad:?}: {e}"
+            );
+        }
     }
     let ok = "a".repeat(32);
-    let text = format!("[[key]]\nfile = \"/k\"\nname = {ok:?}\npurposes = [\"approval\"]\n");
+    let text = format!(
+        "[[security_key]]\nname = {ok:?}\nmaker = {:?}\n",
+        "m".repeat(64)
+    );
     assert!(load_seat(&text, home()).is_ok());
+}
+
+#[test]
+fn on_naming_no_security_key_is_refused() {
+    let e = seat_err(
+        "[[security_key]]\nname = \"a\"\n\
+         [[key]]\nfile = \"/k\"\non = \"b\"\npurposes = [\"approval\"]\n",
+    );
+    assert!(
+        e.contains("/k") && e.contains("\"b\"") && e.contains("security_key"),
+        "{e}"
+    );
+    let e = seat_err("[[key]]\nfile = \"/k\"\non = \"b\"\npurposes = [\"approval\"]\n");
+    assert!(e.contains("/k") && e.contains("\"b\""), "{e}");
+}
+
+#[test]
+fn duplicate_security_key_name_is_refused() {
+    let e = seat_err("[[security_key]]\nname = \"a\"\n[[security_key]]\nname = \"a\"\n");
+    assert!(e.contains("security_key") && e.contains("\"a\""), "{e}");
+}
+
+#[test]
+fn the_old_per_key_name_is_gone() {
+    let e = seat_err("[[key]]\nfile = \"/k\"\nname = \"x\"\npurposes = [\"approval\"]\n");
+    assert!(e.contains("name"), "{e}");
 }
 
 #[test]

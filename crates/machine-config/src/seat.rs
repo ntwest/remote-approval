@@ -8,8 +8,21 @@ use crate::ConfigError;
 /// A user's `seat.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeatConfig {
+    pub security_keys: Vec<SecurityKey>,
     pub keys: Vec<KeyEntry>,
     pub hosts: Vec<HostEntry>,
+}
+
+/// A physical security key, described once and named by the `[[key]]` entries that live on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecurityKey {
+    /// A short name, such as `ntw-nano-a`: 1 to 32 ASCII letters, digits, `-` and `_`.
+    pub name: String,
+    /// Who made it, in free text of at most 64 printable characters.
+    pub maker: Option<String>,
+    /// The model, under the same rule as `maker`.
+    pub model: Option<String>,
+    pub serial: Option<u64>,
 }
 
 /// One security-key handle file and what it may sign.
@@ -21,9 +34,8 @@ pub struct KeyEntry {
     /// service asks the plugged keys about that credential to find this key, because a key that
     /// needs the PIN hides its own credential from a question asked without the PIN.
     pub found_by: Option<PathBuf>,
-    /// A short name for the card's "Key" row, such as `ntw-nfc-a`: 1 to 32 ASCII letters, digits,
-    /// `-` and `_`.
-    pub name: Option<String>,
+    /// The security key this credential lives on (`on` in the file), resolved.
+    pub security_key: Option<SecurityKey>,
     pub purposes: Purposes,
     /// Logins this key may sign; non-empty exactly when `purposes.login`.
     pub logins: Vec<UserHost>,
@@ -76,6 +88,8 @@ pub struct HostEntry {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSeat {
+    #[serde(default, rename = "security_key")]
+    security_keys: Vec<RawSecurityKey>,
     #[serde(default, rename = "key")]
     keys: Vec<RawKey>,
     #[serde(default, rename = "host")]
@@ -87,10 +101,19 @@ struct RawSeat {
 struct RawKey {
     file: String,
     found_by: Option<String>,
-    name: Option<String>,
+    on: Option<String>,
     purposes: Vec<Purpose>,
     #[serde(default)]
     logins: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSecurityKey {
+    name: String,
+    maker: Option<String>,
+    model: Option<String>,
+    serial: Option<u64>,
 }
 
 #[derive(Deserialize, PartialEq, Clone, Copy)]
@@ -109,14 +132,44 @@ struct RawHost {
     forward: bool,
 }
 
-/// The longest `name` a key may have.
+/// The longest `name` a security key may have.
 const MAX_NAME_LEN: usize = 32;
+
+/// The longest `maker` or `model`.
+const MAX_TEXT_LEN: usize = 64;
 
 fn valid_name(name: &str) -> bool {
     (1..=MAX_NAME_LEN).contains(&name.len())
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Free text: 1 to [`MAX_TEXT_LEN`] printable characters, none a control character.
+fn valid_text(text: &str) -> bool {
+    (1..=MAX_TEXT_LEN).contains(&text.chars().count()) && !text.chars().any(char::is_control)
+}
+
+fn check_security_key(raw: &RawSecurityKey) -> Result<SecurityKey, ConfigError> {
+    let name = &raw.name;
+    if !valid_name(name) {
+        return Err(ConfigError::Invalid(format!(
+            "security_key {name:?}: name must be 1 to {MAX_NAME_LEN} ASCII letters, digits, - or _"
+        )));
+    }
+    for (field, value) in [("maker", &raw.maker), ("model", &raw.model)] {
+        if let Some(v) = value.as_deref().filter(|v| !valid_text(v)) {
+            return Err(ConfigError::Invalid(format!(
+                "security_key {name:?}: {field} {v:?} must be 1 to {MAX_TEXT_LEN} printable characters"
+            )));
+        }
+    }
+    Ok(SecurityKey {
+        name: name.clone(),
+        maker: raw.maker.clone(),
+        model: raw.model.clone(),
+        serial: raw.serial,
+    })
 }
 
 fn expand(file: &str, home: &Path) -> PathBuf {
@@ -129,18 +182,29 @@ fn expand(file: &str, home: &Path) -> PathBuf {
     }
 }
 
-fn check_key(raw: &RawKey, home: &Path) -> Result<KeyEntry, ConfigError> {
+fn check_key(
+    raw: &RawKey,
+    home: &Path,
+    security_keys: &[SecurityKey],
+) -> Result<KeyEntry, ConfigError> {
     let file = expand(&raw.file, home);
     let shown = file.display();
     let purposes = Purposes {
         login: raw.purposes.contains(&Purpose::Login),
         approval: raw.purposes.contains(&Purpose::Approval),
     };
-    if let Some(name) = raw.name.as_deref().filter(|n| !valid_name(n)) {
-        return Err(ConfigError::Invalid(format!(
-            "key {shown}: name {name:?} must be 1 to {MAX_NAME_LEN} ASCII letters, digits, - or _"
-        )));
-    }
+    let security_key = match raw.on.as_deref() {
+        None => None,
+        Some(on) => Some(
+            security_keys
+                .iter()
+                .find(|k| k.name == on)
+                .cloned()
+                .ok_or_else(|| {
+                    ConfigError::Invalid(format!("key {shown}: on {on:?} names no security_key"))
+                })?,
+        ),
+    };
     if !purposes.login && !purposes.approval {
         return Err(ConfigError::Invalid(format!(
             "key {shown}: purposes is empty"
@@ -167,7 +231,7 @@ fn check_key(raw: &RawKey, home: &Path) -> Result<KeyEntry, ConfigError> {
     Ok(KeyEntry {
         file,
         found_by: raw.found_by.as_deref().map(|f| expand(f, home)),
-        name: raw.name.clone(),
+        security_key,
         purposes,
         logins,
     })
@@ -178,13 +242,26 @@ fn check_key(raw: &RawKey, home: &Path) -> Result<KeyEntry, ConfigError> {
 /// # Errors
 /// [`ConfigError::Parse`] for bad TOML or unknown fields; [`ConfigError::Invalid`] naming the
 /// entry that breaks a rule: empty purposes, `logins` not matching the `login` purpose, a bad
-/// `user@host`, a duplicate key file, or an alias or host that is empty or has whitespace.
+/// `user@host`, a duplicate key file, a bad or duplicate `[[security_key]]`, an `on` naming no
+/// `[[security_key]]`, or an alias or host that is empty or has whitespace.
 pub fn load_seat(text: &str, home: &Path) -> Result<SeatConfig, ConfigError> {
     let raw: RawSeat = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+    let security_keys = raw
+        .security_keys
+        .iter()
+        .map(check_security_key)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut names = HashSet::new();
+    if let Some(dup) = security_keys.iter().find(|k| !names.insert(&k.name)) {
+        return Err(ConfigError::Invalid(format!(
+            "security_key {:?}: listed twice",
+            dup.name
+        )));
+    }
     let keys = raw
         .keys
         .iter()
-        .map(|k| check_key(k, home))
+        .map(|k| check_key(k, home, &security_keys))
         .collect::<Result<Vec<_>, _>>()?;
     let mut seen = HashSet::new();
     if let Some(dup) = keys.iter().find(|k| !seen.insert(&k.file)) {
@@ -212,5 +289,9 @@ pub fn load_seat(text: &str, home: &Path) -> Result<SeatConfig, ConfigError> {
             })
         })
         .collect::<Result<_, _>>()?;
-    Ok(SeatConfig { keys, hosts })
+    Ok(SeatConfig {
+        security_keys,
+        keys,
+        hosts,
+    })
 }

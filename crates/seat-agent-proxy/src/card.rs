@@ -5,6 +5,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use approval_msg::Challenge;
 use card_client::{Card, CardState, Row, RowKind};
 use classify::{Bound, HostKind, KnownHosts, Login, Target, host_name};
+use machine_config::SecurityKey;
 
 use crate::KEY_TOUCH_SECS;
 use crate::conn::Front;
@@ -41,7 +42,7 @@ pub(crate) fn label(r: &Request) -> String {
 }
 
 /// The card for `r`, asked on `front`, open until `deadline`. `bound` is the seat's own bind to
-/// the first hop; `key_name` is the signing key's configured name.
+/// the first hop; `security_key` is the security key the signing credential lives on.
 /// Every card opens asking for the touch. It says the key is busy only once the key has
 /// refused this request's sign, so it never calls a touch harmless while that sign may be
 /// waiting at the key.
@@ -51,7 +52,7 @@ pub(crate) fn build(
     known: &KnownHosts,
     via: &str,
     front: &Front,
-    key_name: Option<&str>,
+    security_key: Option<&SecurityKey>,
     deadline: Instant,
 ) -> Card {
     let now = SystemTime::now()
@@ -59,6 +60,7 @@ pub(crate) fn build(
         .map_or(0, |d| d.as_secs());
     // Rounded up, so the plugin's own deadline never comes before the proxy's.
     let deadline_unix = now + deadline.saturating_duration_since(Instant::now()).as_secs() + 1;
+    let key_name = security_key.map(|k| k.name.clone());
     match r {
         Request::Approval(c) => Card {
             title: format!("Approve root on {}", host_name(c, bound, known).name),
@@ -69,13 +71,14 @@ pub(crate) fn build(
             deadline_unix,
             held_by: None,
             pin: None,
+            key_name,
         },
         Request::Login(l, dest) => {
             let local = match front {
                 Front::Forwarded => None,
                 Front::Local(c) => Some(c.verified),
             };
-            login_card(l, dest, known, via, local, key_name, deadline_unix)
+            login_card(l, dest, known, via, local, security_key, deadline_unix)
         }
     }
 }
@@ -101,7 +104,7 @@ fn login_card(
     known: &KnownHosts,
     via: &str,
     local: Option<bool>,
-    key_name: Option<&str>,
+    security_key: Option<&SecurityKey>,
     deadline_unix: u64,
 ) -> Card {
     let row = |label: &str, value: String, kind| Row {
@@ -145,16 +148,15 @@ fn login_card(
         .first()
         .cloned()
         .unwrap_or_else(|| "an unknown first hop".to_owned());
-    // The seat config's name for the key, else its fingerprint.
-    let key = key_name.map_or_else(
-        || {
-            ssh_key::PublicKey::from_bytes(&l.key_blob)
-                .map_or_else(|_| l.algorithm.clone(), |k| fingerprint(&k))
-        },
-        str::to_owned,
-    );
     rows.push(row("User", l.user.clone(), RowKind::Reported));
-    rows.push(row("Key", key, RowKind::Reported));
+    // The seat config's description of the security key, else the credential's fingerprint.
+    if let Some(k) = security_key {
+        rows.push(row("Security key", describe(k), RowKind::Trusted));
+    } else {
+        let key = ssh_key::PublicKey::from_bytes(&l.key_blob)
+            .map_or_else(|_| l.algorithm.clone(), |k| fingerprint(&k));
+        rows.push(row("Key", key, RowKind::Reported));
+    }
     // The seat's own ssh going straight to its destination has no hops to name.
     let through_hops = local.is_none() || !hops.is_empty();
     if through_hops {
@@ -197,7 +199,28 @@ fn login_card(
         deadline_unix,
         held_by: None,
         pin: None,
+        key_name: security_key.map(|k| k.name.clone()),
     }
+}
+
+/// A security key in one line: its name, then whichever of maker and model, and serial, the
+/// seat config gives, such as `ntw-nano-a · Yubico YubiKey 5 Nano (USB-A) · serial 12345678`.
+fn describe(k: &SecurityKey) -> String {
+    let make = [k.maker.as_deref(), k.model.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let serial = k.serial.map(|n| format!("serial {n}"));
+    [
+        Some(k.name.clone()),
+        Some(make).filter(|m| !m.is_empty()),
+        serial,
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" \u{b7} ")
 }
 
 fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> Vec<Row> {

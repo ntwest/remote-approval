@@ -213,7 +213,7 @@ fn sign(
         &known,
         via,
         front,
-        key.name.as_deref(),
+        key.security_key.as_ref(),
         deadline,
     );
     let pin = if key.needs_pin() {

@@ -9,7 +9,7 @@ use approval_msg::{Challenge, encode};
 use card_client::Shell;
 use classify::testkit::{fingerprint, host_blob};
 use fido::{FidoError, PinBuf};
-use machine_config::UserHost;
+use machine_config::{SecurityKey, UserHost};
 use seat_agent_proxy::auth::Authenticator;
 use seat_agent_proxy::keys::EnrolledKey;
 use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled};
@@ -1175,37 +1175,84 @@ fn an_onward_login_shows_a_login_card_and_signs_on_touch() {
     assert_eq!(card["rows"][0]["kind"], "trusted", "{card}");
 }
 
-fn key_row(card: &serde_json::Value) -> String {
+fn row_value(card: &serde_json::Value, label: &str) -> Option<String> {
     card["rows"]
         .as_array()
         .expect("rows")
         .iter()
-        .find(|row| row["label"] == "Key")
-        .expect("key row")["value"]
-        .as_str()
-        .expect("text")
-        .to_owned()
+        .find(|row| row["label"] == label)
+        .map(|row| row["value"].as_str().expect("text").to_owned())
 }
 
-#[test]
-fn the_login_card_shows_the_keys_name_when_it_has_one() {
+fn nano(maker: Option<&str>, model: Option<&str>, serial: Option<u64>) -> SecurityKey {
+    SecurityKey {
+        name: "ntw-nano-a".to_owned(),
+        maker: maker.map(str::to_owned),
+        model: model.map(str::to_owned),
+        serial,
+    }
+}
+
+/// The login card the rig's key shows when its security key is `on`.
+fn login_card_on(on: Option<SecurityKey>) -> serde_json::Value {
     let r = rig(None, 0, limits());
     let (b, c) = (host(1), host(2));
     name_hosts(&r, &[("legion", &b), ("laptop", &c)]);
-    r.keys.write().expect("keys")[0].name = Some("ntw-nfc-a".to_owned());
+    r.keys.write().expect("keys")[0].security_key = on;
     let s = onward(&r, &b, &c);
     let _ = send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c)));
-    assert_eq!(key_row(&first_card(&r)), "ntw-nfc-a");
+    first_card(&r)
 }
 
 #[test]
-fn the_login_card_shows_the_fingerprint_for_an_unnamed_key() {
-    let r = rig(None, 0, limits());
-    let (b, c) = (host(1), host(2));
-    name_hosts(&r, &[("legion", &b), ("laptop", &c)]);
-    let s = onward(&r, &b, &c);
-    let _ = send(&s, &sign_request(&r.key, &login_data(&r, b"sid-bc", &c)));
-    assert!(key_row(&first_card(&r)).starts_with("SHA256:"));
+fn card_details_show_the_security_key() {
+    let card = login_card_on(Some(nano(
+        Some("Yubico"),
+        Some("YubiKey 5 Nano (USB-A)"),
+        Some(12_345_678),
+    )));
+    assert_eq!(
+        row_value(&card, "Security key").as_deref(),
+        Some("ntw-nano-a \u{b7} Yubico YubiKey 5 Nano (USB-A) \u{b7} serial 12345678")
+    );
+    let row = card["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .find(|row| row["label"] == "Security key")
+        .expect("row");
+    assert_eq!(row["kind"], "trusted");
+    assert_eq!(row_value(&card, "Key"), None, "it replaces the Key row");
+    for (key, want) in [
+        (nano(None, None, None), "ntw-nano-a"),
+        (nano(Some("Yubico"), None, None), "ntw-nano-a \u{b7} Yubico"),
+        (
+            nano(None, Some("Nano"), Some(7)),
+            "ntw-nano-a \u{b7} Nano \u{b7} serial 7",
+        ),
+    ] {
+        let card = login_card_on(Some(key));
+        assert_eq!(row_value(&card, "Security key").as_deref(), Some(want));
+    }
+}
+
+#[test]
+fn the_login_card_shows_the_fingerprint_without_a_security_key() {
+    let card = login_card_on(None);
+    assert!(
+        row_value(&card, "Key")
+            .expect("key row")
+            .starts_with("SHA256:")
+    );
+    assert_eq!(row_value(&card, "Security key"), None);
+}
+
+#[test]
+fn payload_carries_key_name_only_with_on() {
+    let on = login_card_on(Some(nano(None, None, None)));
+    assert_eq!(on["keyName"], "ntw-nano-a", "{on}");
+    let off = login_card_on(None);
+    assert!(off.get("keyName").is_none(), "{off}");
 }
 
 #[test]

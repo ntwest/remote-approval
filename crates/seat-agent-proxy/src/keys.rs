@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{PoisonError, RwLock};
 
 use fido::Credential;
-use machine_config::{KeyEntry, Purposes, SeatConfig, UserHost, load_seat};
+use machine_config::{KeyEntry, Purposes, SeatConfig, SecurityKey, UserHost, load_seat};
 use ssh_key::PrivateKey;
 
 /// The key flag asking for a touch on every signature.
@@ -27,9 +27,8 @@ pub struct EnrolledKey {
     pub flags: u8,
     /// The credential the probe asks the plugged keys about.
     pub probe: Probe,
-    /// The name the seat config gives the key; the login card shows it in place of the
-    /// fingerprint.
-    pub name: Option<String>,
+    /// The security key this credential lives on, as the seat config describes it.
+    pub security_key: Option<SecurityKey>,
     pub purposes: Purposes,
     pub logins: Vec<UserHost>,
 }
@@ -177,7 +176,7 @@ fn load_key(entry: &KeyEntry) -> Result<EnrolledKey, String> {
         application: own.application,
         flags: own.flags,
         probe,
-        name: entry.name.clone(),
+        security_key: entry.security_key.clone(),
         purposes: entry.purposes,
         logins: entry.logins.clone(),
     })

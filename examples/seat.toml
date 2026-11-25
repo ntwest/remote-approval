@@ -1,12 +1,18 @@
 # Seat role: ~/.config/remote-approval/seat.toml
 
+[[security_key]]
+name = "ntw-nano-a"                         # 1-32 letters, digits, - or _; the cards say it
+maker = "Yubico"                            # optional
+model = "YubiKey 5 Nano (USB-A)"            # optional
+serial = 12345678                           # optional
+
 [[key]]
 file = "~/.ssh/id_ed25519_sk_approval_a"   # key handle file
 purposes = ["approval"]                     # signs only approval challenges
 
 [[key]]
 file = "~/.ssh/id_ed25519_sk_login_a"
-name = "login-a"                            # shown in the card's Key row; optional
+on = "ntw-nano-a"                           # the security_key it lives on; optional
 purposes = ["login", "approval"]            # one key may do both
 logins = ["root@server-a", "admin@server-b"] # user@host it may log in as
 

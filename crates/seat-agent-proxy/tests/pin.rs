@@ -401,6 +401,7 @@ fn channel(dir: &Path, peers: &PinPeers) -> PinChannel {
         deadline_unix: 0,
         held_by: None,
         pin: None,
+        key_name: None,
     };
     PinChannel::open(dir, "test-key-0001", &card, peers, log).expect("opens")
 }

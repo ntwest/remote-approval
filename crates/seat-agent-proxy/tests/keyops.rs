@@ -213,10 +213,11 @@ fn needs_pin_from_flags() {
 
 fn seat_with(file: &Path) -> SeatConfig {
     SeatConfig {
+        security_keys: vec![],
         keys: vec![KeyEntry {
             file: file.to_owned(),
             found_by: None,
-            name: None,
+            security_key: None,
             purposes: Purposes {
                 login: false,
                 approval: true,

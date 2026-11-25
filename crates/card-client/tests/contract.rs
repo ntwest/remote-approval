@@ -46,6 +46,7 @@ fn payload_matches_contract_examples() {
         deadline_unix: 1_800_000_020,
         held_by: None,
         pin: None,
+        key_name: None,
     };
     let reply = "/run/user/1000/remote-approval/cards/r.a1b2c3d4e5f6";
     let got: serde_json::Value =
@@ -54,6 +55,7 @@ fn payload_matches_contract_examples() {
 
     let mut touch = card.clone();
     touch.state = CardState::Touch;
+    touch.key_name = Some("ntw-nano-a".to_owned());
     touch.rows = vec![row("Command", "/usr/bin/true", RowKind::Trusted)];
     let got: serde_json::Value = serde_json::from_str(&payload(
         &touch,
@@ -65,6 +67,7 @@ fn payload_matches_contract_examples() {
 
     let mut busy = touch.clone();
     busy.state = CardState::Busy;
+    busy.key_name = None;
     busy.held_by = Some("/usr/bin/true PRESS-ESCAPE-1".to_owned());
     let got: serde_json::Value = serde_json::from_str(&payload(
         &busy,
@@ -92,6 +95,7 @@ fn pin_payload_matches_contract_example() {
         pin: Some(PinPrompt {
             socket: "/run/user/1000/remote-approval/pin/p1p2p3p4p5p6.sock".into(),
         }),
+        key_name: Some("ntw-nano-a".to_owned()),
     };
     let got: serde_json::Value = serde_json::from_str(&payload(
         &card,
@@ -142,6 +146,7 @@ fn card() -> Card {
         deadline_unix: 0,
         held_by: None,
         pin: None,
+        key_name: None,
     }
 }
 
@@ -298,4 +303,20 @@ fn fetch_text_is_the_card_content() {
         })
     );
     assert!(!text_json(&c).contains('\n'), "one line");
+}
+
+#[test]
+fn key_name_is_in_the_payload_and_the_text_only_when_set() {
+    let mut c = card();
+    let plain: serde_json::Value =
+        serde_json::from_str(&payload(&c, "k1k2k3k4", "/r")).expect("json");
+    assert!(plain.get("keyName").is_none());
+    let text: serde_json::Value = serde_json::from_str(&text_json(&c)).expect("json");
+    assert!(text.get("keyName").is_none());
+    c.key_name = Some("ntw-nano-a".to_owned());
+    let named: serde_json::Value =
+        serde_json::from_str(&payload(&c, "k1k2k3k4", "/r")).expect("json");
+    assert_eq!(named["keyName"], "ntw-nano-a");
+    let text: serde_json::Value = serde_json::from_str(&text_json(&c)).expect("json");
+    assert_eq!(text["keyName"], "ntw-nano-a");
 }

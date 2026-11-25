@@ -72,13 +72,19 @@ Uninstall removes the generated files and leaves both config files in place.
 ```toml
 # Seat role: ~/.config/remote-approval/seat.toml
 
+[[security_key]]
+name = "ntw-nano-a"                         # 1-32 letters, digits, - or _; the cards say it
+maker = "Yubico"                            # optional
+model = "YubiKey 5 Nano (USB-A)"            # optional
+serial = 12345678                           # optional
+
 [[key]]
 file = "~/.ssh/id_ed25519_sk_approval_a"   # key handle file
 purposes = ["approval"]                     # signs only approval challenges
 
 [[key]]
 file = "~/.ssh/id_ed25519_sk_login_a"
-name = "login-a"                            # shown in the card's Key row; optional
+on = "ntw-nano-a"                           # the security_key it lives on; optional
 purposes = ["login", "approval"]            # one key may do both
 logins = ["root@server-a", "admin@server-b"] # user@host it may log in as
 
@@ -104,8 +110,13 @@ the `host` of its `[[host]]`, which defaults to the alias. A login is allowed wh
 destination's host key has in `known_hosts` matches. A key with `login` in `purposes` needs at
 least one entry.
 
-`name` is optional: 1 to 32 ASCII letters, digits, `-` or `_`. A login card shows it in its Key
-row in place of the key's fingerprint.
+A `[[security_key]]` describes one physical key once. `name` is required and unique: 1 to 32
+ASCII letters, digits, `-` or `_`. `maker` and `model` are optional free text of 1 to 64
+printable characters, and `serial` is an optional whole number. A `[[key]]` whose `on` names a
+security key gets one "Security key" row on its card, such as
+`ntw-nano-a · Yubico YubiKey 5 Nano (USB-A) · serial 12345678`, in place of the Key row, and the
+card names the key in its status line. A key without `on` keeps the Key row. An `on` that names
+no `[[security_key]]` is refused.
 
 A key that needs the PIN (`verify-required`) hides itself from the question the service asks
 each plugged security key, so it must name `found_by`: the handle file of a touch key enrolled on
