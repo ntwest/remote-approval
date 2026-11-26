@@ -29,6 +29,13 @@ pub trait Authenticator: Send + Sync {
     /// The device paths of the keys plugged in now.
     fn devices(&self) -> Vec<String>;
 
+    /// Which key is at `dev` now. A replug that reuses the path returns a different value.
+    /// `0` means the identity could not be read, so a cached answer for that path is not used
+    /// across a change. The default is `0`.
+    fn epoch(&self, _dev: &str) -> u64 {
+        0
+    }
+
     /// Whether the key at `dev` holds `key`'s probe credential (the key's own, or the touch key
     /// named by `found_by`), asked without a touch or a PIN.
     ///
@@ -88,6 +95,12 @@ impl Authenticator for Libfido2 {
             .iter()
             .map(|d| d.as_str().to_owned())
             .collect()
+    }
+
+    fn epoch(&self, dev: &str) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        // The hidraw node's inode, not a FIDO open. A replug creates a new node at the same path.
+        std::fs::metadata(dev).map_or(0, |meta| meta.ino())
     }
 
     fn holds(&self, dev: &str, key: &EnrolledKey) -> Result<bool, FidoError> {

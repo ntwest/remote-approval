@@ -48,6 +48,9 @@ pub(crate) enum Front {
 pub fn handle(state: &Arc<State>, stream: &UnixStream, front: &Front) {
     let via = peer_description(stream);
     let mut binds = Binds::default();
+    // The owner's Escape answers this connection. A later sign on it is the next key of the
+    // same ssh, and it is refused with no card.
+    let mut owner_cancelled = false;
     // Anything on B can open the socket; one that never speaks must not hold a place for long.
     let mut wait = Duration::from_secs(state.limits.hello_secs);
     loop {
@@ -69,7 +72,14 @@ pub fn handle(state: &Arc<State>, stream: &UnixStream, front: &Front) {
                 }
             }
             Some((&wire::SIGN_REQUEST, payload)) => {
-                sign(state, stream, payload, &binds, &via, front)
+                if owner_cancelled {
+                    (state.deps.log)("refused: the owner already cancelled this connection");
+                    vec![wire::FAILURE]
+                } else {
+                    let reply = sign(state, stream, payload, &binds, &via, front);
+                    owner_cancelled |= reply.as_slice() == [wire::REFUSED_BY_OWNER];
+                    reply
+                }
             }
             _ => vec![wire::FAILURE],
         };
@@ -384,11 +394,20 @@ fn first_pin_ask(
 ) -> Result<PinAsk, Option<&'static str>> {
     let tries = match state.keyops.retries(dev) {
         Ok(Some(0)) => return Err(Some(pin::PIN_BLOCKED)),
-        Ok(tries) => tries,
-        Err(e) => match pin::refusal(e) {
-            Some(text) => return Err(Some(text)),
-            None => None,
-        },
+        Ok(Some(left)) => Some(left),
+        // A repeat with an unknown count already refuses. The first ask does too: a PIN card
+        // that cannot say how many tries are left may block the key without saying so.
+        Ok(None) => {
+            (state.deps.log)("refused: the key did not say its tries left");
+            return Err(None);
+        }
+        Err(e) => {
+            if let Some(text) = pin::refusal(e) {
+                return Err(Some(text));
+            }
+            (state.deps.log)("refused: the key did not say its tries left");
+            return Err(None);
+        }
     };
     pin_ask(state, card, tries).ok_or(None)
 }

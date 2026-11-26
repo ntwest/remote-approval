@@ -10,9 +10,17 @@ use crate::pin::{runs, stat};
 const TAKES_ARGUMENT: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 
 /// `-o` options that make ssh load a library or run a program which could talk to the key, or
-/// say which host is reached, in its place; ssh compares them without case. `-I` sets one, and
-/// `-F` names a config file that may set any of them.
-const OVERRIDES: [&str; 3] = ["SecurityKeyProvider", "PKCS11Provider", "ProxyCommand"];
+/// name a different host than the one on the command line. ssh compares them without case.
+/// `-I` sets `PKCS11Provider`, and `-F` names a config file that may set any of them.
+/// `HostName` and `CanonicalizeHostname` in `~/.ssh/config` stay outside this check: the command
+/// line is what this reads.
+const OVERRIDES: [&str; 5] = [
+    "SecurityKeyProvider",
+    "PKCS11Provider",
+    "ProxyCommand",
+    "HostName",
+    "CanonicalizeHostname",
+];
 
 /// The process on the other end of a local connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,6 +230,10 @@ mod tests {
             &["-F", "evil.conf", "h"],
             &["-Fevil.conf", "h"],
             &["-CvF", "evil.conf", "h"],
+            &["-o", "HostName=other", "h"],
+            &["-oHostName=elsewhere", "h"],
+            &["-o", "CanonicalizeHostname=yes", "h"],
+            &["-ocanonicalizehostname=yes", "h"],
         ] {
             assert!(line(args).overridden, "{args:?}");
         }

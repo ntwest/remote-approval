@@ -465,7 +465,7 @@ fn non_ssh_caller_unverified_and_pin_key_refused() {
 }
 
 fn ssh_with_security_key_provider_override_unverified() {
-    let spellings: [&[&str]; 10] = [
+    let spellings: [&[&str]; 14] = [
         &["-oSecurityKeyProvider=/tmp/evil.so", "laptop"],
         &["-o", "SecurityKeyProvider /tmp/evil.so", "laptop"],
         &["-o", "PKCS11Provider=/tmp/evil.so", "laptop"],
@@ -476,6 +476,10 @@ fn ssh_with_security_key_provider_override_unverified() {
         &["laptop", "-o", "PROXYCOMMAND=nc"],
         &["-F", "/tmp/evil.conf", "laptop"],
         &["-vF/tmp/evil.conf", "laptop"],
+        &["-o", "HostName=other", "laptop"],
+        &["-oHostName=elsewhere", "laptop"],
+        &["-o", "CanonicalizeHostname=yes", "laptop"],
+        &["-ocanonicalizehostname=yes", "laptop"],
     ];
     let r = rig(&this_exe());
     for args in spellings {

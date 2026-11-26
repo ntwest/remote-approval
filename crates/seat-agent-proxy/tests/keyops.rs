@@ -541,6 +541,60 @@ fn a_device_busy_with_our_sign_is_not_opened_and_holds_what_it_held() {
 }
 
 #[test]
+fn a_replug_onto_the_same_path_while_busy_is_probed_again() {
+    let (a, b) = (SoftSkKey::generate(), SoftSkKey::generate());
+    let (fake, ops, _) = rig(&a);
+    let ops = Arc::new(ops);
+    let (key_a, key_b) = (enrolled(&a, 0x01), enrolled(&b, 0x01));
+    assert_eq!(ops.find_device(&key_a), Some(DEV.to_owned()), "probed");
+    let ended = Arc::new(AtomicBool::new(false));
+    let sign = sign_in_flight(&fake, &ops, key_a.clone(), &ended);
+    // The path stays, and a sign of ours is still at the old key. The new key does not hold `a`.
+    fake.plug(DEV, std::slice::from_ref(&b));
+    assert_eq!(ops.find_device(&key_a), None, "the new key does not hold a");
+    assert_eq!(
+        ops.find_device(&key_b).as_deref(),
+        Some(DEV),
+        "the new key is probed"
+    );
+    // Leave the request running. Setting it ended would turn any signature into a cancel.
+    assert_eq!(
+        sign.join().expect("sign thread"),
+        Err(FidoError::Other(-2)),
+        "the unplugged key stopped answering"
+    );
+    assert_eq!(fake.signs(DEV), 0, "the new key was not signed");
+}
+
+#[test]
+fn a_sign_on_the_current_plugging_is_not_probed_from_a_stale_cache() {
+    let a = SoftSkKey::generate();
+    let (fake, ops, _) = rig(&a);
+    let ops = Arc::new(ops);
+    let key_a = enrolled(&a, 0x01);
+    assert_eq!(ops.find_device(&key_a), Some(DEV.to_owned()), "probed");
+    let probes = fake.probes();
+    // The same key comes back at a new inode while the cache still names the old one.
+    // The sign opens this plugging; a later find must not open it and must not forget it.
+    fake.plug(DEV, std::slice::from_ref(&a));
+    let ended = Arc::new(AtomicBool::new(false));
+    let sign = sign_in_flight(&fake, &ops, key_a.clone(), &ended);
+    assert_eq!(
+        ops.find_device(&key_a),
+        None,
+        "not opened while it is signing"
+    );
+    assert_eq!(fake.probes(), probes, "the signing key was opened");
+    ended.store(true, Ordering::SeqCst);
+    assert_eq!(sign.join().expect("sign thread"), Err(FidoError::Cancelled));
+    assert_eq!(
+        ops.find_device(&key_a),
+        Some(DEV.to_owned()),
+        "remembered once the sign is gone"
+    );
+}
+
+#[test]
 fn a_no_or_an_unplug_clears_what_a_device_held() {
     let (a, b) = (SoftSkKey::generate(), SoftSkKey::generate());
     let (fake, ops, _) = rig(&a);

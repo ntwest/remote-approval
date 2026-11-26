@@ -67,6 +67,8 @@ struct FakeDevice {
     max_in_flight: usize,
     signs: usize,
     cancel: bool,
+    /// Identity of this plugging. A later `plug` at the same path gets a new one.
+    epoch: u64,
 }
 
 struct Settings {
@@ -80,8 +82,14 @@ struct Settings {
     check_delay: Duration,
     /// An error every PIN check gives before it looks at the PIN, as a transport failure does.
     check_error: Option<FidoError>,
+    /// An error every PIN-tries question gives, or `None` for the device's own count.
+    retries_error: Option<FidoError>,
+    /// The next identity handed to a plugged device. A replug at the same path gets a new one.
+    next_epoch: u64,
     /// `"check_pin"` and `"sign"`, in the order they reached a key.
     calls: Vec<&'static str>,
+    /// How many times a key was asked which credential it holds.
+    probes: usize,
 }
 
 /// Plugged devices holding software keys. Defaults: touched after 50 ms, PIN `1234`, eight
@@ -109,7 +117,10 @@ impl FakeAuthenticator {
                 credman: true,
                 check_delay: Duration::ZERO,
                 check_error: None,
+                retries_error: None,
+                next_epoch: 0,
                 calls: Vec::new(),
+                probes: 0,
             }),
         }
     }
@@ -118,8 +129,11 @@ impl FakeAuthenticator {
         self.settings.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Plugs in a device at `dev` holding `keys`.
+    /// Plugs in a device at `dev` holding `keys`. A path that was already plugged gets a new
+    /// identity, as a replug that reuses the hidraw name does.
     pub fn plug(&self, dev: &str, keys: &[SoftSkKey]) {
+        let mut settings = self.settings();
+        settings.next_epoch = settings.next_epoch.saturating_add(1);
         let device = FakeDevice {
             keys: keys.to_vec(),
             retries: FULL_RETRIES,
@@ -128,8 +142,9 @@ impl FakeAuthenticator {
             max_in_flight: 0,
             signs: 0,
             cancel: false,
+            epoch: settings.next_epoch,
         };
-        self.settings().devices.insert(dev.to_owned(), device);
+        settings.devices.insert(dev.to_owned(), device);
     }
 
     /// Unplugs `dev`; a sign in flight there fails.
@@ -168,6 +183,11 @@ impl FakeAuthenticator {
         self.settings().check_error = error;
     }
 
+    /// An error every PIN-tries question gives, or `None` for the device's own count.
+    pub fn set_retries_error(&self, error: Option<FidoError>) {
+        self.settings().retries_error = error;
+    }
+
     /// How long a PIN check takes at the key.
     pub fn set_check_delay(&self, delay: Duration) {
         self.settings().check_delay = delay;
@@ -203,13 +223,20 @@ impl FakeAuthenticator {
         self.settings().devices.get(dev).map_or(0, |d| d.signs)
     }
 
-    /// Checks the PIN for `key` on `dev` as a key does; the key's software twin if it may sign.
+    /// How many times a key was asked which credential it holds.
+    #[must_use]
+    pub fn probes(&self) -> usize {
+        self.settings().probes
+    }
+
+    /// Checks the PIN for `key` on `dev` as a key does; the key's software twin, and that
+    /// plugging's identity, if it may sign.
     fn admit(
         &self,
         dev: &str,
         key: &EnrolledKey,
         pin: Option<&PinBuf>,
-    ) -> Result<SoftSkKey, FidoError> {
+    ) -> Result<(SoftSkKey, u64), FidoError> {
         let mut s = self.settings();
         let Settings {
             devices,
@@ -234,16 +261,20 @@ impl FakeAuthenticator {
         d.in_flight += 1;
         d.max_in_flight = d.max_in_flight.max(d.in_flight);
         d.cancel = false;
-        Ok(soft)
+        Ok((soft, d.epoch))
     }
 
-    /// Waits for the touch, or a cancel the key obeys, or the device going away.
-    fn touch(&self, dev: &str) -> Result<(), FidoError> {
+    /// Waits for the touch, or a cancel the key obeys, or the device going away. A replug at
+    /// `dev` is that device going away: `epoch` is the plugging this sign opened.
+    fn touch(&self, dev: &str, epoch: u64) -> Result<(), FidoError> {
         let started = Instant::now();
         loop {
             {
                 let s = self.settings();
                 let d = s.devices.get(dev).ok_or(FidoError::Other(FIDO_ERR_RX))?;
+                if d.epoch != epoch {
+                    return Err(FidoError::Other(FIDO_ERR_RX));
+                }
                 if d.cancel && !s.ignores_cancel {
                     return Err(FidoError::Cancelled);
                 }
@@ -289,6 +320,7 @@ impl Authenticator for FakeAuthenticator {
     }
 
     fn holds(&self, dev: &str, key: &EnrolledKey) -> Result<bool, FidoError> {
+        self.settings().probes += 1;
         let s = self.settings();
         let d = s.devices.get(dev).ok_or(FidoError::Other(FIDO_ERR_RX))?;
         // As a real key: a device busy with a sign, even a cancelled one it still waits out,
@@ -306,10 +338,17 @@ impl Authenticator for FakeAuthenticator {
 
     fn retries(&self, dev: &str) -> Result<u32, FidoError> {
         let s = self.settings();
+        if let Some(error) = s.retries_error {
+            return Err(error);
+        }
         s.devices
             .get(dev)
             .map(|d| d.retries)
             .ok_or(FidoError::Other(FIDO_ERR_RX))
+    }
+
+    fn epoch(&self, dev: &str) -> u64 {
+        self.settings().devices.get(dev).map_or(0, |d| d.epoch)
     }
 
     fn check_pin(&self, dev: &str, pin: &PinBuf) -> Result<(), FidoError> {
@@ -349,17 +388,29 @@ impl Authenticator for FakeAuthenticator {
         pin: Option<&PinBuf>,
     ) -> Result<Vec<u8>, FidoError> {
         self.settings().calls.push("sign");
-        let soft = self.admit(dev, key, pin)?;
+        let (soft, epoch) = self.admit(dev, key, pin)?;
         let touched = if key.needs_touch() {
-            self.touch(dev)
+            self.touch(dev, epoch)
         } else {
             Ok(())
         };
-        if let Some(d) = self.settings().devices.get_mut(dev) {
-            d.in_flight -= 1;
-            d.cancel = false;
-        }
+        // A replug dropped the device this sign opened. Its count died with it, and the key
+        // now at `dev` is not this sign.
+        let still_there = {
+            let mut s = self.settings();
+            match s.devices.get_mut(dev) {
+                Some(d) if d.epoch == epoch => {
+                    d.in_flight -= 1;
+                    d.cancel = false;
+                    true
+                }
+                _ => false,
+            }
+        };
         touched?;
+        if !still_there {
+            return Err(FidoError::Other(FIDO_ERR_RX));
+        }
         let mut flags = key.flags & USER_PRESENCE;
         if pin.is_some() && key.needs_pin() {
             flags |= USER_VERIFICATION;

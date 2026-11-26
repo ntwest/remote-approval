@@ -878,6 +878,20 @@ fn three_wrong_pins_in_a_row_ask_for_a_replug() {
 }
 
 #[test]
+fn an_unknown_pin_try_count_opens_no_pin_card() {
+    let r = rig(this_process_peers(), 2);
+    r.auth.set_retries_error(Some(FidoError::Timeout));
+    let reply = r.ask();
+    assert_eq!(reply.join().expect("reply"), vec![wire::FAILURE]);
+    assert!(
+        r.shows().iter().all(|card| card["state"] != "pin"),
+        "no PIN card: {:?}",
+        r.shows()
+    );
+    assert_eq!(r.auth.signs(DEV), 0, "the key is not asked");
+}
+
+#[test]
 fn a_blocked_pin_refuses_without_retry() {
     let r = rig(this_process_peers(), 6);
     r.auth.set_retries(DEV, 1);

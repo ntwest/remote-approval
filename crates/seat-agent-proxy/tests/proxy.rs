@@ -842,6 +842,40 @@ fn escape_is_the_owners_no() {
 }
 
 #[test]
+fn a_cancel_refuses_a_later_request_on_the_same_connection_without_a_card() {
+    let r = rig(Some("CANCEL"), 50, limits());
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    let body = sign_request(&r.key, &challenge("SHA256:x"));
+    assert_eq!(send(&s, &body), vec![wire::REFUSED_BY_OWNER]);
+    let shown = shows(&r);
+    assert!(shown >= 1, "the owner's card was shown");
+    assert_eq!(send(&s, &body), vec![wire::FAILURE]);
+    assert_eq!(
+        shows(&r),
+        shown,
+        "the next key on this connection gets no card"
+    );
+    // A different connection is a different ask. This shell still answers cancel.
+    let other = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(send(&other, &body), vec![wire::REFUSED_BY_OWNER]);
+    assert!(shows(&r) > shown, "the other connection still gets a card");
+}
+
+#[test]
+fn a_timeout_does_not_refuse_the_connections_next_request() {
+    let r = rig(Some("EXPIRED"), 50, limits());
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    let body = sign_request(&r.key, &challenge("SHA256:x"));
+    assert_eq!(send(&s, &body), vec![wire::FAILURE]);
+    let shown = shows(&r);
+    assert_eq!(send(&s, &body), vec![wire::FAILURE]);
+    assert!(
+        shows(&r) > shown,
+        "a timeout is not the owner's no, so the next request still gets a card"
+    );
+}
+
+#[test]
 fn a_timeout_is_not_the_owners_no() {
     // The card's own deadline (the plugin answers EXPIRED) and the proxy's are both a plain
     // failure: nobody answered.
