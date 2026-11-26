@@ -1,13 +1,13 @@
 ' Registry. One line per thing: alias, label, technology, kind.
-' owner: Owner. Person. The person at the seat.
+' owner: Owner. Person. At the seat machine.
 !$ownerLabel = "Owner"
-' polkit: polkit. polkit. System_Ext. The target's polkit.
+' polkit: polkit. polkit. System_Ext. Runs on the target machine.
 !$polkitLabel = "polkit"
-' openssh: OpenSSH. OpenSSH. System_Ext. Forwards the seat socket.
+' openssh: OpenSSH. OpenSSH. System_Ext. On the seat machine and the target machine.
 !$opensshLabel = "OpenSSH"
-' auth_cards: auth-cards. Quickshell. System_Ext. UI. The card plugin in the auth-cards repo.
+' auth_cards: auth-cards. Quickshell. System_Ext. UI. Card UI on the seat machine, in the auth-cards repo.
 !$authCardsLabel = "auth-cards"
-' security_key: Security key. FIDO2. System_Ext. The key plugged into the seat.
+' security_key: Security key. FIDO2. System_Ext. Plugged into the seat machine.
 !$securityKeyLabel = "Security key"
 ' approval_record: approval-record. Rust. Container. Writes the polkit request record.
 !$approvalRecordLabel = "approval-record"

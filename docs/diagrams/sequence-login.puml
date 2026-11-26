@@ -3,31 +3,36 @@
 !include names.puml
 
 actor "Owner" as owner
-participant "OpenSSH" as openssh
-participant "seat-agent-proxy" as seat_agent_proxy
-participant "auth-cards" as auth_cards
-participant "Security key" as security_key
+box "Target machine"
+  participant "OpenSSH on the target" as target_ssh
+end box
+box "Seat machine"
+  participant "OpenSSH on the seat" as seat_ssh
+  participant "seat-agent-proxy" as seat_agent_proxy
+  participant "auth-cards" as auth_cards
+  participant "Security key" as security_key
+end box
 
 alt onward login on the forwarded socket
-  openssh -> seat_agent_proxy: session-bind
-  seat_agent_proxy --> openssh: SUCCESS
-  openssh -> seat_agent_proxy: SIGN_REQUEST, userauth data
+  target_ssh -> seat_agent_proxy: session-bind
+  seat_agent_proxy --> target_ssh: SUCCESS
+  target_ssh -> seat_agent_proxy: SIGN_REQUEST, userauth data
   seat_agent_proxy -> seat_agent_proxy: accept only a host-bound login tied to the last bind
   seat_agent_proxy -> auth_cards: show the login card
   auth_cards --> seat_agent_proxy: SHOWN
   owner -> security_key: touch
   security_key --> seat_agent_proxy: signature
-  seat_agent_proxy --> openssh: SIGN_RESPONSE
+  seat_agent_proxy --> target_ssh: SIGN_RESPONSE
 else the seat's own ssh on local.sock, and the caller may use this key
-  openssh -> seat_agent_proxy: SIGN_REQUEST, plain publickey
+  seat_ssh -> seat_agent_proxy: SIGN_REQUEST, plain publickey
   seat_agent_proxy -> seat_agent_proxy: take the destination from the caller's command line
   seat_agent_proxy -> auth_cards: show the login card
   auth_cards --> seat_agent_proxy: SHOWN
   owner -> security_key: touch
   security_key --> seat_agent_proxy: signature
-  seat_agent_proxy --> openssh: SIGN_RESPONSE
+  seat_agent_proxy --> seat_ssh: SIGN_RESPONSE
 else local.sock, an unverified caller, and a key that needs a PIN
-  openssh -> seat_agent_proxy: SIGN_REQUEST
-  seat_agent_proxy --> openssh: FAILURE
+  seat_ssh -> seat_agent_proxy: SIGN_REQUEST
+  seat_agent_proxy --> seat_ssh: FAILURE
 end
 @enduml

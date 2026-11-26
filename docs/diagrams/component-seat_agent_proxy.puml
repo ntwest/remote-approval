@@ -2,11 +2,11 @@
 !include <C4/C4_Component>
 !include names.puml
 
-System_Ext(auth_cards, $authCardsLabel, "Card UI in the auth-cards repo")
-System_Ext(security_key, $securityKeyLabel, "FIDO2 key plugged into the seat")
-Container_Ext(card_pin, $cardPinLabel, "Rust", "Fetches the card text and sends one PIN")
+System_Ext(auth_cards, $authCardsLabel, "Card UI on the seat machine")
+System_Ext(security_key, $securityKeyLabel, "Plugged into the seat machine")
+Container_Ext(card_pin, $cardPinLabel, "Rust", "On the seat machine. Fetches the card text and sends one PIN")
 
-Container_Boundary(seat_agent_proxy, $seatAgentProxyLabel, $link="container.svg") {
+Container_Boundary(seat_agent_proxy, $seatAgentProxyLabel, "Rust", "On the seat machine", $link="container.svg") {
   Component(conn, $connLabel, "Rust", "Reads each agent message and runs the checks in order")
   Component(queue, $queueLabel, "Rust", "One auth turn at a time")
   Component(card, $cardLabel, "Rust", "Builds the rows the card shows")

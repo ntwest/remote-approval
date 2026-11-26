@@ -2,6 +2,8 @@
 
 A touch on the seat approves a root action on the target.
 
+The target machine is where `pkexec` runs. The seat machine is where the key is plugged in. One computer can run both roles. Each picture names the machine.
+
 These pictures follow the code in this repository.
 
 Render a source with `plantuml -tsvg` or `plantuml -tpng` from this directory.
@@ -12,6 +14,8 @@ Each picture is an embedded PNG. The image is a Markdown link to the next pictur
 
 ## System zoom
 
+polkit runs on the target machine. The card and the key are on the seat machine. OpenSSH runs on both.
+
 [![System zoom. Click the picture to open the container zoom.](context.png)](container.png)
 
 [SVG](context.svg)
@@ -19,6 +23,8 @@ Each picture is an embedded PNG. The image is a Markdown link to the next pictur
 Source: [context.puml](context.puml).
 
 ## Container zoom
+
+Our programs sit in the machine that runs them. polkit, the card, the key, and OpenSSH stay outside those boxes and name their machine in the description.
 
 [![Container zoom. Click the picture to open the seat key service.](container.png)](component-seat_agent_proxy.png)
 
@@ -28,6 +34,8 @@ Source: [container.puml](container.puml).
 
 ## Seat key service
 
+This service runs on the seat machine.
+
 [![Seat key service. Click the picture to open one approval.](component-seat_agent_proxy.png)](sequence-approval.png)
 
 [SVG](component-seat_agent_proxy.svg)
@@ -36,7 +44,7 @@ Source: [component-seat_agent_proxy.puml](component-seat_agent_proxy.puml).
 
 ## One approval
 
-This is one approval, from pkexec through the signature check.
+This is one approval, from pkexec through the signature check. polkit and approve-pam are on the target machine. The key service, the card, and the key are on the seat machine.
 
 [![One approval, from pkexec through the signature check. Click the picture to open the PIN check.](sequence-approval.png)](sequence-pin.png)
 
@@ -46,7 +54,7 @@ Source: [sequence-approval.puml](sequence-approval.puml).
 
 ## PIN before the touch
 
-This is the PIN check that runs before that touch when the key requires a PIN.
+This is the PIN check that runs before that touch when the key requires a PIN. Every program in this picture runs on the seat machine.
 
 [![PIN check before the touch. Click the picture to return to one approval.](sequence-pin.png)](sequence-approval.png)
 
@@ -56,7 +64,7 @@ Source: [sequence-pin.puml](sequence-pin.puml).
 
 ## Login
 
-This is an onward login on the forwarded socket. It is also a login from the seat's own ssh.
+This is an onward login on the forwarded socket, and a login from the seat's own ssh. The onward login is OpenSSH on the target machine. The seat's own ssh is OpenSSH on the seat machine.
 
 [![Login on the forwarded socket and from the seat's own ssh. Click the picture to return to the seat key service.](sequence-login.png)](component-seat_agent_proxy.png)
 

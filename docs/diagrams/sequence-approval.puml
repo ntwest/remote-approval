@@ -3,12 +3,16 @@
 !include names.puml
 
 actor "Owner" as owner
-participant "polkit" as polkit
-participant "approval-record" as approval_record
-participant "approve-pam" as approve_pam
-participant "seat-agent-proxy" as seat_agent_proxy
-participant "auth-cards" as auth_cards
-participant "Security key" as security_key
+box "Target machine"
+  participant "polkit" as polkit
+  participant "approval-record" as approval_record
+  participant "approve-pam" as approve_pam
+end box
+box "Seat machine"
+  participant "seat-agent-proxy" as seat_agent_proxy
+  participant "auth-cards" as auth_cards
+  participant "Security key" as security_key
+end box
 
 owner -> polkit: pkexec
 polkit -> approval_record: record the action, program, and command

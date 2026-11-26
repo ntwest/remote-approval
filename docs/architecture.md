@@ -61,7 +61,7 @@ Three layers. Each one links to the picture that matches the code, and then to t
 
 ### High level: one system
 
-One system approves a root action on the target from a key at the seat. Around it sit the owner, the target's polkit, OpenSSH, the `auth-cards` UI, and the FIDO2 security key.
+One system approves a root action on the target from a key at the seat. Around it sit the owner, the target's polkit, OpenSSH, the `auth-cards` UI, and the FIDO2 security key. polkit runs on the target machine. The card and the key are on the seat machine. OpenSSH runs on both.
 
 Picture: [`diagrams/context.puml`](diagrams/context.puml) and [`diagrams/context.svg`](diagrams/context.svg). The index is [`diagrams/README.md`](diagrams/README.md). Labels live in [`names.puml`](diagrams/names.puml), which is not a picture.
 
@@ -77,7 +77,7 @@ Detail for this layer is the spec's "How it works", read against the drift secti
 
 ### Mid level: containers
 
-The system splits into a target and a seat. The installer is not on this picture.
+The system splits into a target and a seat. The picture labels those as the target machine, where `pkexec` runs, and the seat machine, where the key is plugged in. One computer can run both roles. The installer is not on this picture.
 
 Picture: [`diagrams/container.puml`](diagrams/container.puml) and [`diagrams/container.svg`](diagrams/container.svg). The remote-approval boundary links back to `context.svg`. The `seat-agent-proxy` box links to the component picture.
 
@@ -119,7 +119,7 @@ The managed block in `~/.ssh/config` points the seat's own `ssh` at `local.sock`
 
 `seat-agent-proxy` is five pieces. `classify`, `trust`, `approval-msg`, `fido`, and `machine-config` stay separate crates. They are not components inside the proxy.
 
-Picture: [`diagrams/component-seat_agent_proxy.puml`](diagrams/component-seat_agent_proxy.puml) and [`diagrams/component-seat_agent_proxy.svg`](diagrams/component-seat_agent_proxy.svg). The boundary links back to `container.svg`.
+Picture: [`diagrams/component-seat_agent_proxy.puml`](diagrams/component-seat_agent_proxy.puml) and [`diagrams/component-seat_agent_proxy.svg`](diagrams/component-seat_agent_proxy.svg). This service runs on the seat machine. The boundary links back to `container.svg`.
 
 [![Seat key service. Click the picture to open one approval.](diagrams/component-seat_agent_proxy.png)](diagrams/sequence-approval.png)
 
@@ -171,7 +171,7 @@ The picture index states the same outcomes in prose: [`diagrams/README.md`](diag
 
 #### Approval
 
-Picture: [`diagrams/sequence-approval.puml`](diagrams/sequence-approval.puml) and [`sequence-approval.svg`](diagrams/sequence-approval.svg). Click the picture to follow the flow.
+Picture: [`diagrams/sequence-approval.puml`](diagrams/sequence-approval.puml) and [`sequence-approval.svg`](diagrams/sequence-approval.svg). Click the picture to follow the flow. polkit and `approve-pam` are grouped on the target machine. The key service, the card, and the key are grouped on the seat machine.
 
 [![One approval, from pkexec through the signature check. Click the picture to open the PIN check.](diagrams/sequence-approval.png)](diagrams/sequence-pin.png)
 
@@ -197,7 +197,7 @@ A `CANCEL` with fewer than 1.5 seconds left is `Reply::Deadline` and byte 5, not
 
 #### PIN before the touch
 
-Picture: [`diagrams/sequence-pin.puml`](diagrams/sequence-pin.puml) and [`sequence-pin.svg`](diagrams/sequence-pin.svg). Click the picture to follow the flow. It runs only when the enrolled key has the verify-required flag (`USER_VERIFICATION` is `0x04`).
+Picture: [`diagrams/sequence-pin.puml`](diagrams/sequence-pin.puml) and [`sequence-pin.svg`](diagrams/sequence-pin.svg). Click the picture to follow the flow. Every program in this picture runs on the seat machine. It runs only when the enrolled key has the verify-required flag (`USER_VERIFICATION` is `0x04`).
 
 [![PIN check before the touch. Click the picture to return to one approval.](diagrams/sequence-pin.png)](diagrams/sequence-approval.png)
 
@@ -219,7 +219,7 @@ A PIN key hides itself from a no-PIN probe, so `seat.toml` must set `found_by` t
 
 #### Onward login and the seat's own ssh
 
-Picture: [`diagrams/sequence-login.puml`](diagrams/sequence-login.puml) and [`sequence-login.svg`](diagrams/sequence-login.svg). Click the picture to follow the flow.
+Picture: [`diagrams/sequence-login.puml`](diagrams/sequence-login.puml) and [`sequence-login.svg`](diagrams/sequence-login.svg). Click the picture to follow the flow. An onward login is OpenSSH on the target machine. The seat's own `ssh` is OpenSSH on the seat machine.
 
 [![Login on the forwarded socket and from the seat's own ssh. Click the picture to return to the seat key service.](diagrams/sequence-login.png)](diagrams/component-seat_agent_proxy.png)
 

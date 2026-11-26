@@ -3,10 +3,12 @@
 !include names.puml
 
 actor "Owner" as owner
-participant "seat-agent-proxy" as seat_agent_proxy
-participant "auth-cards" as auth_cards
-participant "card-pin" as card_pin
-participant "Security key" as security_key
+box "Seat machine"
+  participant "seat-agent-proxy" as seat_agent_proxy
+  participant "auth-cards" as auth_cards
+  participant "card-pin" as card_pin
+  participant "Security key" as security_key
+end box
 
 seat_agent_proxy -> seat_agent_proxy: open one pin socket and set the card to Pin
 seat_agent_proxy -> auth_cards: show, with the pin socket
