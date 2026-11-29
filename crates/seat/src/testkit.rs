@@ -78,64 +78,83 @@ pub fn spawn(mode: Mode) -> (UnixStream, JoinHandle<()>) {
 #[allow(clippy::needless_pass_by_value, reason = "the thread owns its end")]
 pub fn serve(mut server: UnixStream, mode: &Mode) {
     while let Some(msg) = read_msg(&mut server) {
-        match &mode {
-            Mode::Silent => {}
-            Mode::Failure => send(&mut server, &[5]),
-            Mode::RefuseSign(_) if msg[0] == 13 => send(&mut server, &[28]),
-            Mode::FailSign(_) if msg[0] == 13 => send(&mut server, &[5]),
-            Mode::Oversized => {
-                let _ = server.write_all(&(16u32 << 20).to_be_bytes());
-            }
-            Mode::Huge => {
-                let _ = server.write_all(&u32::MAX.to_be_bytes());
-            }
-            Mode::GarbageFirst(keys) if msg[0] == 11 => {
-                let mut out = vec![12];
-                out.extend_from_slice(&u32::try_from(keys.len() + 1).expect("fits").to_be_bytes());
-                put_string(&mut out, b"not a key");
-                put_string(&mut out, &[0xff, 0xfe]);
-                for k in keys {
-                    put_string(&mut out, &k.public().to_bytes().expect("encodes"));
-                    put_string(&mut out, b"test");
-                }
-                send(&mut server, &out);
-            }
-            Mode::Keys(keys)
-            | Mode::KeysNoTouch(keys)
-            | Mode::GarbageFirst(keys)
-            | Mode::RefuseSign(keys)
-            | Mode::FailSign(keys)
-            | Mode::SignAfter(_, keys) => match msg[0] {
-                11 => {
-                    let mut out = vec![12];
-                    out.extend_from_slice(&u32::try_from(keys.len()).expect("fits").to_be_bytes());
-                    for k in keys {
-                        put_string(&mut out, &k.public().to_bytes().expect("encodes"));
-                        put_string(&mut out, b"test");
-                    }
-                    send(&mut server, &out);
-                }
-                13 => {
-                    let mut rest = &msg[1..];
-                    let blob = take_string(&mut rest).to_vec();
-                    let data = take_string(&mut rest).to_vec();
-                    let key = keys
-                        .iter()
-                        .find(|k| k.public().to_bytes().expect("encodes") == blob);
-                    if let Mode::SignAfter(after, _) = mode {
-                        std::thread::sleep(*after);
-                    }
-                    if let Some(k) = key {
-                        let mut out = vec![14];
-                        let flags = u8::from(!matches!(mode, Mode::KeysNoTouch(_)));
-                        put_string(&mut out, &k.sign(&data, flags));
-                        send(&mut server, &out);
-                    } else {
-                        send(&mut server, &[5]);
-                    }
-                }
-                _ => send(&mut server, &[5]),
-            },
+        answer(&mut server, mode, &msg);
+    }
+}
+
+/// One request: a refusal, a broken length, the key list, or a signature.
+fn answer(server: &mut UnixStream, mode: &Mode, msg: &[u8]) {
+    match mode {
+        Mode::Silent => {}
+        Mode::Failure => send(server, &[5]),
+        Mode::RefuseSign(_) if msg[0] == 13 => send(server, &[28]),
+        Mode::FailSign(_) if msg[0] == 13 => send(server, &[5]),
+        Mode::Oversized => {
+            let _ = server.write_all(&(16u32 << 20).to_be_bytes());
         }
+        Mode::Huge => {
+            let _ = server.write_all(&u32::MAX.to_be_bytes());
+        }
+        Mode::GarbageFirst(keys) if msg[0] == 11 => send_garbage_first(server, keys),
+        Mode::Keys(keys)
+        | Mode::KeysNoTouch(keys)
+        | Mode::GarbageFirst(keys)
+        | Mode::RefuseSign(keys)
+        | Mode::FailSign(keys)
+        | Mode::SignAfter(_, keys) => answer_keys(server, mode, msg, keys),
+    }
+}
+
+/// An identities answer that starts with one non-key, then `keys`.
+fn send_garbage_first(server: &mut UnixStream, keys: &[SoftSkKey]) {
+    let mut out = vec![12];
+    out.extend_from_slice(&u32::try_from(keys.len() + 1).expect("fits").to_be_bytes());
+    put_string(&mut out, b"not a key");
+    put_string(&mut out, &[0xff, 0xfe]);
+    for k in keys {
+        put_string(&mut out, &k.public().to_bytes().expect("encodes"));
+        put_string(&mut out, b"test");
+    }
+    send(server, &out);
+}
+
+/// A key list or a signature, for a mode that offers `keys`.
+fn answer_keys(server: &mut UnixStream, mode: &Mode, msg: &[u8], keys: &[SoftSkKey]) {
+    match msg[0] {
+        11 => send_key_list(server, keys),
+        13 => sign_one(server, mode, msg, keys),
+        _ => send(server, &[5]),
+    }
+}
+
+/// An identities answer listing `keys`.
+fn send_key_list(server: &mut UnixStream, keys: &[SoftSkKey]) {
+    let mut out = vec![12];
+    out.extend_from_slice(&u32::try_from(keys.len()).expect("fits").to_be_bytes());
+    for k in keys {
+        put_string(&mut out, &k.public().to_bytes().expect("encodes"));
+        put_string(&mut out, b"test");
+    }
+    send(server, &out);
+}
+
+/// A signature for message type 13, or a failure when `keys` has no match.
+fn sign_one(server: &mut UnixStream, mode: &Mode, msg: &[u8], keys: &[SoftSkKey]) {
+    let mut rest = &msg[1..];
+    let blob = take_string(&mut rest).to_vec();
+    let data = take_string(&mut rest).to_vec();
+    let key = keys
+        .iter()
+        .find(|k| k.public().to_bytes().expect("encodes") == blob);
+    if let Mode::SignAfter(after, _) = mode {
+        std::thread::sleep(*after);
+    }
+    if let Some(k) = key {
+        let mut out = vec![14];
+        let flags = u8::from(!matches!(mode, Mode::KeysNoTouch(_)));
+        put_string(&mut out, &k.sign(&data, flags));
+        send(server, &out);
+    } else {
+        send(server, &[5]);
     }
 }

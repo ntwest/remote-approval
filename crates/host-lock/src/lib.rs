@@ -147,34 +147,46 @@ fn ask(instance: &OwnedFd, uid: u32, deadline: Instant) -> Lock {
         return Lock::Unknown;
     };
     // A listener with a full backlog refuses at once rather than blocking.
-    if connect(&sock, &addr).is_err() {
+    if connect(&sock, &addr).is_err() || !write_monitors(&sock, deadline) {
         return Lock::Unknown;
     }
+    let Some(reply) = read_monitors(&sock, deadline) else {
+        return Lock::Unknown;
+    };
+    std::str::from_utf8(&reply).map_or(Lock::Unknown, from_monitors)
+}
+
+/// Writes `j/monitors`. `false` is a timeout or a broken socket.
+fn write_monitors(sock: &OwnedFd, deadline: Instant) -> bool {
     let mut request: &[u8] = b"j/monitors";
     while !request.is_empty() {
-        if !ready(&sock, rustix::event::PollFlags::OUT, deadline) {
-            return Lock::Unknown;
+        if !ready(sock, rustix::event::PollFlags::OUT, deadline) {
+            return false;
         }
-        match rustix::io::write(&sock, request) {
+        match rustix::io::write(sock, request) {
             Ok(n) => request = &request[n..],
             Err(rustix::io::Errno::AGAIN) => {}
-            Err(_) => return Lock::Unknown,
+            Err(_) => return false,
         }
     }
+    true
+}
+
+/// The answer, capped at [`MAX_REPLY`]. `None` is a timeout, a long answer, or a broken socket.
+fn read_monitors(sock: &OwnedFd, deadline: Instant) -> Option<Vec<u8>> {
     let mut reply = Vec::new();
     let mut buf = [0u8; 4096];
     loop {
-        if !ready(&sock, rustix::event::PollFlags::IN, deadline) {
-            return Lock::Unknown;
+        if !ready(sock, rustix::event::PollFlags::IN, deadline) {
+            return None;
         }
-        match rustix::io::read(&sock, &mut buf) {
-            Ok(0) => break,
+        match rustix::io::read(sock, &mut buf) {
+            Ok(0) => return Some(reply),
             Ok(n) if reply.len() + n <= MAX_REPLY => reply.extend_from_slice(&buf[..n]),
             Err(rustix::io::Errno::AGAIN) => {}
-            _ => return Lock::Unknown,
+            _ => return None,
         }
     }
-    std::str::from_utf8(&reply).map_or(Lock::Unknown, from_monitors)
 }
 
 /// Waits until `fd` is ready for `what` or `deadline` passes.

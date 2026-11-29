@@ -31,25 +31,37 @@ pub struct Target {
 
 /// Parses user-authentication data exactly, host-bound or plain `publickey`. `Err` with the reason for the log.
 pub(crate) fn parse(data: &[u8]) -> Result<Login, &'static str> {
-    const BAD: &str = "SSH login data that does not parse";
     let mut r = data;
-    let session_id = agent_wire::take_string(&mut r).ok_or(BAD)?;
+    let (session_id, user) = login_header(&mut r)?;
+    login_body(&mut r, session_id, user)
+}
+
+/// The session, the user and the `ssh-connection` service at the front of a login.
+fn login_header<'a>(r: &mut &'a [u8]) -> Result<(&'a [u8], &'a str), &'static str> {
+    const BAD: &str = "SSH login data that does not parse";
+    let session_id = agent_wire::take_string(r).ok_or(BAD)?;
     if !(1..=128).contains(&session_id.len()) {
         return Err(BAD);
     }
     let (&50, rest) = r.split_first().ok_or(BAD)? else {
         return Err(BAD);
     };
-    r = rest;
-    let user = agent_wire::take_string(&mut r).ok_or(BAD)?;
+    *r = rest;
+    let user = agent_wire::take_string(r).ok_or(BAD)?;
     if user.len() > 256 {
         return Err(BAD);
     }
     let user = std::str::from_utf8(user).map_err(|_| BAD)?;
-    if agent_wire::take_string(&mut r) != Some(b"ssh-connection".as_slice()) {
+    if agent_wire::take_string(r) != Some(b"ssh-connection".as_slice()) {
         return Err(BAD);
     }
-    let method = agent_wire::take_string(&mut r).ok_or(BAD)?;
+    Ok((session_id, user))
+}
+
+/// The method, the key and, for a host-bound login, the host key.
+fn login_body(r: &mut &[u8], session_id: &[u8], user: &str) -> Result<Login, &'static str> {
+    const BAD: &str = "SSH login data that does not parse";
+    let method = agent_wire::take_string(r).ok_or(BAD)?;
     let hostbound = method == HOSTBOUND;
     if !hostbound && method != b"publickey" {
         return Err(BAD);
@@ -57,12 +69,12 @@ pub(crate) fn parse(data: &[u8]) -> Result<Login, &'static str> {
     let (&1, rest) = r.split_first().ok_or(BAD)? else {
         return Err(BAD);
     };
-    r = rest;
-    let algorithm = agent_wire::take_string(&mut r).ok_or(BAD)?;
+    *r = rest;
+    let algorithm = agent_wire::take_string(r).ok_or(BAD)?;
     let algorithm = std::str::from_utf8(algorithm).map_err(|_| BAD)?;
-    let key_blob = agent_wire::take_string(&mut r).ok_or(BAD)?;
+    let key_blob = agent_wire::take_string(r).ok_or(BAD)?;
     let host_key_blob = if hostbound {
-        Some(agent_wire::take_string(&mut r).ok_or(BAD)?.to_vec())
+        Some(agent_wire::take_string(r).ok_or(BAD)?.to_vec())
     } else {
         None
     };
