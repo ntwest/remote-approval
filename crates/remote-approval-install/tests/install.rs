@@ -858,7 +858,10 @@ fn target_files_generated() {
         );
     }
     let trusted = fs::read_to_string(e.p.sys("/etc/remote-approval/trusted")).expect("trusted");
-    assert!(trusted.contains(SK_KEY));
+    assert_eq!(
+        trusted.lines().nth(1),
+        Some(format!("ssh-sk {SK_KEY} approval-a").as_str())
+    );
 }
 
 #[test]

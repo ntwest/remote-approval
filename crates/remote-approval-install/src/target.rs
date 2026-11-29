@@ -23,10 +23,14 @@ pub const RC_MARK: &str = "# remote-approval: start the session polkit agent (ma
 #[must_use]
 pub fn generated_files(cfg: &TargetConfig) -> [(&'static str, String); 2] {
     let head = GENERATED.replace("{}", layout::TARGET_CONFIG);
-    let file = |lines: &[String]| lines.iter().fold(head.clone() + "\n", |t, l| t + l + "\n");
+    let file = |lines: &[String], prefix: &str| {
+        lines.iter().fold(head.clone() + "\n", |text, line| {
+            text + prefix + line + "\n"
+        })
+    };
     [
-        (layout::TRUSTED_FILE, file(&cfg.trusted)),
-        (layout::SEATS_FILE, file(&cfg.seats)),
+        (layout::TRUSTED_FILE, file(&cfg.trusted, "ssh-sk ")),
+        (layout::SEATS_FILE, file(&cfg.seats, "")),
     ]
 }
 
