@@ -213,6 +213,7 @@ fn needs_pin_from_flags() {
 
 fn seat_with(file: &Path) -> SeatConfig {
     SeatConfig {
+        card_waits: machine_config::CardWaits::default(),
         security_keys: vec![],
         keys: vec![KeyEntry {
             file: file.to_owned(),
@@ -456,13 +457,20 @@ fn seat_toml(dir: &Path, soft: &SoftSkKey) -> std::path::PathBuf {
 }
 
 #[test]
-fn reload_replaces_the_keys_and_host_names() {
+fn reload_replaces_the_keys_host_names_and_card_waits() {
     let soft = SoftSkKey::generate();
     let dir = tempfile::tempdir().expect("tempdir");
     let config = seat_toml(dir.path(), &soft);
+    let text = std::fs::read_to_string(&config).expect("read seat.toml");
+    std::fs::write(
+        &config,
+        format!("[card_wait]\ntouch_secs = 28\npin_secs = 60\n{text}"),
+    )
+    .expect("configure card waits");
     let keys = std::sync::RwLock::new(Vec::new());
     let hosts = std::sync::RwLock::new(HashMap::from([("old".to_owned(), "gone".to_owned())]));
-    assert_eq!(reload_keys(&keys, &hosts, &config, dir.path()), Ok(1));
+    let (count, waits) = reload_keys(&keys, &hosts, &config, dir.path()).expect("reload");
+    assert_eq!((count, waits.touch_secs, waits.pin_secs), (1, 28, 60));
     let keys = keys.read().expect("keys");
     assert_eq!(keys.first().map(|k| &k.public), Some(&soft.public()));
     let hosts = hosts.read().expect("hosts");

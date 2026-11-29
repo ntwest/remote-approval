@@ -78,6 +78,10 @@ Uninstall removes the generated files and leaves both config files in place.
 ```toml
 # Seat role: ~/.config/remote-approval/seat.toml
 
+[card_wait]           # optional, reloaded on SIGHUP
+touch_secs = 20      # default 20, valid from 1 through 29
+pin_secs = 45        # default 45, positive whole seconds
+
 [[security_key]]
 name = "ntw-nano-a"                         # 1-32 letters, digits, - or _; the cards say it
 maker = "Yubico"                            # optional

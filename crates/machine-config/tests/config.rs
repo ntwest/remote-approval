@@ -273,3 +273,20 @@ fn host_defaults_to_alias() {
     let e = seat_err("[[host]]\nalias = \"a\"\nhost = \"x y\"\n");
     assert!(e.contains("host"), "{e}");
 }
+
+#[test]
+fn seat_card_waits_default_and_validate() {
+    let defaults = load_seat("", home()).unwrap().card_waits;
+    assert_eq!((defaults.touch_secs, defaults.pin_secs), (20, 45));
+    let configured = load_seat("[card_wait]\ntouch_secs = 27\npin_secs = 55\n", home()).unwrap();
+    assert_eq!(
+        (
+            configured.card_waits.touch_secs,
+            configured.card_waits.pin_secs
+        ),
+        (27, 55)
+    );
+    for settings in ["touch_secs = 0", "touch_secs = 30", "pin_secs = 0"] {
+        assert!(load_seat(&format!("[card_wait]\n{settings}\n"), home()).is_err());
+    }
+}

@@ -160,11 +160,19 @@ fn sign(
     let now = unix_now();
     let known =
         KnownHosts::parse(&std::fs::read_to_string(&state.deps.known_hosts).unwrap_or_default());
-    let Some(request) = checked_request(data, blob, binds, front, now, &state.deps) else {
-        return vec![wire::FAILURE];
-    };
-    let Some(key) = allowed_key(&state.deps.keys, blob, &request, &known, log) else {
-        return vec![wire::FAILURE];
+    let (request, key, card_secs) = {
+        let waits = state
+            .card_waits
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(request) = checked_request(data, blob, binds, front, now, &state.deps) else {
+            return vec![wire::FAILURE];
+        };
+        let Some(key) = allowed_key(&state.deps.keys, blob, &request, &known, log) else {
+            return vec![wire::FAILURE];
+        };
+        let card_secs = if key.needs_pin() { waits.1 } else { waits.0 };
+        (request, key, card_secs)
     };
     if let Front::Local(c) = front
         && !c.verified
@@ -184,6 +192,7 @@ fn sign(
             front,
             key: &key,
             request: &request,
+            card_secs,
             now,
         },
     ) else {
@@ -226,6 +235,7 @@ struct SeatClaim<'a> {
     front: &'a Front,
     key: &'a EnrolledKey,
     request: &'a Request,
+    card_secs: u64,
     now: u64,
 }
 
@@ -245,14 +255,12 @@ fn hold_seat<'a>(
         log("refused: too many requests");
         return None;
     };
-    let card_secs = if claim.key.needs_pin() {
-        state.limits.pin_card_secs
-    } else {
-        state.limits.card_secs
-    };
     let secs_left = match claim.request {
-        Request::Approval(c) => c.expires_unix.saturating_sub(claim.now).min(card_secs),
-        Request::Login(..) => card_secs,
+        Request::Approval(c) => c
+            .expires_unix
+            .saturating_sub(claim.now)
+            .min(claim.card_secs),
+        Request::Login(..) => claim.card_secs,
     };
     let deadline = Instant::now() + Duration::from_secs(secs_left);
     let label = card::label(claim.request);

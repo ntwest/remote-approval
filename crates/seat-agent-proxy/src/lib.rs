@@ -57,7 +57,7 @@ pub use lock::{HyprlandLock, LockState};
 pub use queue::{AuthTurn, SeatQueue, Turn};
 
 /// A security key's own wait for a touch, in seconds: nothing on the computer can end it sooner.
-pub const KEY_TOUCH_SECS: u64 = 30;
+pub use machine_config::KEY_TOUCH_SECS;
 
 /// How long a key may still be waiting for a touch nobody listens for any more, with margin.
 pub const KEY_WAIT: std::time::Duration = std::time::Duration::from_secs(KEY_TOUCH_SECS + 5);
@@ -88,11 +88,12 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
+        let waits = machine_config::CardWaits::default();
         Self {
             total: 1,
             local_total: 8,
-            card_secs: 20,
-            pin_card_secs: 45,
+            card_secs: u64::from(waits.touch_secs),
+            pin_card_secs: u64::from(waits.pin_secs),
             connections: 16,
             hello_secs: 30,
         }
@@ -135,6 +136,8 @@ pub struct Deps {
 pub struct State {
     pub(crate) deps: Deps,
     pub(crate) limits: Limits,
+    // Also guards publication of the keys and host aliases during configuration reload.
+    card_waits: RwLock<(u64, u64)>,
     /// Requests pending from the forwarded socket.
     pub(crate) pending: AtomicUsize,
     /// Requests pending from the local socket.
@@ -143,6 +146,24 @@ pub struct State {
 }
 
 impl State {
+    /// Reload the configured keys, aliases and card waits.
+    ///
+    /// # Errors
+    /// On invalid configuration or unreadable key files, retain the prior settings.
+    pub fn reload_config(
+        &self,
+        config: &std::path::Path,
+        home: &std::path::Path,
+    ) -> Result<usize, String> {
+        let mut card_waits = self
+            .card_waits
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (count, waits) = keys::reload_keys(&self.deps.keys, &self.deps.hosts, config, home)?;
+        *card_waits = (u64::from(waits.touch_secs), u64::from(waits.pin_secs));
+        Ok(count)
+    }
+
     #[must_use]
     pub fn new(deps: Deps, limits: Limits) -> Arc<State> {
         let keyops = KeyOps::new(
@@ -153,6 +174,7 @@ impl State {
         Arc::new(State {
             deps,
             limits,
+            card_waits: RwLock::new((limits.card_secs, limits.pin_card_secs)),
             pending: AtomicUsize::new(0),
             pending_local: AtomicUsize::new(0),
             keyops,

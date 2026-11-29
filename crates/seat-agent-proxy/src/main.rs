@@ -2,7 +2,7 @@
 //! forwards, and `local.sock`, the seat's own ssh's, and signs with the security keys
 //! `~/.config/remote-approval/seat.toml` lists, through libfido2. Started by
 //! the `remote-approval-proxy` user unit, which takes both sockets from systemd's socket units;
-//! run any other way, it binds them itself. `SIGHUP` reloads the keys. It never sets
+//! run any other way, it binds them itself. `SIGHUP` reloads the seat configuration. It never sets
 //! `SSH_ASKPASS` for anything.
 
 use std::collections::HashMap;
@@ -14,7 +14,6 @@ use std::sync::{Arc, RwLock};
 
 use card_client::OmarchyShell;
 use seat_agent_proxy::auth::Libfido2;
-use seat_agent_proxy::keys::{EnrolledKey, reload_keys};
 use seat_agent_proxy::pin::PinPeers;
 use seat_agent_proxy::{
     AuthTurn, Deps, HyprlandLock, Limits, State, harden_process, serve_forwarded, serve_local,
@@ -39,21 +38,15 @@ fn main() -> ExitCode {
         log("no HOME, or HOME is not an absolute path");
         return ExitCode::FAILURE;
     };
-    let keys = Arc::new(RwLock::new(Vec::new()));
-    let hosts = Arc::default();
     let config = home.join(layout::SEAT_CONFIG);
-    // Watched before the first load, so a SIGHUP sent meanwhile is not lost or fatal.
-    let watched = reload_on_sighup(
-        Arc::clone(&keys),
-        Arc::clone(&hosts),
-        config.clone(),
-        home.clone(),
-    );
-    if let Err(e) = watched {
-        log(&format!("cannot watch for SIGHUP: {e}"));
-        return ExitCode::FAILURE;
-    }
-    reload(&keys, &hosts, &config, &home);
+    // Register before the first load so SIGHUP cannot interrupt startup or be lost.
+    let mut signals = match signal_hook::iterator::Signals::new([signal_hook::consts::SIGHUP]) {
+        Ok(signals) => signals,
+        Err(e) => {
+            log(&format!("cannot watch for SIGHUP: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
     let dir = runtime.join(layout::RUNTIME_SUBDIR);
     let lock = HyprlandLock::new(&runtime, rustix::process::getuid().as_raw());
     let _ = std::fs::create_dir_all(&dir);
@@ -63,8 +56,8 @@ fn main() -> ExitCode {
     };
     let deps = Deps {
         auth: Arc::new(Libfido2::default()),
-        keys,
-        hosts,
+        keys: Arc::new(RwLock::new(Vec::new())),
+        hosts: Arc::default(),
         runtime_dir: runtime,
         known_hosts: home.join(".ssh/known_hosts"),
         shell: Arc::new(OmarchyShell),
@@ -81,6 +74,13 @@ fn main() -> ExitCode {
         ssh_exe: PathBuf::from("/usr/bin/ssh"),
     };
     let state = State::new(deps, Limits::default());
+    reload(&state, &config, &home);
+    let reload_state = Arc::clone(&state);
+    std::thread::spawn(move || {
+        for _ in signals.forever() {
+            reload(&reload_state, &config, &home);
+        }
+    });
     let local_state = Arc::clone(&state);
     std::thread::spawn(move || serve_local(&local, &local_state));
     serve_forwarded(&forwarded, &state);
@@ -134,33 +134,14 @@ fn listen(dir: &Path) -> Option<(UnixListener, UnixListener)> {
     Some((bind(layout::SEAT_SOCKET)?, bind(layout::LOCAL_SOCKET)?))
 }
 
-/// The `[[host]]` aliases `seat.toml` lists, each to its host.
-type HostNames = RwLock<HashMap<String, String>>;
-
-/// Loads the keys and host aliases `config` lists into `keys` and `hosts`. On an error those
-/// loaded before stay, and the error is logged; at start that means no keys until a good
-/// reload.
-fn reload(keys: &RwLock<Vec<EnrolledKey>>, hosts: &HostNames, config: &Path, home: &Path) {
-    match reload_keys(keys, hosts, config, home) {
-        Ok(n) => log(&format!("loaded {n} keys from {}", config.display())),
-        Err(e) => log(&format!("kept the keys loaded before: {e}")),
+fn reload(state: &State, config: &Path, home: &Path) {
+    match state.reload_config(config, home) {
+        Ok(n) => log(&format!(
+            "loaded {n} keys and card waits from {}",
+            config.display()
+        )),
+        Err(e) => log(&format!("kept the configuration loaded before: {e}")),
     }
-}
-
-/// Reloads the keys and host aliases on every `SIGHUP`, on a thread of its own.
-fn reload_on_sighup(
-    keys: Arc<RwLock<Vec<EnrolledKey>>>,
-    hosts: Arc<HostNames>,
-    config: PathBuf,
-    home: PathBuf,
-) -> std::io::Result<()> {
-    let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGHUP])?;
-    std::thread::spawn(move || {
-        for _ in signals.forever() {
-            reload(&keys, &hosts, &config, &home);
-        }
-    });
-    Ok(())
 }
 
 /// The id of the "still waiting" notification on screen, if any.

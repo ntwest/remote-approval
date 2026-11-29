@@ -99,7 +99,7 @@ pub fn reload_keys<S: BuildHasher + Default>(
     hosts: &RwLock<HashMap<String, String, S>>,
     config: &Path,
     home: &Path,
-) -> Result<usize, String> {
+) -> Result<(usize, machine_config::CardWaits), String> {
     let name = config.display();
     let text = std::fs::read_to_string(config).map_err(|e| format!("{name}: {e}"))?;
     let seat = load_seat(&text, home).map_err(|e| format!("{name}: {e}"))?;
@@ -108,7 +108,7 @@ pub fn reload_keys<S: BuildHasher + Default>(
     *keys.write().unwrap_or_else(PoisonError::into_inner) = loaded;
     *hosts.write().unwrap_or_else(PoisonError::into_inner) =
         seat.hosts.into_iter().map(|h| (h.alias, h.host)).collect();
-    Ok(count)
+    Ok((count, seat.card_waits))
 }
 
 /// What a handle file holds.

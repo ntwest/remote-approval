@@ -8,9 +8,30 @@ use crate::ConfigError;
 /// A user's `seat.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeatConfig {
+    pub card_waits: CardWaits,
     pub security_keys: Vec<SecurityKey>,
     pub keys: Vec<KeyEntry>,
     pub hosts: Vec<HostEntry>,
+}
+
+/// The hardware touch deadline in seconds.
+pub const KEY_TOUCH_SECS: u64 = 30;
+
+/// Time for the owner to answer a card, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CardWaits {
+    pub touch_secs: u16,
+    pub pin_secs: u16,
+}
+
+impl Default for CardWaits {
+    fn default() -> Self {
+        Self {
+            touch_secs: 20,
+            pin_secs: 45,
+        }
+    }
 }
 
 /// A physical security key, described once and named by the `[[key]]` entries that live on it.
@@ -88,6 +109,8 @@ pub struct HostEntry {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSeat {
+    #[serde(default, rename = "card_wait")]
+    card_waits: CardWaits,
     #[serde(default, rename = "security_key")]
     security_keys: Vec<RawSecurityKey>,
     #[serde(default, rename = "key")]
@@ -297,7 +320,19 @@ pub fn load_seat(text: &str, home: &Path) -> Result<SeatConfig, ConfigError> {
             })
         })
         .collect::<Result<_, _>>()?;
+    if raw.card_waits.touch_secs == 0 || u64::from(raw.card_waits.touch_secs) >= KEY_TOUCH_SECS {
+        return Err(ConfigError::Invalid(format!(
+            "card_wait.touch_secs must be between 1 and {}",
+            KEY_TOUCH_SECS - 1
+        )));
+    }
+    if raw.card_waits.pin_secs == 0 {
+        return Err(ConfigError::Invalid(
+            "card_wait.pin_secs must be positive".to_owned(),
+        ));
+    }
     Ok(SeatConfig {
+        card_waits: raw.card_waits,
         security_keys,
         keys,
         hosts,

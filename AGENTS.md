@@ -1,7 +1,7 @@
 # remote-approval
 
 Approve a `pkexec` on machine B by touching the security key plugged into machine A.
-The design is `/mnt/work/projects/omarchy-auth-prompts/docs/superpowers/specs/2026-11-22-remote-approval-design.md`.
+The design is `/mnt/work/projects/omarchy-auth-prompts/docs/specs/2026-11-22-remote-approval-design.md`.
 Read it before changing anything here.
 
 ## Rules

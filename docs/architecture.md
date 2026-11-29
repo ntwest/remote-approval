@@ -4,7 +4,7 @@
 |---|---|
 | Author | (placeholder) |
 | Date | 2026-11-25 |
-| Status | The code is master through `903a4a0`. This page describes that code. The approval and PIN pictures match `conn.rs`. |
+| Status | The code is master through `903a4a0`. This page describes that code. The approval and PIN pictures match `conn/`. |
 | Repo | `/mnt/work/projects/remote-approval`, branch `master`, pushed to `https://github.com/ntwest/remote-approval.git` |
 
 A touch on a security key at the seat approves a root action on the target. The seat signs the target's challenge through `libfido2`. The target checks that signature and lets the action through.
@@ -25,7 +25,7 @@ PIN keys exist in the code. The 2026-11-22 spec said there would be none. A PIN 
 
 ## Background and motivation
 
-The approved spec is [`/mnt/work/projects/omarchy-auth-prompts/docs/superpowers/specs/2026-11-22-remote-approval-design.md`](/mnt/work/projects/omarchy-auth-prompts/docs/superpowers/specs/2026-11-22-remote-approval-design.md). The owner approved it on 2026-11-22. It replaces an older remote-root broker with a small Rust workspace on stock OpenSSH agent forwarding. The frozen local prompts stay installed. This project does not move them.
+The approved spec is [`/mnt/work/projects/omarchy-auth-prompts/docs/specs/2026-11-22-remote-approval-design.md`](/mnt/work/projects/omarchy-auth-prompts/docs/specs/2026-11-22-remote-approval-design.md). The owner approved it on 2026-11-22. It replaces an older remote-root broker with a small Rust workspace on stock OpenSSH agent forwarding. The frozen local prompts stay installed. This project does not move them.
 
 The pain the spec names is still the reason the system exists. The old broker was large, had several protocol versions, and was slow to change. The replacement has one challenge version, one job per crate, and no network service of its own. The seat path uses SSH connections the owner already has.
 
@@ -128,7 +128,7 @@ Picture: [`diagrams/component-seat_agent_proxy.puml`](diagrams/component-seat_ag
 
 | Piece | File | Job |
 |---|---|---|
-| `conn` | [`crates/seat-agent-proxy/src/conn.rs`](../crates/seat-agent-proxy/src/conn.rs) | Reads each agent message and runs the checks in order. |
+| `conn` | [`crates/seat-agent-proxy/src/conn/mod.rs`](../crates/seat-agent-proxy/src/conn/mod.rs) | Reads each agent message and runs the checks in order. |
 | `queue` | [`crates/seat-agent-proxy/src/queue.rs`](../crates/seat-agent-proxy/src/queue.rs) | Takes one auth turn at a time, through the `auth-turn` command at `~/.local/bin/auth-turn`. |
 | `card` | [`crates/seat-agent-proxy/src/card.rs`](../crates/seat-agent-proxy/src/card.rs) | Builds the rows the card shows. |
 | `pin` | [`crates/seat-agent-proxy/src/pin.rs`](../crates/seat-agent-proxy/src/pin.rs) | One socket per PIN ask. The socket is removed after one PIN. |
@@ -153,7 +153,7 @@ A sign request on either socket goes in this order. Anything refused before the 
 5. The card. For a PIN key, a pin socket is opened first. The key is not asked until the plugin writes `SHOWN`.
 6. PIN check with no touch, when the key needs a PIN. Then the sign. One sign runs per device.
 
-`finish` in `conn.rs` is the only place a sign becomes an agent reply:
+`finish` in `conn/` is the only place a sign becomes an agent reply:
 
 - `(Reply::Stopped, Some(Ok(signature)))` returns `SIGN_RESPONSE` (byte 14), unless the signature blob does not fit an SSH string, in which case the reply is `FAILURE` (byte 5).
 - `Reply::Cancel` returns `REFUSED_BY_OWNER` (byte 28).
@@ -164,6 +164,8 @@ A sign request on either socket goes in this order. Anything refused before the 
 A `CANCEL` with fewer than 1.5 seconds left (`CANCEL_IS_TIMEOUT_WITHIN`, 1500 ms) is rewritten to `Reply::Deadline` before `finish`. That late cancel is byte 5, not byte 28. The constant is there because an older plugin's timeout can look like Escape.
 
 Default limits in `Limits::default`, used by `main`, are `total` 1, `local_total` 8, `card_secs` 20, `pin_card_secs` 45, `connections` 16, and `hello_secs` 30. `total` caps pending requests on the forwarded socket, so a flood from the target cannot fill the turn queue. `local_total` is separate: the seat's own `ssh` may have several logins at once, and they queue. A PIN card uses `pin_card_secs`, and an approval never waits past its own expiry. The key's own touch wait is 30 seconds (`KEY_TOUCH_SECS`). `KEY_WAIT` is 35 seconds. The card for a touch key is shorter than that, so the card closes before the key gives up on its own.
+
+The optional `[card_wait]` table in `seat.toml` overrides these defaults with `touch_secs` and `pin_secs`. The proxy reloads both waits on `SIGHUP`. Touch waits must be between 1 and 29 seconds. PIN waits must be positive. Requests already showing a card keep their deadline.
 
 ### The three runtime stories
 
@@ -385,7 +387,7 @@ None remain. The two holes in the local PIN path are remaining work, not undecid
 
 ## References
 
-- Original detail design: [`/mnt/work/projects/omarchy-auth-prompts/docs/superpowers/specs/2026-11-22-remote-approval-design.md`](/mnt/work/projects/omarchy-auth-prompts/docs/superpowers/specs/2026-11-22-remote-approval-design.md)
+- Original detail design: [`/mnt/work/projects/omarchy-auth-prompts/docs/specs/2026-11-22-remote-approval-design.md`](/mnt/work/projects/omarchy-auth-prompts/docs/specs/2026-11-22-remote-approval-design.md)
 - Picture index: [`diagrams/README.md`](diagrams/README.md)
 - Context: [`context.puml`](diagrams/context.puml), [`context.svg`](diagrams/context.svg)
 - Containers: [`container.puml`](diagrams/container.puml), [`container.svg`](diagrams/container.svg)
@@ -425,6 +427,6 @@ Remaining work is only the two code items below. Each can be reviewed on its own
 
 ### Refuse the first PIN prompt when the try count is unknown
 
-- **Files:** [`crates/seat-agent-proxy/src/conn.rs`](../crates/seat-agent-proxy/src/conn.rs) (`first_pin_ask`), [`crates/seat-agent-proxy/tests/pin.rs`](../crates/seat-agent-proxy/tests/pin.rs).
+- **Files:** [`crates/seat-agent-proxy/src/conn/pin_flow.rs`](../crates/seat-agent-proxy/src/conn/pin_flow.rs) (`first_pin_ask`), [`crates/seat-agent-proxy/tests/pin.rs`](../crates/seat-agent-proxy/tests/pin.rs).
 - **Dependencies:** none.
 - **Description:** `next_pin_ask` already refuses a repeat when the key does not say how many tries are left. `first_pin_ask` still opens a PIN card when `retries` returns `Ok(None)` or an error `pin::refusal` does not map. Refuse that first ask the same way, with no PIN card. A known count of zero stays the blocked-PIN error. A known count above zero stays the current prompt.

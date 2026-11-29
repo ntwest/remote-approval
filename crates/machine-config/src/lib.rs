@@ -7,7 +7,10 @@ mod target;
 
 use std::fmt;
 
-pub use seat::{HostEntry, KeyEntry, Purposes, SeatConfig, SecurityKey, UserHost, load_seat};
+pub use seat::{
+    CardWaits, HostEntry, KEY_TOUCH_SECS, KeyEntry, Purposes, SeatConfig, SecurityKey, UserHost,
+    load_seat,
+};
 pub use target::{TargetConfig, load_target};
 
 /// Why a config file was refused. The text names the offending entry.
