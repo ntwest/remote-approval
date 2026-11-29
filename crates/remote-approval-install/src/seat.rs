@@ -11,7 +11,6 @@ use machine_config::SeatConfig;
 use crate::{Paths, put, remove, run};
 
 mod uninstall;
-pub(crate) use uninstall::current_block;
 pub use uninstall::uninstall;
 
 const PROXY_UNIT: &[u8] = include_bytes!("../assets/remote-approval-proxy.service");
@@ -216,7 +215,7 @@ fn write_ssh_block(p: &Paths, cfg: &SeatConfig, log: &mut dyn FnMut(&str)) -> io
     let path = p.user(".ssh/config");
     let text = fs::read_to_string(&path).unwrap_or_default();
     let block = ssh_block(cfg, "${XDG_RUNTIME_DIR}");
-    let rest = uninstall::strip_block(&text);
+    let rest = strip_block(&text);
     let out = if block.is_empty() {
         rest
     } else {
@@ -226,4 +225,28 @@ fn write_ssh_block(p: &Paths, cfg: &SeatConfig, log: &mut dyn FnMut(&str)) -> io
         return Ok(());
     }
     put(&path, out.as_bytes(), 0o600, log)
+}
+
+/// The managed block as it stands in `~/.ssh/config`, markers and trailing newline included.
+pub(crate) fn current_block(text: &str) -> Option<&str> {
+    let start = text.find(BLOCK_BEGIN)?;
+    let mut end = start + text[start..].find(BLOCK_END)? + BLOCK_END.len();
+    if text[end..].starts_with('\n') {
+        end += 1;
+    }
+    Some(&text[start..end])
+}
+
+fn strip_block(text: &str) -> String {
+    let Some(start) = text.find(BLOCK_BEGIN) else {
+        return text.to_owned();
+    };
+    let Some(end_rel) = text[start..].find(BLOCK_END) else {
+        return text.to_owned();
+    };
+    let mut end = start + end_rel + BLOCK_END.len();
+    while text[end..].starts_with('\n') {
+        end += 1;
+    }
+    format!("{}{}", &text[..start], &text[end..])
 }
