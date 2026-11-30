@@ -2,35 +2,11 @@ use std::fs;
 use std::io;
 
 use super::{
-    BLOCK_BEGIN, BLOCK_END, LEGACY_CARDS_PLUGIN_ID, PLUGIN_ID, SEAT_BINS, SOCKET_UNITS,
-    edit_shell_json, remove_signer,
+    LEGACY_CARDS_PLUGIN_ID, PLUGIN_ID, SEAT_BINS, SOCKET_UNITS, edit_shell_json, remove_signer,
+    strip_block,
 };
 use crate::target::remove_empty;
 use crate::{Paths, put, remove, run};
-
-/// The managed block as it stands in `~/.ssh/config`, markers and trailing newline included.
-pub(crate) fn current_block(text: &str) -> Option<&str> {
-    let start = text.find(BLOCK_BEGIN)?;
-    let mut end = start + text[start..].find(BLOCK_END)? + BLOCK_END.len();
-    if text[end..].starts_with('\n') {
-        end += 1;
-    }
-    Some(&text[start..end])
-}
-
-pub(super) fn strip_block(text: &str) -> String {
-    let Some(start) = text.find(BLOCK_BEGIN) else {
-        return text.to_owned();
-    };
-    let Some(end_rel) = text[start..].find(BLOCK_END) else {
-        return text.to_owned();
-    };
-    let mut end = start + end_rel + BLOCK_END.len();
-    while text[end..].starts_with('\n') {
-        end += 1;
-    }
-    format!("{}{}", &text[..start], &text[end..])
-}
 
 /// Removes the seat's user part.
 ///
