@@ -12,4 +12,4 @@ check-all:
 
 # Growth check. Observe mode reports and does not fail the recipe.
 sprawl *ARGS:
-    /home/ntw/.claude/plugins/marketplaces/agent-plugins-local/plugins/sprawl/scripts/sprawl check {{ARGS}}
+    sprawl check {{ARGS}}

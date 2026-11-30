@@ -24,9 +24,6 @@
       "crates/approve-pam/src/lib.rs::<module>": {
         "value": 1
       },
-      "crates/card-client/src/lib.rs::<module>": {
-        "value": 1
-      },
       "crates/fido/src/pin.rs::<module>": {
         "value": 2
       },
@@ -98,32 +95,7 @@
     "edges": {},
     "exceptions": {},
     "fork-or-upstream": {},
-    "functions": {
-      "crates/classify/src/login.rs::parse": {
-        "value": 21
-      },
-      "crates/host-lock/src/lib.rs::ask": {
-        "value": 16
-      },
-      "crates/remote-approval-install/src/main.rs::main": {
-        "value": 18
-      },
-      "crates/remote-approval-install/src/main.rs::parse": {
-        "value": 16
-      },
-      "crates/seat-agent-proxy/src/conn.rs::at_the_card": {
-        "value": 17
-      },
-      "crates/seat-agent-proxy/src/conn.rs::sign": {
-        "value": 20
-      },
-      "crates/seat-choice/src/lib.rs::load": {
-        "value": 16
-      },
-      "crates/seat/src/testkit.rs::serve": {
-        "value": 18
-      }
-    },
+    "functions": {},
     "module-capability": {},
     "module-cluster": {
       "agent-wire-src::clusters": {
@@ -275,7 +247,7 @@
       }
     },
     "reimplementation": {
-      "crates/seat-choice/src/lib.rs::store#atomic-write": {
+      "crates/seat-choice/src/choice_file.rs::store#atomic-write": {
         "value": 1
       }
     },
@@ -296,35 +268,7 @@
       }
     },
     "smell-doc-signature-mismatch": {},
-    "smell-file-complexity": {
-      "crates/approval-msg/src/lib.rs::<module>": {
-        "value": 1
-      },
-      "crates/card-client/src/lib.rs::<module>": {
-        "value": 1
-      },
-      "crates/fido/src/lib.rs::<module>": {
-        "value": 1
-      },
-      "crates/remote-approval-install/src/main.rs::<module>": {
-        "value": 1
-      },
-      "crates/remote-approval-install/src/seat.rs::<module>": {
-        "value": 1
-      },
-      "crates/seat-agent-proxy/src/conn.rs::<module>": {
-        "value": 1
-      },
-      "crates/seat-agent-proxy/src/pin.rs::<module>": {
-        "value": 1
-      },
-      "crates/seat-agent-proxy/src/testkit.rs::<module>": {
-        "value": 1
-      },
-      "crates/seat-choice/src/lib.rs::<module>": {
-        "value": 1
-      }
-    },
+    "smell-file-complexity": {},
     "smell-furb": {},
     "smell-hedging-comment": {
       "crates/trust/src/lib.rs::<module>": {
@@ -396,16 +340,16 @@
       "crates/seat-agent-proxy/src/card.rs::login_card": {
         "value": 1
       },
-      "crates/seat-agent-proxy/src/conn.rs::at_the_card": {
+      "crates/seat-agent-proxy/src/conn/card_wait.rs::at_the_card": {
         "value": 1
       },
-      "crates/seat-agent-proxy/src/conn.rs::check_pin": {
+      "crates/seat-agent-proxy/src/conn/mod.rs::sign": {
         "value": 1
       },
-      "crates/seat-agent-proxy/src/conn.rs::checked_request": {
+      "crates/seat-agent-proxy/src/conn/pin_flow.rs::check_pin": {
         "value": 1
       },
-      "crates/seat-agent-proxy/src/conn.rs::sign": {
+      "crates/seat-agent-proxy/src/conn/request.rs::checked_request": {
         "value": 1
       },
       "crates/seat-agent-proxy/src/keyops.rs::sign": {
@@ -422,16 +366,7 @@
       }
     },
     "smell-too-many-returns": {
-      "crates/classify/src/login.rs::parse": {
-        "value": 1
-      },
-      "crates/host-lock/src/lib.rs::ask": {
-        "value": 1
-      },
-      "crates/seat-agent-proxy/src/conn.rs::at_the_card": {
-        "value": 1
-      },
-      "crates/seat-agent-proxy/src/conn.rs::sign": {
+      "crates/seat-agent-proxy/src/conn/mod.rs::sign": {
         "value": 1
       }
     },
@@ -442,7 +377,7 @@
       "crates/requester/src/process.rs::<module>": {
         "value": 1
       },
-      "crates/seat-agent-proxy/src/conn.rs::handle": {
+      "crates/seat-agent-proxy/src/conn/mod.rs::handle": {
         "value": 1
       },
       "crates/seat-agent-proxy/src/pin.rs::<module>": {

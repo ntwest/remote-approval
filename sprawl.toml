@@ -24,7 +24,11 @@ budget_lines = 150
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "The ssh-agent wire format: messages, strings, and deadlines"
 capabilities = []
-consumers = []
+may_import = []
+public = ["crates/agent-wire/src/lib.rs"]
+external = []
+consumers = ["classify-src", "polkit-agent-src", "seat-agent-proxy-src", "seat-src", "trust-src"]
+exceptions = []
 
 [[module]]
 name = "approval-msg-src"
@@ -33,7 +37,11 @@ budget_lines = 226
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "The challenge format: encode, strict decode, prefix, and challenge life"
 capabilities = []
-consumers = []
+may_import = []
+public = ["crates/approval-msg/src/lib.rs"]
+external = []
+consumers = ["approve-pam-src", "classify-src", "requester-src", "seat-agent-proxy-src", "trust-src"]
+exceptions = []
 
 [[module]]
 name = "approval-record-src"
@@ -42,7 +50,11 @@ budget_lines = 34
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "The program the polkit rule runs to write the request record"
 capabilities = []
+may_import = ["layout-src", "requester-src"]
+public = []
+external = ["nix"]
 consumers = []
+exceptions = []
 
 [[module]]
 name = "approval-seat-src"
@@ -51,7 +63,11 @@ budget_lines = 227
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "The command that stores and shows the owner's seat choice"
 capabilities = ["subprocess"]
+may_import = ["layout-src", "seat-choice-src"]
+public = []
+external = ["rustix", "serde_json"]
 consumers = []
+exceptions = []
 
 [[module]]
 name = "approve-pam-src"
@@ -60,7 +76,11 @@ budget_lines = 452
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "PAM glue: find the record, race the seats, and accept only a trusted touch"
 capabilities = []
+may_import = ["approval-msg-src", "host-lock-src", "journal-src", "layout-src", "race-src", "requester-src", "seat-choice-src", "seat-locator-src", "socket-resolver-src", "trust-src"]
+public = ["crates/approve-pam/src/lib.rs"]
+external = ["nix", "rustix", "sha2", "ssh-key"]
 consumers = []
+exceptions = []
 
 [[module]]
 name = "card-client-src"
@@ -69,7 +89,11 @@ budget_lines = 611
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "The auth-cards display protocol and the text cleaning every shown value uses"
 capabilities = ["subprocess"]
-consumers = []
+may_import = ["layout-src"]
+public = ["crates/card-client/src/lib.rs"]
+external = ["rustix", "serde", "serde_json"]
+consumers = ["seat-agent-proxy-src"]
+exceptions = []
 
 [[module]]
 name = "card-pin-src"
@@ -78,7 +102,11 @@ budget_lines = 227
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "The helper the card runs to fetch card text and send one PIN"
 capabilities = ["subprocess"]
+may_import = ["fido-src", "layout-src"]
+public = ["crates/card-pin/src/lib.rs"]
+external = ["rustix", "serde_json"]
 consumers = []
+exceptions = []
 
 [[module]]
 name = "classify-src"
@@ -87,7 +115,11 @@ budget_lines = 527
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "What a sign request is: an approval, an onward login, or a refusal"
 capabilities = ["crypto"]
-consumers = []
+may_import = ["agent-wire-src", "approval-msg-src"]
+public = ["crates/classify/src/lib.rs"]
+external = ["ed25519-dalek", "ssh-key"]
+consumers = ["remote-approval-install-src", "seat-agent-proxy-src"]
+exceptions = []
 
 [[module]]
 name = "fido-src"
@@ -96,7 +128,11 @@ budget_lines = 1083
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "The libfido2 binding, the PIN buffer, and the fido-probe tool"
 capabilities = []
-consumers = []
+may_import = ["layout-src", "machine-config-src"]
+public = ["crates/fido/src/lib.rs"]
+external = ["rustix", "ssh-key"]
+consumers = ["card-pin-src", "seat-agent-proxy-src"]
+exceptions = []
 
 [[module]]
 name = "host-lock-src"
@@ -105,7 +141,11 @@ budget_lines = 212
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "This host's lock state from Hyprland's socket"
 capabilities = []
-consumers = []
+may_import = []
+public = ["crates/host-lock/src/lib.rs"]
+external = ["rustix", "serde_json"]
+consumers = ["approve-pam-src", "seat-agent-proxy-src", "seat-locator-src"]
+exceptions = []
 
 [[module]]
 name = "journal-src"
@@ -114,7 +154,11 @@ budget_lines = 50
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "One syslog line for every program"
 capabilities = []
-consumers = []
+may_import = []
+public = ["crates/journal/src/lib.rs"]
+external = []
+consumers = ["approve-pam-src", "seat-agent-proxy-src", "session-agent-src"]
+exceptions = []
 
 [[module]]
 name = "layout-src"
@@ -123,7 +167,11 @@ budget_lines = 107
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "Every path and name more than one part uses"
 capabilities = []
-consumers = []
+may_import = []
+public = ["crates/layout/src/lib.rs"]
+external = []
+consumers = ["approval-record-src", "approval-seat-src", "approve-pam-src", "card-client-src", "card-pin-src", "fido-src", "remote-approval-install-src", "seat-agent-proxy-src"]
+exceptions = []
 
 [[module]]
 name = "machine-config-src"
@@ -132,7 +180,11 @@ budget_lines = 398
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "seat.toml and target.toml"
 capabilities = []
-consumers = []
+may_import = []
+public = ["crates/machine-config/src/lib.rs"]
+external = ["serde", "ssh-key", "toml"]
+consumers = ["fido-src", "remote-approval-install-src", "seat-agent-proxy-src"]
+exceptions = []
 
 [[module]]
 name = "polkit-agent-src"
@@ -141,7 +193,11 @@ budget_lines = 394
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "A polkit agent for one session"
 capabilities = ["network", "system-bus"]
-consumers = []
+may_import = ["agent-wire-src"]
+public = ["crates/polkit-agent/src/lib.rs"]
+external = ["blocking", "rustix", "zbus"]
+consumers = ["session-agent-src"]
+exceptions = []
 
 [[module]]
 name = "race-src"
@@ -150,7 +206,11 @@ budget_lines = 121
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "Ask several seats; the first accepted signature wins and Escape ends it"
 capabilities = ["network"]
-consumers = []
+may_import = ["seat-src"]
+public = ["crates/race/src/lib.rs"]
+external = ["ssh-key"]
+consumers = ["approve-pam-src"]
+exceptions = []
 
 [[module]]
 name = "remote-approval-install-src"
@@ -159,7 +219,11 @@ budget_lines = 1351
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "install, uninstall, and doctor for the seat and target roles"
 capabilities = ["subprocess"]
+may_import = ["classify-src", "layout-src", "machine-config-src"]
+public = ["crates/remote-approval-install/src/lib.rs"]
+external = ["serde_json", "sha2"]
 consumers = []
+exceptions = []
 
 [[module]]
 name = "requester-src"
@@ -168,7 +232,11 @@ budget_lines = 285
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "The polkit request record and the requester's process lineage"
 capabilities = []
-consumers = []
+may_import = ["approval-msg-src"]
+public = ["crates/requester/src/lib.rs"]
+external = ["serde", "serde_json"]
+consumers = ["approval-record-src", "approve-pam-src", "seat-locator-src", "socket-resolver-src"]
+exceptions = []
 
 [[module]]
 name = "seat-src"
@@ -177,7 +245,11 @@ budget_lines = 255
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "Ask one seat to sign a challenge or to refuse"
 capabilities = []
-consumers = []
+may_import = ["agent-wire-src", "trust-src"]
+public = ["crates/seat/src/lib.rs"]
+external = ["ssh-key"]
+consumers = ["race-src"]
+exceptions = []
 
 [[module]]
 name = "seat-agent-proxy-src"
@@ -186,7 +258,11 @@ budget_lines = 3772
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "The seat key service: classify, show the card, check the PIN, and sign"
 capabilities = ["subprocess"]
+may_import = ["agent-wire-src", "approval-msg-src", "card-client-src", "classify-src", "fido-src", "host-lock-src", "journal-src", "layout-src", "machine-config-src", "trust-src"]
+public = ["crates/seat-agent-proxy/src/lib.rs"]
+external = ["listenfd", "rustix", "sha2", "signal-hook", "ssh-key"]
 consumers = []
+exceptions = []
 
 [[module]]
 name = "seat-choice-src"
@@ -195,7 +271,11 @@ budget_lines = 318
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "Seat names and the stored seat choice"
 capabilities = ["network"]
-consumers = []
+may_import = []
+public = ["crates/seat-choice/src/lib.rs"]
+external = ["rustix"]
+consumers = ["approval-seat-src", "approve-pam-src", "seat-locator-src", "socket-resolver-src"]
+exceptions = []
 
 [[module]]
 name = "seat-locator-src"
@@ -204,7 +284,11 @@ budget_lines = 209
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "Choose which seat is asked, from the choice, the SSH session, or the desktop rule"
 capabilities = ["network"]
-consumers = []
+may_import = ["host-lock-src", "requester-src", "seat-choice-src", "socket-resolver-src"]
+public = ["crates/seat-locator/src/lib.rs"]
+external = []
+consumers = ["approve-pam-src"]
+exceptions = []
 
 [[module]]
 name = "session-agent-src"
@@ -213,7 +297,11 @@ budget_lines = 65
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "The polkit agent for every SSH-started session"
 capabilities = ["subprocess"]
+may_import = ["journal-src", "polkit-agent-src"]
+public = []
+external = ["nix", "rustix"]
 consumers = []
+exceptions = []
 
 [[module]]
 name = "socket-resolver-src"
@@ -222,7 +310,11 @@ budget_lines = 242
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "A seat name to the forwarded agent socket of its SSH session"
 capabilities = ["network", "system-bus"]
-consumers = []
+may_import = ["requester-src", "seat-choice-src"]
+public = ["crates/socket-resolver/src/lib.rs"]
+external = ["rustix", "zbus"]
+consumers = ["approve-pam-src", "seat-locator-src"]
+exceptions = []
 
 [[module]]
 name = "trust-src"
@@ -231,7 +323,11 @@ budget_lines = 344
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "The trusted credential list and every signature check"
 capabilities = ["crypto"]
-consumers = []
+may_import = ["agent-wire-src", "approval-msg-src"]
+public = ["crates/trust/src/lib.rs"]
+external = ["ed25519-dalek", "sha2", "ssh-key"]
+consumers = ["approve-pam-src", "seat-agent-proxy-src", "seat-src"]
+exceptions = []
 
 [[module]]
 name = "unassigned"
