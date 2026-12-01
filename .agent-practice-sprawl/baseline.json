@@ -149,7 +149,22 @@
       "requester-src::clusters": {
         "value": 0
       },
-      "seat-agent-proxy-src::clusters": {
+      "seat-agent-proxy-card::clusters": {
+        "value": 0
+      },
+      "seat-agent-proxy-conn::clusters": {
+        "value": 0
+      },
+      "seat-agent-proxy-context::clusters": {
+        "value": 0
+      },
+      "seat-agent-proxy-key::clusters": {
+        "value": 0
+      },
+      "seat-agent-proxy-service::clusters": {
+        "value": 0
+      },
+      "seat-agent-proxy-testkit::clusters": {
         "value": 0
       },
       "seat-choice-src::clusters": {
@@ -227,8 +242,23 @@
       "requester-src::pub": {
         "value": 12
       },
-      "seat-agent-proxy-src::pub": {
-        "value": 27
+      "seat-agent-proxy-card::pub": {
+        "value": 3
+      },
+      "seat-agent-proxy-conn::pub": {
+        "value": 1
+      },
+      "seat-agent-proxy-context::pub": {
+        "value": 4
+      },
+      "seat-agent-proxy-key::pub": {
+        "value": 7
+      },
+      "seat-agent-proxy-service::pub": {
+        "value": 9
+      },
+      "seat-agent-proxy-testkit::pub": {
+        "value": 3
       },
       "seat-choice-src::pub": {
         "value": 14

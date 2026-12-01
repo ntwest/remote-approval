@@ -1,6 +1,6 @@
 [package]
 name = "seat-agent-proxy"
-description = "Seat side: show a card for each approval challenge and sign only after approval."
+description = "The seat key service: signs approval challenges and SSH logins through libfido2, after a card and a touch."
 edition.workspace = true
 version.workspace = true
 license.workspace = true

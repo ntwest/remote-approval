@@ -1,6 +1,6 @@
 [package]
 name = "classify"
-description = "Sort forwarded sign requests: approval challenges, and everything else refused."
+description = "Sort seat sign requests: an approval challenge, an SSH login tied to a verified host, or a refusal."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
