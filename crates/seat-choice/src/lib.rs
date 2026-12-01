@@ -5,7 +5,6 @@
 //! root-owned directory, which restarts its clock, because `approve-pam` cannot write to the
 //! user's runtime directory from polkit's sandbox.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -97,12 +96,7 @@ fn pane_scope_file(name: &str) -> Option<Scope> {
 }
 
 fn socket_identity(socket_path: &str) -> String {
-    let digest = Sha256::digest(socket_path.as_bytes());
-    let mut identity = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        write!(&mut identity, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    identity
+    format!("{:x}", Sha256::digest(socket_path.as_bytes()))
 }
 
 /// A stored choice.

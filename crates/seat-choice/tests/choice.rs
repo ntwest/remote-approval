@@ -38,6 +38,17 @@ fn store_then_load_round_trips() {
     assert_eq!(Scope::All.file_name(), "all");
 }
 
+/// The pane file name is stored state: a target keeps reading files that an older build wrote.
+/// Pin the exact name, so a change to the socket digest cannot orphan live choices.
+#[test]
+fn a_pane_file_name_is_the_lowercase_sha256_of_the_socket_path() {
+    let pane = Scope::pane(SOCKET, "w93:pA").expect("pane");
+    assert_eq!(
+        pane.file_name(),
+        "pane-@254d9c99f6a1da2303d00b0afb81357a21d6346b6e69e74b18a96a80e72f25fd-w93:pA"
+    );
+}
+
 #[test]
 fn auto_removes_the_choice() {
     let tmp = tempfile::tempdir().expect("tmp");
