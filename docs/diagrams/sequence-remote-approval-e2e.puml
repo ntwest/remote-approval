@@ -1,0 +1,60 @@
+@startuml
+!include <C4/C4_Sequence>
+!include names.puml
+title Remote approval, end to end: owner at main, pkexec on Legion
+
+actor "Owner" as owner
+box "Seat machine (main)"
+  participant "OpenSSH client" as seat_ssh
+  participant "seat-agent-proxy\n(seat.sock)" as seat_agent_proxy
+  participant "auth-turn list" as turns
+  participant "auth-cards card" as auth_cards
+  participant "Security key" as security_key
+end box
+box "Target machine (Legion)"
+  participant "sshd and logind" as sshd
+  participant "session-agent" as session_agent
+  participant "polkit" as polkit
+  participant "approval-record" as approval_record
+  participant "approve-pam" as approve_pam
+end box
+
+== The SSH session that carries the socket ==
+owner -> seat_ssh: ssh legion
+seat_ssh -> sshd: connect; ForwardAgent seat.sock, from the managed &#126;/.ssh/config block
+note over seat_ssh, seat_agent_proxy: The login itself is signed through local.sock; see the SSH login picture.
+sshd -> session_agent: &#126;/.ssh/rc starts it for this session
+session_agent -> polkit: register an agent that never prompts
+
+== One request ==
+owner -> sshd: pkexec <command>, typed in that session
+polkit -> approval_record: polkit rule
+approval_record --> polkit: record: action, program, argv, subject pid
+polkit -> session_agent: begin authentication
+session_agent -> polkit: start the helper; PAM decides
+polkit -> approve_pam: polkit-1 auth line 1, pam_exec
+approve_pam -> approve_pam: read the record; seat-locator picks "this SSH session"
+approve_pam -> sshd: socket-resolver: logind RemoteHost in /etc/remote-approval/seats, socket owner is the session's user
+approve_pam -> approve_pam: encode the challenge, 25 s life
+approve_pam -> seat_agent_proxy: SIGN_REQUEST over the forwarded socket
+seat_agent_proxy -> seat_agent_proxy: classify: an unexpired approval; key listed for approval
+seat_agent_proxy -> turns: take the turn
+turns --> seat_agent_proxy: ready
+seat_agent_proxy -> security_key: probe: which plugged key holds the credential
+seat_agent_proxy -> auth_cards: show: host, program, command, reported chain
+auth_cards --> seat_agent_proxy: SHOWN
+seat_agent_proxy -> security_key: sign, asking for a touch
+owner -> security_key: touch
+security_key --> seat_agent_proxy: signature with the user-presence flag
+seat_agent_proxy -> auth_cards: close
+seat_agent_proxy -> turns: release
+seat_agent_proxy --> approve_pam: SIGN_RESPONSE (14)
+approve_pam -> approve_pam: trust::verify: listed sk-ed25519 key, exact issued bytes, touch flag, not expired
+approve_pam --> polkit: exit 0; success=done
+polkit --> owner: the command runs as root on Legion
+note over approve_pam
+  With several seats, race sends the same challenge to each.
+  The first accepted signature wins; Escape at any seat refuses.
+  The approval picture shows Escape, lock and timeout.
+end note
+@enduml

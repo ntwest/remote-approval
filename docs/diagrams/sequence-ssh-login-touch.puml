@@ -1,0 +1,54 @@
+@startuml
+!include <C4/C4_Sequence>
+!include names.puml
+title SSH login from the seat with a touch key, and with a PIN key
+
+actor "Owner" as owner
+box "Seat machine"
+  participant "ssh" as seat_ssh
+  participant "seat-agent-proxy\n(local.sock)" as seat_agent_proxy
+  participant "auth-turn list" as turns
+  participant "auth-cards card" as auth_cards
+  participant "card-pin" as card_pin
+  participant "Security key" as security_key
+end box
+participant "sshd on the destination" as sshd
+
+owner -> seat_ssh: ssh <alias>
+seat_ssh -> seat_ssh: managed block: IdentityAgent local.sock, IdentityFile = this host's login keys
+seat_ssh -> sshd: key exchange
+seat_ssh -> seat_agent_proxy: session-bind (host key, session id)
+seat_agent_proxy --> seat_ssh: SUCCESS, the bind is verified and kept
+seat_ssh -> seat_agent_proxy: REQUEST_IDENTITIES
+seat_agent_proxy --> seat_ssh: login keys only
+seat_ssh -> seat_agent_proxy: SIGN_REQUEST: userauth data
+seat_agent_proxy -> seat_agent_proxy: read the caller in /proc: /usr/bin/ssh, same user, no LD_, no -F, -I or override options
+seat_agent_proxy -> seat_agent_proxy: destination: the bound host key's known_hosts names, or the typed host for plain publickey
+seat_agent_proxy -> seat_agent_proxy: allowed: key has login, and user@host is in its logins
+seat_agent_proxy -> turns: take the turn
+turns --> seat_agent_proxy: ready
+seat_agent_proxy -> security_key: probe; a PIN key is found through its found_by touch key
+alt touch key
+  seat_agent_proxy -> auth_cards: show the login card
+  auth_cards --> seat_agent_proxy: SHOWN
+else PIN key, verified caller only
+  seat_agent_proxy -> seat_agent_proxy: open a one-use PIN socket
+  seat_agent_proxy -> auth_cards: show the PIN card with the socket path
+  auth_cards -> card_pin: fetch
+  card_pin -> seat_agent_proxy: FETCH
+  seat_agent_proxy --> card_pin: card text
+  owner -> auth_cards: types the PIN
+  auth_cards -> card_pin: send, PIN on stdin
+  card_pin -> seat_agent_proxy: PIN
+  seat_agent_proxy -> security_key: check the PIN, no touch
+  security_key --> seat_agent_proxy: accepted
+end
+seat_agent_proxy -> security_key: sign, asking for a touch
+owner -> security_key: touch
+security_key --> seat_agent_proxy: signature
+seat_agent_proxy -> auth_cards: close
+seat_agent_proxy -> turns: release
+seat_agent_proxy --> seat_ssh: SIGN_RESPONSE
+seat_ssh -> sshd: publickey userauth
+sshd --> owner: logged in
+@enduml

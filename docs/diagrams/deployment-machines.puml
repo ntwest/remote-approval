@@ -1,0 +1,31 @@
+@startuml
+!include <C4/C4_Deployment>
+!include names.puml
+
+title Where each role runs (recorded in shared facts through 2026-12-01)
+
+Person(owner, $ownerLabel, "Sits at whichever seat machine is in use")
+
+Deployment_Node(omarchy_main, $omarchyMainLabel, "Main tower, Arch, Hyprland") {
+  Container(main_seat, "Seat", "seat-agent-proxy, card-pin", "seat.toml lists all three keys; ntw-nfc-a (0407) is usually plugged in. Approves for Legion, Asus and basement")
+  Container(main_target, "Target", "approve-pam", "Incoming seat: Legion")
+}
+Deployment_Node(legion, $legionLabel, "Laptop, Arch, Hyprland") {
+  Container(legion_seat, "Seat", "seat-agent-proxy, card-pin", "Usually ntw-nano-c (0406) plugged in")
+  Container(legion_target, "Target", "approve-pam d24665b", "Incoming seat: main. Herdr pane choices")
+}
+Deployment_Node(asus, $asusLabel, "Laptop, Arch, Hyprland") {
+  Container(asus_seat, "Seat", "seat-agent-proxy b3db416", "Usually ntw-nano-a (0408). SSH logins tested; approving as a seat untested")
+  Container(asus_target, "Target", "approve-pam 8629534", "Incoming seat: main")
+}
+Deployment_Node(basement, $basementLabel, "Old tower, headless") {
+  Container(basement_target, "Target", "approve-pam 8629534", "Incoming seat: main. Also the Git and knowledge server")
+}
+
+Rel(owner, main_seat, "Touches the key")
+Rel(main_seat, legion_target, "Approves", "forwarded seat.sock over SSH")
+Rel(main_seat, asus_target, "Approves", "forwarded seat.sock over SSH")
+Rel(main_seat, basement_target, "Approves", "forwarded seat.sock over SSH")
+Rel(legion_seat, main_target, "Approves", "forwarded seat.sock over SSH")
+Rel(asus_seat, main_target, "Signs SSH logins", "local.sock, then SSH")
+@enduml

@@ -1,0 +1,46 @@
+@startuml
+!include <C4/C4_Sequence>
+!include names.puml
+title pkexec on the machine the owner sits at (a local seat)
+
+actor "Owner" as owner
+box "This machine: it is a target and the owner's seat"
+  participant "pkexec-queued\n(omarchy-auth-prompts)" as pq
+  participant "auth-turn list\n(omarchy-auth-prompts)" as turns
+  participant "polkit" as polkit
+  participant "approval-record" as approval_record
+  participant "approve-pam" as approve_pam
+  participant "PAM waiter and pam_u2f\n(omarchy-auth-prompts)" as pam_u2f
+  participant "Local polkit card\n(ntw.polkit, AuthCard.qml from auth-cards)" as local_card
+  participant "Security key" as security_key
+end box
+
+owner -> pq: pkexec-queued <command>
+pq -> turns: register a pkexec turn; wait while another prompt is live
+turns --> pq: ready
+pq -> polkit: pkexec <command>
+polkit -> approval_record: polkit rule runs it
+approval_record --> polkit: request record written
+polkit -> local_card: the session's polkit agent begins the flow
+polkit -> approve_pam: auth line 1, pam_exec
+alt no seat choice, and this desktop is unlocked or its lock state is unknown
+  approve_pam --> polkit: exit 1, "step aside: no seat chosen"
+  polkit -> approve_pam: auth line 2, ~--was-refused
+  approve_pam --> polkit: exit 1: no refusal note
+  polkit -> pam_u2f: next auth lines
+  pam_u2f -> turns: wait until this request is first in line
+  pam_u2f -> security_key: assert with cue
+  pam_u2f --> local_card: "touch your key" message
+  local_card --> owner: the card shows the key
+  owner -> security_key: touch
+  security_key --> pam_u2f: user presence
+  pam_u2f --> polkit: success
+  polkit --> owner: the command runs as root
+else an explicit seat choice is live (approval-seat use <seat>)
+  approve_pam -> approve_pam: race that seat, as in the remote approval picture
+  note right of approve_pam
+    A chosen seat answers even when the owner is
+    at this machine. Its card shows on that seat.
+  end note
+end
+@enduml

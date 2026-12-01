@@ -1,0 +1,48 @@
+@startuml
+title approve-pam on the target: which outcome a pkexec gets
+
+start
+:pam_exec runs approve-pam, first auth line of polkit-1;
+:start a 25 s watchdog and a pidfd watch on the requester;
+if (exactly one live request record for this user?) then (yes)
+else (none, two, or another user's)
+  :step aside: "no request record" or "ambiguous request";
+  stop
+endif
+if (a live choice for this Herdr pane?) then (yes)
+  :seat = the pane's choice;
+elseif (a live choice for everything?) then (yes)
+  :seat = that choice;
+elseif (requester in an SSH session, not in a Herdr pane?) then (yes)
+  :seat = the session's seat, by its address in /etc/remote-approval/seats;
+elseif (desktop request and this host is Locked?) then (yes)
+  :seats = every seat connected over SSH;
+else (unlocked, unknown, or a Herdr pane with no choice)
+  :step aside: "no seat chosen";
+  note right: the local card from omarchy-auth-prompts runs next
+  stop
+endif
+:socket-resolver: each seat name to its forwarded agent socket,\nchecked for owner and logind RemoteHost;
+if (any socket found?) then (yes)
+else (no)
+  :step aside: "no session from seat ...";
+  stop
+endif
+:encode one challenge: record hash, action, program, argv,\nreported chain, 32-byte nonce, expiry;
+:race: send it to every seat at once;
+if (outcome) then (a signature trust accepts)
+  :remove the request record;
+  :exit 0; success=done skips the rest of the stack;
+  stop
+elseif (outcome) then (byte 28 from any seat: Escape)
+  :write /run/remote-approval/refused/<helper pid>;
+  :exit 1;
+  :next line: approve-pam ~--was-refused finds the note, exits 0;
+  :success=die ends the stack; root is refused;
+  stop
+else (byte 5, no answer, bad signature, watchdog, requester gone)
+  :exit 1, no note;
+  :later PAM lines run: pam_u2f and the local card;
+  stop
+endif
+@enduml

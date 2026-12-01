@@ -76,7 +76,7 @@ Source: [sequence-login.puml](sequence-login.puml).
 
 The seat signs through `libfido2`, the library that talks to the security key.
 
-The installer is not on these pictures.
+The installer is not on the request-path pictures above. It has its own sequence below.
 
 A touch is the approval. The proxy returns `SIGN_RESPONSE`, the agent message that carries the signature, only when the key signed and the card stopped for that signature.
 
@@ -97,3 +97,61 @@ The check does not ask for a touch.
 An accepted PIN continues into the sign the approval picture shows.
 
 An unverified caller on the seat's own socket cannot use a PIN key. That request returns FAILURE and shows no card.
+
+## Integration with the other repositories
+
+remote-approval depends on three other repositories and on Herdr. Each arrow names the contract: a command, a socket, a file, or an environment variable.
+
+[![remote-approval and the repositories it depends on](landscape-repos.png)](landscape-repos.svg)
+
+Source: [landscape-repos.puml](landscape-repos.puml).
+
+## Machines and roles
+
+Which machine is a seat, which is a target, and which seat each target trusts, as the shared facts recorded them through 2026-12-01. Commit ids are the installed builds those facts name. This picture is a record, not a check of the live machines.
+
+[![Where each role runs](deployment-machines.png)](deployment-machines.svg)
+
+Source: [deployment-machines.puml](deployment-machines.puml).
+
+## Workflows
+
+How `approve-pam` turns one `pkexec` into success, a hard refusal, or a step aside:
+
+[![approve-pam outcomes](activity-approve-pam.png)](activity-approve-pam.svg)
+
+Source: [activity-approve-pam.puml](activity-approve-pam.puml).
+
+The checks a sign request passes in the seat key service, in order, and the agent reply each ending gives:
+
+[![seat-agent-proxy checks](activity-sign-request.png)](activity-sign-request.svg)
+
+Source: [activity-sign-request.puml](activity-sign-request.puml).
+
+## End-to-end sequences
+
+A `pkexec` on the machine the owner sits at. `approve-pam` steps aside and the local card from omarchy-auth-prompts asks for the touch, unless an explicit seat choice is live:
+
+[![Local pkexec](sequence-local-pkexec.png)](sequence-local-pkexec.svg)
+
+Source: [sequence-local-pkexec.puml](sequence-local-pkexec.puml).
+
+A remote approval across two machines, from `ssh legion` on main to the command running as root on Legion:
+
+[![Remote approval end to end](sequence-remote-approval-e2e.png)](sequence-remote-approval-e2e.svg)
+
+Source: [sequence-remote-approval-e2e.puml](sequence-remote-approval-e2e.puml).
+
+An SSH login from the seat through `local.sock`, with a touch key and with a PIN key:
+
+[![SSH login with a touch key](sequence-ssh-login-touch.png)](sequence-ssh-login-touch.svg)
+
+Source: [sequence-ssh-login-touch.puml](sequence-ssh-login-touch.puml).
+
+Install and upgrade of a seat and a target. An upgrade is the same install from a newer build:
+
+[![Install and upgrade](sequence-install-upgrade.png)](sequence-install-upgrade.svg)
+
+Source: [sequence-install-upgrade.puml](sequence-install-upgrade.puml).
+
+In PlantUML labels, write `~` as `&#126;`, a long option as `~--name`, and `[[host]]` as `~[[host]]`. Otherwise the renderer drops the tilde, strikes the text through, or makes a link.

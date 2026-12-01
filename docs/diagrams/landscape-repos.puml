@@ -1,0 +1,29 @@
+@startuml
+!include <C4/C4_Context>
+!include names.puml
+
+title remote-approval and the repositories it depends on
+
+Person(owner, $ownerLabel, "Sits at a seat machine and touches the key there")
+System(remote_approval, "remote-approval", "Rust workspace: seat key service on the seat, approve-pam on the target", $link="container.svg")
+System_Ext(omarchy_auth_prompts, $omarchyAuthPromptsLabel, "Python and QML. UI. Local polkit card, ssh gate, auth-turn queue, pkexec-queued, PAM waiter. Holds the 2026-11-22 design")
+System_Ext(auth_cards, $authCardsLabel, "Quickshell. UI. The card plugin and display protocol v1, in the auth-cards repo")
+System_Ext(herdr, $herdrLabel, "Terminal multiplexer. Its panes carry HERDR_PANE_ID and HERDR_SOCKET_PATH")
+System_Ext(machine_configuration, $machineConfigurationLabel, "Machine config repos. knowledge-owner-ssh signs Git logins through the seat")
+System_Ext(openssh, $opensshLabel, "Carries the forwarded agent socket between machines")
+System_Ext(polkit, $polkitLabel, "Runs the request rule and the polkit-1 PAM stack on the target")
+System_Ext(security_key, $securityKeyLabel, "FIDO2 YubiKey plugged into the seat")
+
+Rel(owner, auth_cards, "Reads the card, presses Escape")
+Rel(owner, security_key, "Touches; types the PIN on the card")
+Rel(polkit, remote_approval, "Runs approval-record and approve-pam", "polkit rule, pam_exec")
+Rel(remote_approval, auth_cards, "Summons, updates and closes cards", "omarchy-shell summon, JSON payload, reply FIFO")
+Rel(auth_cards, remote_approval, "Runs card-pin to fetch text and send the PIN", "pin socket")
+Rel(remote_approval, omarchy_auth_prompts, "Waits for a turn before any card or key use", "&#126;/.local/bin/auth-turn")
+Rel(remote_approval, omarchy_auth_prompts, "Runs the target's root install step", "pkexec-queued")
+Rel(omarchy_auth_prompts, auth_cards, "Packages AuthCard.qml into its own card plugins", "install.py ~--auth-card")
+Rel(remote_approval, herdr, "Scopes a seat choice to one pane", "HERDR_PANE_ID, HERDR_SOCKET_PATH")
+Rel(machine_configuration, remote_approval, "Signs Git SSH logins", "local.sock")
+Rel(openssh, remote_approval, "Forwards seat.sock; the seat's ssh uses local.sock")
+Rel(remote_approval, security_key, "Checks the PIN and signs", "libfido2, CTAP2")
+@enduml

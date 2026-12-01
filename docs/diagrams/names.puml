@@ -31,3 +31,19 @@
 !$pinLabel = "pin"
 ' keyops: keyops. Rust. Component. One sign per device.
 !$keyopsLabel = "keyops"
+' omarchy_auth_prompts: omarchy-auth-prompts. Python and QML. System_Ext. UI. Local polkit card, ssh gate, auth-turn queue and PAM waiter, in the omarchy-auth-prompts repo.
+!$omarchyAuthPromptsLabel = "omarchy-auth-prompts"
+' herdr: Herdr. Rust. System_Ext. Terminal multiplexer; sets HERDR_PANE_ID and HERDR_SOCKET_PATH.
+!$herdrLabel = "Herdr"
+' machine_configuration: machine-configuration. Shell. System_Ext. Machine config repos; knowledge-owner-ssh signs through local.sock.
+!$machineConfigurationLabel = "machine-configuration"
+' remote_approval_install: remote-approval-install. Rust. Container. Installs, removes and checks a seat or a target.
+!$remoteApprovalInstallLabel = "remote-approval-install"
+' omarchy_main: omarchy-main. Arch Linux, Hyprland. Deployment node. Main tower.
+!$omarchyMainLabel = "omarchy-main"
+' legion: Legion. Arch Linux, Hyprland. Deployment node. Laptop.
+!$legionLabel = "Legion"
+' asus: Asus. Arch Linux, Hyprland. Deployment node. Laptop.
+!$asusLabel = "Asus"
+' basement: basement. Arch Linux, headless. Deployment node. Old tower, Git and knowledge server.
+!$basementLabel = "basement"

@@ -1,0 +1,49 @@
+@startuml
+!include <C4/C4_Sequence>
+!include names.puml
+title Install and upgrade: one build, a seat install and a target install
+
+actor "Owner" as owner
+participant "cargo" as cargo
+participant "remote-approval-install" as installer
+participant "pkexec-queued\n(omarchy-auth-prompts)" as pq
+participant "systemd ~--user" as user_systemd
+participant "Root files on the target" as rootfs
+
+owner -> cargo: cargo build ~--release, at the commit to install
+note right of owner: An upgrade is the same steps at a newer commit. There is no upgrader and no hash pinning (a spec non-goal).
+
+== Seat: install ~--role seat [~--cards-plugin DIR] ==
+owner -> installer: install ~--role seat
+installer -> installer: load &#126;/.config/remote-approval/seat.toml; every key handle must exist
+installer -> installer: copy seat-agent-proxy and card-pin to &#126;/.local/lib/remote-approval
+installer -> installer: write the service unit and the two socket units
+installer -> installer: link the auth-cards plugin; add it to shell.json; drop the old ntw.auth-cards id
+installer -> installer: rewrite the managed block in &#126;/.ssh/config
+installer -> user_systemd: daemon-reload; stop the running key service; start seat and local sockets
+installer -> installer: ssh -O exit for each ~[[host]], so new masters forward seat.sock
+installer -> user_systemd: last: stop and remove the old stock-agent signer, if an older install left one
+note right of installer
+  A failed step stops here with the command named.
+  The old signer stays until the new service is up.
+  A Quickshell restart is needed only when the plugin changed.
+end note
+
+== Target: install ~--role target ==
+owner -> installer: install ~--role target
+installer -> installer: user part: session-agent and &#126;/.ssh/rc, approval-seat, agent skills
+installer -> installer: load /etc/remote-approval/target.toml
+installer -> pq: stage this program and target.toml in APPROVE-install-target
+pq --> owner: polkit dialog named APPROVE-install-target
+owner -> pq: approve
+pq -> installer: root-install ~--role target
+installer -> rootfs: approve-pam and approval-record into /usr/local/lib/remote-approval
+installer -> rootfs: polkit rule, tmpfiles, helper drop-in, trusted and seats from target.toml
+installer -> rootfs: systemd-tmpfiles ~--create; daemon-reload
+installer -> rootfs: last: back up polkit-1, write its sha256, insert the two PAM lines first
+note right of rootfs: A running PAM stack picks up the new approve-pam on its next request; nothing restarts.
+
+== Check ==
+owner -> installer: doctor ~--role seat | target
+installer --> owner: one line per piece: ok, FAIL, warn, or ?? (cannot check as this user)
+@enduml
