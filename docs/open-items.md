@@ -1,0 +1,79 @@
+# remote-approval open items and gaps
+
+Most of what the 28 November handoff left open is done. The open work is a short list of owner decisions, a few tests, and some contracts that only one side of a repository boundary writes down.
+
+Reviewed on 2026-12-01 against master `b3db416`, on branch `review-20261201`. Sources: [`AGENTS.md`](../AGENTS.md), [`docs/architecture.md`](architecture.md), the 28 November handoff in omarchy-auth-prompts, `git log`, the branches and worktrees, the code, and the shared facts that `knowledge-remember search remote-approval` returns. Nothing here was checked on a live machine.
+
+## Open items
+
+Each item gives its state, the evidence, and the next step. Done items stay listed once, so the next reader does not reopen them.
+
+### Still open
+
+1. **Master is 11 commits ahead of origin.** `git status -sb` on the primary checkout reads `ahead 11`. The shared fact `remote-approval-private-origin`, checked 2026-11-25, says master is pushed. That fact is now stale. Next step: the owner decides when to push. Then recheck and update the fact.
+2. **Asus has not approved anything as a seat.** The fact `asus-ssh-seat-to-main-live-20261129` tested SSH signing from Asus, not remote PAM approval. The 28 November handoff lists the same gap. Next step: with the owner at Asus, run one labelled `pkexec` on main from an SSH session that started on Asus.
+3. **The first remote approval to basement on 2026-12-01 stepped aside with "ambiguous request".** The second attempt passed (fact `auth-prompts-release-5b8b864-20261201`). No cause is recorded.
+
+   Unverified hypothesis, from the code only: the polkit rule spawns `approval-record` for every authorization check that no earlier rule decided. `find_for_user_at` in `crates/requester/src/record.rs` treats any second live record as ambiguous, even one of another user. So any other polkit check whose subject is still alive, inside the 25-second window, is enough.
+
+   Next step: read basement's journal for that minute. If the hypothesis holds, decide whether the rule should record only `org.freedesktop.policykit.exec`, the action `pkexec` asks for.
+4. **The Herdr-client seat source is not built.** That is step 4 of the 22 November design's seat order. It waits on `herdr client list` saying which machine is attached to which pane. `crates/seat-locator/src/lib.rs` records this. Next step: none until Herdr exposes that.
+5. **`herdr-ssh-keeper` was stopped on 2026-11-27.** The handoff says to ask the owner before starting it, because it can open touch cards. No later fact says it was restarted. Next step: ask the owner.
+6. **The seat key service design still reads "waiting for the owner's approval".** That design is `docs/specs/2026-11-24-seat-key-service-design.md` in omarchy-auth-prompts, and the service is built and installed on all three seats. Next step: the owner marks it approved, or the omarchy-auth-prompts session marks it as built.
+7. **Three old worktrees and their branches are left over.** Under `/mnt/work/worktrees/remote-approval/`: `module-split-review` on `review/remote-approval-split` and `session-pane-choice` on `fix/session-pane-choice` are fully merged into master. `card-waits` on `feat/configurable-card-waits` (`adcbdd0`) is not merged, but master already has the same setting from `c64b370`, merged in `342f6d8`. Next step: after the owner agrees, remove those three worktrees and delete their three branches. This review's own worktree, `review-20261201`, is not part of this item.
+8. **Handoff item 7 is not recorded as done.** It asks for the live findings to be appended to the findings file, the YubiKey names updated in `/mnt/work/projects/machine-configuration-omarchy-main/hardware/hardware-inventory.md`, and the ledger rulings sent to the owner. No fact or commit seen in this review shows it. Next step: the omarchy-auth-prompts session checks and closes it there.
+
+### Owner decisions from this review
+
+9. **The `seat-choice` charter does not list `sha2`.** `d24665b` added the `sha2` dependency for the pane socket digest. The charter's `external` still reads `["rustix"]`. Sprawl does not check Rust externals, so nothing fails. This review did not widen the charter. Next step: the owner adds `sha2` to `seat-choice-src`'s `external`.
+10. **The `seat-agent-proxy` split is by charter only.** The six new charters map the files as they are today. Rust imports inside one crate are not checked by sprawl, so `may_import` between the six is a record, not a rule. `card` and `conn` import each other, and so do `service` and `conn`. Next step: if the owner wants the boundary enforced, move `card.rs` and `pin/` into a crate of their own. That is a larger change than this review.
+
+### Done, with evidence
+
+- **`HostName` and `CanonicalizeHostname` make a local caller unverified.** Built in `0d778ce`. They are in `OVERRIDES` in `crates/seat-agent-proxy/src/local.rs`, and `crates/seat-agent-proxy/tests/local.rs` covers them. `docs/architecture.md` listed this as remaining work until this review.
+- **The first PIN ask refuses an unknown try count.** Built in `6643be4`. `first_pin_ask` in `crates/seat-agent-proxy/src/conn/pin_flow.rs` returns no PIN card for `Ok(None)`. The test is `an_unknown_pin_try_count_opens_no_pin_card` in `crates/seat-agent-proxy/tests/pin.rs`.
+- **The module split is finished and merged.** `6643be4` split the code by responsibility, and merge `342f6d8` brought it to master. This was item 2 of the 28 November handoff.
+- **The card wait is configurable.** `c64b370` added `[card_wait]` to `seat.toml`. The fact `seat-proxy-delayed-touch-20261129` records a 26.31-second login with a 27-second touch wait on main. These were items 3 and 4 of the handoff.
+- **The local pkexec card uses the auth-cards card.** The fact `laptop-local-auth-cards-live-20261129` records the release on Legion and Asus, and `auth-prompts-release-5b8b864-20261201` records it on all four machines. This was item 5 of the handoff.
+- **The old signer, askpass, seat delegation, broker and `yk-has-cred` are retired.** Commit `9955e36` in omarchy-auth-prompts removed the delegated signer and the broker, and release `5b8b864` stopped installing the askpass, `yk-has-cred` and `yk-ssh` on all four machines. The fact `numbered-key-handles-retired-20261201` records the Asus seat reinstall without its `yk-has-cred` rules. The stock `ssh-agent` that held only the touch keys is removed by every seat install (`remove_signer` in `crates/remote-approval-install/src/seat.rs`). This was item 6 of the handoff.
+- **`pkexec-queued` works on Legion.** The handoff said it refused there. The fact `auth-prompts-release-5b8b864-20261201` records a passing `APPROVE-RELEASE-5b8b864-legion` from a Herdr pane.
+- **`seat-choice` is back under its budget.** It was 321 lines against 318. Commit `22b0a9a` writes the digest with its own hex format, which also removes an `expect()` from library code.
+- **`seat-agent-proxy` is under the 2,500-line warning.** It was 3,564 source lines in one charter. Commit `7b45ea1` splits it into six charters. Each gets its share of the old 3,772-line budget in proportion to its size, rounded down, so together they hold 3,769.
+- **The pane choice file name is pinned.** Live targets keep choice files named by the SHA-256 of the Herdr socket path. Commit `22b0a9a` adds `a_pane_file_name_is_the_lowercase_sha256_of_the_socket_path` in `crates/seat-choice/tests/choice.rs`.
+- **`agent-wire` has tests of its own.** Commit `30767c2` adds [`crates/agent-wire/tests/wire.rs`](../crates/agent-wire/tests/wire.rs). The tests cover a message in pieces and a length at and over the 64 KiB cap. They also cover a zero length, a peer that closes mid-message, a silent peer, a passed deadline, one exchange, and SSH strings.
+- **A second seat install changes no file.** `seat_install_writes_units_and_ssh_block` already ran the seat install twice, but checked only for one managed block and one plugin entry. `a_second_seat_install_changes_no_file` in `crates/remote-approval-install/tests/install.rs` now compares every file under the home directory. Every upgrade is such a second install.
+- **Two crate descriptions match the code.** `classify` said everything except an approval is refused, and `seat-agent-proxy` mentioned approval cards only. Commit `7b45ea1` corrects both.
+
+## Gaps
+
+### Missing tests
+
+- **`approval-record` and `session-agent` have no tests.** Each binary is thin. `approval-record` must always exit 0, because the polkit rule must never fail. A test that runs it with bad arguments and checks the exit code would hold that.
+- **The `auth-turn` command line is untested against the real tool.** `AuthTurn` in `crates/seat-agent-proxy/src/queue.rs` runs `auth-turn register --kind ssh --pid <pid> --label <text>`, then `wait <seq> --timeout <secs>`, then `release <seq>`. Tests use a fake queue. If omarchy-auth-prompts changes those arguments, the seat stops taking turns and fails every request with no card. Add a contract test that runs the real `auth-turn` from an omarchy-auth-prompts checkout, the way `card-client`'s contract test reads the auth-cards examples.
+
+### Code that sprawl warns about
+
+- **The sprawl smells are not yet acted on.** `crates/approval-seat/src/main.rs` and `crates/remote-approval-install/src/seat.rs` each carry a `smell-file-complexity` warning. `crates/requester/src/testkit.rs::fake_proc_with_herdr` carries `smell-too-many-parameters`. They warn and do not fail. Next step: move `approval-seat`'s Herdr pane listing into its own file the next time that file changes.
+
+### Contracts that only one side writes down
+
+- **`auth-turn`'s arguments and its path.** The path `~/.local/bin/auth-turn` is written in `crates/seat-agent-proxy/src/main.rs`, not in `layout`. omarchy-auth-prompts documents the turn list but not this caller. The proxy registers as kind `ssh`, so the turn list cannot tell a seat card from an SSH login.
+- **The PAM line order on a target.** `approve-pam`'s two lines go first in `polkit-1`. omarchy-auth-prompts' PAM waiter keeps the card hidden only when "no module that talks to the user runs before the waiter line". `crates/approve-pam/tests/silent.rs` checks only that `approve-pam` prints nothing. `pam_line_is_first_auth_line` and `the_refusal_line_follows_the_approve_line` in `crates/remote-approval-install/tests/install.rs` pin this repository's two lines, but no test checks them against the waiter's line. Neither repository names the other's lines as a contract. Next step: name the order in both architecture pages.
+- **The desktop shell path.** `card-pin` is served only when its parent is `/usr/bin/quickshell` (`DESKTOP_SHELL` in `crates/layout/src/lib.rs`). A Quickshell installed at another path would break every PIN card. This repository does not say which package or repository must keep that path.
+- **The card summon command and `shell.json`.** `card-client` runs `omarchy-shell shell summon remote-approval.auth-cards`. The seat install edits the `plugins` list in `~/.config/omarchy/shell.json`. Both are Omarchy interfaces with no test here beyond the installer's own fixtures.
+- **Herdr's environment and pane list.** `approval-seat` reads `HERDR_PANE_ID` and `HERDR_SOCKET_PATH` and runs `herdr pane list` to drop choices for closed panes. This repository does not record which Herdr build provides them.
+- **The protocol examples path.** `crates/card-client/tests/contract.rs` reads `/mnt/work/projects/auth-cards/protocol/examples` unless `AUTH_CARDS_PROTOCOL` is set. A clone without that sibling checkout fails the gate. The README does not say so.
+- **`knowledge-owner-ssh`.** machine-configuration-common's Git login helper signs through `$XDG_RUNTIME_DIR/remote-approval/local.sock` with the touch keys' public files (fact `knowledge-owner-seat-login-20261201`). A change to the socket name or to the login rules in `seat.toml` breaks Git sync, and nothing here names that caller.
+
+### Drift between docs and code
+
+- **`AGENTS.md` lists 2 of the 24 crates.** Its Crates section names only `approval-msg` and `trust`. Next step: list all 24, or point at `agent-practice-sprawl.toml`, whose charters now describe every module.
+- **The architecture page's PR plan stops at `3e7bc8d`.** Later work is not in it: `c64b370` (card waits), `6643be4` (module split), `8629534` (target trust format), `d24665b` (Herdr pane choices scoped to the server socket) and `b3db416` (Agent Practice Sprawl). The rest of the page was corrected in this review. Next step: extend the PR plan the next time the page changes.
+- **omarchy-auth-prompts' three-repository map contradicts itself on the `privilege-ssh` wrapper.** That session refreshed `docs/architecture/three-repositories.md` in `c6b1bc5` during this review. Its line 199 says the wrapper was removed from all four machines. Its line 222 still lists the wrapper as reached by `herdr --remote` on this machine. Next step: the omarchy-auth-prompts session fixes line 222.
+
+### Risky spots
+
+- **Every polkit check spawns a process.** `polkit/90-remote-approval.rules` runs `approval-record` for every action from every subject that no earlier rule decided. Besides the "ambiguous request" step-aside in open item 3, each authorization check pays for a process spawn. The spool cap of 256 records stops the files from growing.
+- **An unknown lock state is treated two ways.** The target treats unknown as unlocked and steps aside. The seat treats unknown as locked and refuses. Both are deliberate and documented in `docs/architecture.md`. A Hyprland socket problem on a seat therefore looks like a refused approval, not like a broken seat.
+- **There is no rollback copy on install.** The installer overwrites binaries in place. The facts record rollback folders made by hand, such as `~/.local/state/remote-approval/rollback-20261125T210138`. An install that writes a bad `approve-pam` takes effect on the next `pkexec`. The local `pam_u2f` lines still run after a step aside, so the owner keeps a way in.
+- **The test gate depends on a sibling checkout.** See the protocol examples path above.

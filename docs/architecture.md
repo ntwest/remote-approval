@@ -4,7 +4,7 @@
 |---|---|
 | Author | (placeholder) |
 | Date | 2026-11-25 |
-| Status | The code is master through `903a4a0`. This page describes that code. The approval and PIN pictures match `conn/`. |
+| Status | Written against master `903a4a0`. Rechecked against `b3db416` on 2026-12-01: the two remaining-work items are built, and the integration, workflow and end-to-end pictures were added. Open work is in [open-items.md](open-items.md). |
 | Repo | `/mnt/work/projects/remote-approval`, branch `master`, pushed to `https://github.com/ntwest/remote-approval.git` |
 
 A touch on a security key at the seat approves a root action on the target. The seat signs the target's challenge through `libfido2`. The target checks that signature and lets the action through.
@@ -215,7 +215,7 @@ Key refusals show an error card and return byte 5. Those are `PinBlocked`, `PinN
 
 `CouldNotCheck` stays off the picture. It means the key could not check the PIN without a touch. The service logs that and continues into the sign with the same PIN. The sign checks it. That is fail-open into the sign, not a skip of the PIN.
 
-`first_pin_ask` still opens a PIN card when the try count was never read. `keyops::retries` returns `Ok(None)` when a sign of ours is already at that device or the device is held. An error that `pin::refusal` does not map also becomes an unknown count, and the card still opens. `next_pin_ask` refuses a repeat when the count is unknown, and logs "wrong PIN, and the key did not say its tries left". The first ask does not use that rule. That is a known gap, listed as remaining work. It is not a new design.
+`keyops::retries` returns `Ok(None)` when a sign of ours is already at that device or the device is held. An error that `pin::refusal` does not map is also an unknown count. Since `6643be4`, `first_pin_ask` refuses an unknown count with no PIN card and logs "refused: the key did not say its tries left". `next_pin_ask` refuses a repeat the same way. The test is `an_unknown_pin_try_count_opens_no_pin_card` in `crates/seat-agent-proxy/tests/pin.rs`.
 
 A PIN key hides itself from a no-PIN probe, so `seat.toml` must set `found_by` to a touch key on the same security key. The service finds the device through that touch credential, then signs with the PIN key. A missing `found_by`, or a `found_by` that itself needs a PIN, refuses the load. Detail: [`crates/seat-agent-proxy/src/keys.rs`](../crates/seat-agent-proxy/src/keys.rs).
 
@@ -235,9 +235,22 @@ On `local.sock` the service lists only login keys. An approval challenge is refu
 
 The third branch shows no card. `sign` returns byte 5 before the turn and before `card::build`, and logs "a PIN key asked for by an unverified caller". A touch key asked by the same caller still gets a card. The subtitle says the caller is unverified.
 
-Verified means all of the following, read from `/proc/<pid>` in [`crates/seat-agent-proxy/src/local.rs`](../crates/seat-agent-proxy/src/local.rs). The peer is this user. The executable is `/usr/bin/ssh`, the path `main` sets. The environment has no `LD_` variable. The command line has no `-F`, no `-I`, and no `-o` of `SecurityKeyProvider`, `PKCS11Provider`, or `ProxyCommand`. The process start time is unchanged after those reads. `HostName` and canonicalization are not in that list today. A caller that sets them is still verified. That is a known gap, not a feature to design around.
+Verified means all of the following, read from `/proc/<pid>` in [`crates/seat-agent-proxy/src/local.rs`](../crates/seat-agent-proxy/src/local.rs). The peer is this user. The executable is `/usr/bin/ssh`, the path `main` sets. The environment has no `LD_` variable. The command line has no `-F`, no `-I`, and no `-o` of `SecurityKeyProvider`, `PKCS11Provider`, `ProxyCommand`, `HostName`, or `CanonicalizeHostname`. The process start time is unchanged after those reads. `HostName` and `CanonicalizeHostname` joined `OVERRIDES` in `0d778ce`; the command-line tests in `crates/seat-agent-proxy/tests/local.rs` cover both.
 
-The same file records three accepted limits. Verified means only what `/proc/<pid>` shows. A same-user process can still use a `ProxyCommand`, `PKCS11Provider`, or `SecurityKeyProvider` in `~/.ssh/config` or a file it includes. A process can connect, then have the connecting process exec `ssh`, while a child it forked keeps the socket. The same user can ptrace a running `ssh`. `HostName` and canonicalization stay absent from `OVERRIDES`. That absence is the known gap, not one of these three limits.
+The same file records three accepted limits. Verified means only what `/proc/<pid>` shows. A same-user process can still use a `ProxyCommand`, `PKCS11Provider`, or `SecurityKeyProvider` in `~/.ssh/config` or a file it includes. A process can connect, then have the connecting process exec `ssh`, while a child it forked keeps the socket. The same user can ptrace a running `ssh`. The same applies to `HostName` or `CanonicalizeHostname` set in `~/.ssh/config`: only the command line is read.
+
+## Integration, machines, workflows and end-to-end sequences
+
+These pictures were added on 2026-12-01. The [picture index](diagrams/README.md) lists them with a sentence each.
+
+- [Repositories](diagrams/landscape-repos.svg): what remote-approval needs from omarchy-auth-prompts (`auth-turn`, `pkexec-queued`), auth-cards (the card plugin and protocol), Herdr (`HERDR_PANE_ID`, `HERDR_SOCKET_PATH`) and machine-configuration (`knowledge-owner-ssh` on `local.sock`).
+- [Machines](diagrams/deployment-machines.svg): seat and target roles on omarchy-main, Legion, Asus and basement, as the shared facts recorded them.
+- [approve-pam outcomes](diagrams/activity-approve-pam.svg) and [seat key service checks](diagrams/activity-sign-request.svg): the two decision flows.
+- [Local pkexec](diagrams/sequence-local-pkexec.svg), [remote approval end to end](diagrams/sequence-remote-approval-e2e.svg), [SSH login](diagrams/sequence-ssh-login-touch.svg), and [install and upgrade](diagrams/sequence-install-upgrade.svg).
+
+[![remote-approval and the repositories it depends on](diagrams/landscape-repos.png)](diagrams/landscape-repos.svg)
+
+[![Remote approval end to end](diagrams/sequence-remote-approval-e2e.png)](diagrams/sequence-remote-approval-e2e.svg)
 
 ## Where the 2026-11-22 spec has drifted
 
@@ -353,15 +366,15 @@ The threat model from the spec still holds, with the signer and PIN changes fold
 
 **PIN.** The PIN is not an approval. It is checked with no touch so a wrong PIN never reaches the touch prompt. The bytes are wiped. The service and `card-pin` are non-dumpable, with no core file, so a same-user process cannot read them through ptrace or `/proc/<pid>/mem`. The pin socket accepts only `card-pin` parented by the desktop shell (`/usr/bin/quickshell` in `layout`). The log records why a peer was refused and never what was sent. An unverified caller on `local.sock` cannot start this path for a PIN key.
 
-**Local caller gap, known.** `HostName` and canonicalization are not overrides. A local `ssh` that is otherwise verified can name one host on the command line and reach another. The card shows the typed name. The remaining work treats those options as overrides so the caller becomes unverified. Until that lands, the check is only as wide as `OVERRIDES` in `local.rs`. The three accepted limits stay: a `ProxyCommand`, `PKCS11Provider`, or `SecurityKeyProvider` in `~/.ssh/config` or a file it includes; the connecting process execing `ssh` while a child it forked keeps the socket; and ptrace of a running `ssh` by the same user.
+**Local caller overrides.** Since `0d778ce`, `HostName` and `CanonicalizeHostname` on the command line make a local caller unverified, so it cannot use a PIN key. The check is only as wide as `OVERRIDES` in `local.rs`, and it reads only the command line. The three accepted limits stay: a `ProxyCommand`, `PKCS11Provider`, or `SecurityKeyProvider` in `~/.ssh/config` or a file it includes; the connecting process execing `ssh` while a child it forked keeps the socket; and ptrace of a running `ssh` by the same user.
 
-**First PIN with an unknown try count, known.** `first_pin_ask` opens the card anyway. A repeat after a wrong PIN does not. The remaining work makes the first ask refuse the same way, so the card does not ask for a PIN without a try count.
+**First PIN with an unknown try count.** Since `6643be4`, the first ask refuses an unknown count with no PIN card, the same as a repeat.
 
 **Seat lock.** Both the target and the seat read Hyprland through `host_lock::hyprland`, not logind's `LockedHint`, because Omarchy's locker does not set it. They do not treat `Lock::Unknown` the same way. On the target, `seat-locator` steps aside unless the state is `Lock::Locked`, so unknown counts as unlocked and the local prompt runs. On the seat, `HyprlandLock::locked` is `hyprland(...) != Lock::Unlocked`. The comment in [`crates/seat-agent-proxy/src/lock.rs`](../crates/seat-agent-proxy/src/lock.rs) says an unknown state counts as locked, which is the safe side. The seat then refuses before the card and again before the probe: no card and byte 5. A known locked seat does the same. Detail for the Hyprland read: [`crates/host-lock/src/lib.rs`](../crates/host-lock/src/lib.rs).
 
 **Helper sandbox.** The polkit helper runs with `ProtectHome=read-only` so it can read the forwarded socket and not write the home directory. It may write only the refusal directory and the used-choice directory. `approve-pam` writes nothing to stdout or stderr. The frozen local card treats any PAM message as the key cue.
 
-Severity of the two known gaps: both are medium. Each is a local policy hole with a one-crate fix already named below. Neither is a reason to replace the signer or the challenge format.
+The two medium gaps this page listed on 2026-11-25 are closed. Gaps found on 2026-12-01 are in [open-items.md](open-items.md).
 
 ## Observability
 
@@ -379,7 +392,7 @@ The system is already merged to master and pushed. Rollout is the installer, not
 
 There is no second signer beside the key service. Rollback of a seat to the dedicated-agent build is the procedure in the README: uninstall this build, check out `7abb6b8`, and install that build with the old flags. `seat.toml` is kept. Target rollback is `uninstall --role target`, which removes the PAM lines and the generated files and leaves `target.toml`.
 
-`0a37e53` added an observe-only size baseline: `sprawl.toml`, `.sprawl/baseline.json`, the `just sprawl` recipe, and a pre-commit hook that runs it. Observe mode does not change runtime behavior. That commit is not current master.
+`0a37e53` added an observe-only size baseline. `b3db416` moved it to Agent Practice Sprawl: `agent-practice-sprawl.toml`, `.agent-practice-sprawl/baseline.json`, the `just agent-practice-sprawl` recipe, and a pre-commit hook that runs it. On 2026-12-01 every module got a plain-word charter, and `seat-agent-proxy` was split into six charters by file (service, conn, context, card, key, testkit). Observe mode does not change runtime behavior.
 
 ## Open questions
 
@@ -418,14 +431,14 @@ Landed slices, in the order master received them. Crate lists follow the commit 
 11. **Sprawl baseline.** `0a37e53` (`chore: add sprawl limits and baseline`). No crate. Files: `sprawl.toml`, `.sprawl/baseline.json`, the `just sprawl` recipe in the justfile, and `.pre-commit-config.yaml`, whose hook runs `just sprawl`. Observe mode does not change runtime behavior.
 12. **Picture index and architecture page.** `2bc21b4` (`docs: embed the request-path pictures in the architecture notes`) embeds the pictures. `903a4a0` (`docs: drop the unused picture image maps`) deletes the `.cmapx` files PlantUML wrote beside the PNGs. Do not add those `.cmapx` files back.
 
-Remaining work is only the two code items below. Each can be reviewed on its own. Neither depends on the other. The picture index, this page, and the corrected approval and PIN pictures are in the repo. Sequence files still have no `$link`.
-### Treat HostName and canonicalization as overrides
+Both remaining-work items below are now built. Each heading says where. Current open work is in [open-items.md](open-items.md).
+### Treat HostName and canonicalization as overrides (done in `0d778ce`)
 
 - **Files:** [`crates/seat-agent-proxy/src/local.rs`](../crates/seat-agent-proxy/src/local.rs) (`OVERRIDES` and the command-line tests), [`crates/seat-agent-proxy/tests/local.rs`](../crates/seat-agent-proxy/tests/local.rs).
 - **Dependencies:** none.
 - **Description:** `SecurityKeyProvider`, `PKCS11Provider`, and `ProxyCommand` already make a local caller unverified. `HostName` and canonicalization are not in `OVERRIDES`, so a caller that sets them stays verified and may use a PIN key. Add them to that list so the caller becomes unverified. An unverified caller of a PIN key already returns `FAILURE` and shows no card. Do not treat this as a new login design. The three accepted limits in `local.rs` stay: those three options in `~/.ssh/config` or a file it includes, the connecting process execing `ssh` while a forked child keeps the socket, and ptrace by the same user.
 
-### Refuse the first PIN prompt when the try count is unknown
+### Refuse the first PIN prompt when the try count is unknown (done in `6643be4`)
 
 - **Files:** [`crates/seat-agent-proxy/src/conn/pin_flow.rs`](../crates/seat-agent-proxy/src/conn/pin_flow.rs) (`first_pin_ask`), [`crates/seat-agent-proxy/tests/pin.rs`](../crates/seat-agent-proxy/tests/pin.rs).
 - **Dependencies:** none.
