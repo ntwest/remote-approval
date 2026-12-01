@@ -5,10 +5,13 @@
 //! root-owned directory, which restarts its clock, because `approve-pam` cannot write to the
 //! user's runtime directory from polkit's sandbox.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
+
+use sha2::{Digest, Sha256};
 
 mod choice_file;
 mod seats;
@@ -25,8 +28,11 @@ const MAX_IDLE_SECS: u64 = 30 * 86_400;
 /// Longest seat name.
 const MAX_SEAT_NAME: usize = 64;
 
-/// Longest pane id.
+/// Longest Herdr pane id.
 const MAX_PANE_ID: usize = 64;
+
+/// Longest socket path accepted from the environment.
+const MAX_SOCKET_PATH: usize = 4096;
 
 /// Largest choice file read.
 const MAX_FILE: usize = 256;
@@ -34,32 +40,69 @@ const MAX_FILE: usize = 256;
 /// What a choice applies to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
-    /// One herdr pane, by its `HERDR_PANE_ID`.
-    Pane(String),
+    /// One Herdr pane, identified by its server socket and `HERDR_PANE_ID` together.
+    Pane { socket: String, id: String },
     /// Every request.
     All,
 }
 
 impl Scope {
-    /// A pane scope, if `id` is 1 to 64 bytes of `[A-Za-z0-9:_-]`. Herdr's ids look like `w93:pA`.
+    /// A pane scope, if `socket_path` is usable and `id` is 1 to 64 bytes of
+    /// `[A-Za-z0-9:_-]`. Herdr's pane ids look like `w93:pA`.
     #[must_use]
-    pub fn pane(id: &str) -> Option<Self> {
-        let ok = !id.is_empty()
-            && id.len() <= MAX_PANE_ID
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'));
-        ok.then(|| Self::Pane(id.to_owned()))
+    pub fn pane(socket_path: &str, id: &str) -> Option<Self> {
+        (!socket_path.is_empty() && socket_path.len() <= MAX_SOCKET_PATH && valid_pane_id(id)).then(
+            || Self::Pane {
+                socket: socket_identity(socket_path),
+                id: id.to_owned(),
+            },
+        )
     }
 
-    /// The file this scope's choice lives in: `all` or `pane-<id>`.
+    /// The opaque Herdr server identity and pane identifier for a pane scope.
+    #[must_use]
+    pub fn pane_parts(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Pane { socket, id } => Some((socket, id)),
+            Self::All => None,
+        }
+    }
+
+    /// The file this scope's choice lives in: `all` or an opaque server and pane identity.
     #[must_use]
     pub fn file_name(&self) -> String {
         match self {
-            Self::Pane(id) => format!("pane-{id}"),
+            Self::Pane { socket, id } => format!("pane-@{socket}-{id}"),
             Self::All => "all".to_owned(),
         }
     }
+}
+
+fn valid_pane_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_PANE_ID
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'_' | b'-'))
+}
+
+fn pane_scope_file(name: &str) -> Option<Scope> {
+    let rest = name.strip_prefix("pane-@")?;
+    let (socket, id) = rest.split_once('-')?;
+    (socket.len() == 64 && socket.bytes().all(|byte| byte.is_ascii_hexdigit()) && valid_pane_id(id))
+        .then(|| Scope::Pane {
+            socket: socket.to_owned(),
+            id: id.to_owned(),
+        })
+}
+
+fn socket_identity(socket_path: &str) -> String {
+    let digest = Sha256::digest(socket_path.as_bytes());
+    let mut identity = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(&mut identity, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    identity
 }
 
 /// A stored choice.
@@ -102,12 +145,7 @@ pub fn pane_scopes(dir: &Path) -> Vec<Scope> {
     };
     let mut scopes: Vec<Scope> = entries
         .flatten()
-        .filter_map(|e| {
-            e.file_name()
-                .to_str()
-                .and_then(|n| n.strip_prefix("pane-"))
-                .and_then(Scope::pane)
-        })
+        .filter_map(|e| e.file_name().to_str().and_then(pane_scope_file))
         .collect();
     scopes.sort_by_key(Scope::file_name);
     scopes

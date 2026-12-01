@@ -11,11 +11,13 @@ fn uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
+const SOCKET: &str = "/run/user/1000/herdr.sock";
+
 #[test]
 fn store_then_load_round_trips() {
     let tmp = tempfile::tempdir().expect("tmp");
     let dir = tmp.path().join("choices");
-    let pane = Scope::pane("w93:pA").expect("pane");
+    let pane = Scope::pane(SOCKET, "w93:pA").expect("pane");
     store(&dir, &pane, "main", DEFAULT_IDLE_SECS, 1000).expect("store");
     assert_eq!(
         load(&dir, uid(), &pane),
@@ -31,7 +33,8 @@ fn store_then_load_round_trips() {
         .permissions()
         .mode();
     assert_eq!(mode & 0o777, 0o600);
-    assert_eq!(pane.file_name(), "pane-w93:pA");
+    assert!(pane.file_name().starts_with("pane-@"));
+    assert!(pane.file_name().ends_with("-w93:pA"));
     assert_eq!(Scope::All.file_name(), "all");
 }
 
@@ -118,10 +121,11 @@ fn symlink_fifo_foreign_or_oversized_files_are_no_choice() {
 #[test]
 fn odd_pane_ids_are_refused() {
     for bad in ["a/b", "..", "a\nb", "", &"x".repeat(65)] {
-        assert!(Scope::pane(bad).is_none(), "{bad:?}");
+        assert!(Scope::pane(SOCKET, bad).is_none(), "{bad:?}");
     }
-    assert!(Scope::pane("w93:pA").is_some());
-    assert!(Scope::pane(&"x".repeat(64)).is_some());
+    assert!(Scope::pane("", "w93:pA").is_none());
+    assert!(Scope::pane(SOCKET, "w93:pA").is_some());
+    assert!(Scope::pane(SOCKET, &"x".repeat(64)).is_some());
 }
 
 #[test]

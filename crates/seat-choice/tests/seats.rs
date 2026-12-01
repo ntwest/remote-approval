@@ -8,6 +8,8 @@ fn ip(s: &str) -> IpAddr {
     s.parse().expect("ip")
 }
 
+const SOCKET: &str = "/run/user/1000/herdr.sock";
+
 #[test]
 fn seat_file_names_only_usable_seats() {
     let f = SeatFile::parse(
@@ -29,7 +31,7 @@ fn pane_scopes_lists_only_valid_pane_files() {
     let tmp = tempfile::tempdir().expect("tmp");
     store(
         tmp.path(),
-        &Scope::pane("w1:p2").expect("pane"),
+        &Scope::pane(SOCKET, "w1:p2").expect("pane"),
         "main",
         60,
         1,
@@ -37,7 +39,7 @@ fn pane_scopes_lists_only_valid_pane_files() {
     .expect("store");
     store(
         tmp.path(),
-        &Scope::pane("w1:p1").expect("pane"),
+        &Scope::pane(SOCKET, "w1:p1").expect("pane"),
         "main",
         60,
         1,
@@ -45,11 +47,12 @@ fn pane_scopes_lists_only_valid_pane_files() {
     .expect("store");
     store(tmp.path(), &Scope::All, "main", 60, 1).expect("store");
     std::fs::write(tmp.path().join("pane-a b"), "x").expect("odd");
+    std::fs::write(tmp.path().join("pane-v2-w1:p3"), "x").expect("legacy");
     assert_eq!(
         pane_scopes(tmp.path()),
         [
-            Scope::pane("w1:p1").expect("p"),
-            Scope::pane("w1:p2").expect("p")
+            Scope::pane(SOCKET, "w1:p1").expect("p"),
+            Scope::pane(SOCKET, "w1:p2").expect("p")
         ]
     );
     assert_eq!(
@@ -61,7 +64,7 @@ fn pane_scopes_lists_only_valid_pane_files() {
 #[test]
 fn forget_removes_one_choice() {
     let tmp = tempfile::tempdir().expect("tmp");
-    let pane = Scope::pane("w1:p1").expect("pane");
+    let pane = Scope::pane(SOCKET, "w1:p1").expect("pane");
     store(tmp.path(), &pane, "main", 60, 1).expect("store");
     store(tmp.path(), &Scope::All, "main", 60, 1).expect("store");
     forget(tmp.path(), &pane);

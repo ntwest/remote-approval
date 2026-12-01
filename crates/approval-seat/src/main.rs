@@ -1,10 +1,10 @@
 //! approval-seat [use] <seat|auto> [--all] [--for <duration>] | show
 //!
 //! With no arguments it shows the choices; a bare seat name means `use`.
-//! Sets which seat approves this host's root requests: for the herdr pane it runs in (from
-//! `HERDR_PANE_ID`), or with `--all` for everything. `auto` clears the choice. A choice lasts 8
+//! Sets which seat approves this host's root requests: for the Herdr pane it runs in (from
+//! `HERDR_SOCKET_PATH` and `HERDR_PANE_ID`), or with `--all` for everything. `auto` clears the choice. A choice lasts 8
 //! hours without use unless `--for` says otherwise. `show` lists the choices with their time
-//! left. Both drop choices for herdr panes that no longer exist.
+//! left. Both drop choices for closed panes on their current Herdr server.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -36,10 +36,8 @@ fn main() -> ExitCode {
         used: std::env::var_os("APPROVAL_SEAT_USED")
             .map_or_else(|| PathBuf::from(layout::USED_DIR), PathBuf::from),
     };
-    let pane = std::env::var("HERDR_PANE_ID")
-        .ok()
-        .and_then(|p| Scope::pane(&p));
-    drop_closed_panes(&paths.choices);
+    let pane = herdr_scope();
+    drop_closed_panes(&paths.choices, pane.as_ref());
     match args.first().map(String::as_str) {
         Some("use") => set(&paths, pane, &args[1..]),
         None | Some("show") if args.len() <= 1 => {
@@ -50,6 +48,12 @@ fn main() -> ExitCode {
         Some(first) if !first.starts_with('-') => set(&paths, pane, &args),
         _ => fail(USAGE),
     }
+}
+
+fn herdr_scope() -> Option<Scope> {
+    let socket = std::env::var("HERDR_SOCKET_PATH").ok()?;
+    let id = std::env::var("HERDR_PANE_ID").ok()?;
+    Scope::pane(&socket, &id)
 }
 
 fn fail(message: &str) -> ExitCode {
@@ -121,7 +125,9 @@ fn describe(paths: &Paths, scope: &Scope) -> String {
 /// One line for a choice, as `show` prints it.
 fn line(paths: &Paths, scope: &Scope) -> String {
     match scope {
-        Scope::Pane(id) => format!("this pane ({id}): {}", describe(paths, scope)),
+        Scope::Pane { id, .. } => {
+            format!("this pane ({id}): {}", describe(paths, scope))
+        }
         Scope::All => format!("everything: {}", describe(paths, scope)),
     }
 }
@@ -135,7 +141,7 @@ fn show(paths: &Paths, pane: Option<&Scope>) {
         if pane == Some(&scope) {
             continue;
         }
-        if let Scope::Pane(id) = &scope {
+        if let Scope::Pane { id, .. } = &scope {
             println!("pane {id}: {}", describe(&scope));
         }
     }
@@ -151,8 +157,12 @@ fn duration(secs: u64) -> String {
     }
 }
 
-/// Removes choices for panes herdr no longer lists. If herdr cannot be asked, nothing goes.
-fn drop_closed_panes(dir: &Path) {
+/// Removes choices for panes Herdr no longer lists on this scope's server. If Herdr cannot be
+/// asked, or the command runs outside a pane, nothing goes.
+fn drop_closed_panes(dir: &Path, current: Option<&Scope>) {
+    let Some((current_socket, _)) = current.and_then(Scope::pane_parts) else {
+        return;
+    };
     let chosen = pane_scopes(dir);
     if chosen.is_empty() {
         return;
@@ -161,7 +171,8 @@ fn drop_closed_panes(dir: &Path) {
         return;
     };
     for scope in chosen {
-        if let Scope::Pane(id) = &scope
+        if let Scope::Pane { socket, id } = &scope
+            && socket == current_socket
             && !open.contains(id)
         {
             forget(dir, &scope);

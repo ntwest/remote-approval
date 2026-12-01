@@ -9,6 +9,7 @@ use socket_resolver::{SeatFile, SshSession};
 
 const UID: u32 = 1000;
 const LEADER: u32 = 4000;
+const SOCKET: &str = "/run/user/1000/herdr.sock";
 
 fn uid() -> u32 {
     // Choice files must be owned by the requester's uid; in tests that is whoever runs them.
@@ -17,16 +18,44 @@ fn uid() -> u32 {
 
 /// `pid` with parent `parent` and, optionally, a herdr pane in its environment.
 fn proc_entry(root: &Path, pid: u32, parent: u32, comm: &str, pane: Option<&str>) {
-    requester::testkit::fake_proc(root, pid, parent, comm, 0, pane);
+    requester::testkit::fake_proc_with_herdr(
+        root,
+        pid,
+        parent,
+        comm,
+        0,
+        pane,
+        pane.map(|_| SOCKET),
+    );
 }
 
 /// pkexec 4300 ← bash 4200 (a name with a space) ← user sshd-session 4100 ← leader 4000 ← 1.
 fn ssh_tree(root: &Path, pane: Option<&str>) {
+    ssh_tree_at(root, pane, SOCKET);
+}
+
+fn ssh_tree_at(root: &Path, pane: Option<&str>, socket: &str) {
     proc_entry(root, 1, 0, "systemd", None);
     proc_entry(root, LEADER, 1, "sshd-session", None);
     proc_entry(root, 4100, LEADER, "sshd-session", None);
-    proc_entry(root, 4200, 4100, "my shell", pane);
-    proc_entry(root, 4300, 4200, "pkexec", pane);
+    requester::testkit::fake_proc_with_herdr(
+        root,
+        4200,
+        4100,
+        "my shell",
+        0,
+        pane,
+        pane.map(|_| socket),
+    );
+    requester::testkit::fake_proc_with_herdr(
+        root,
+        4300,
+        4200,
+        "pkexec",
+        0,
+        pane,
+        pane.map(|_| socket),
+    );
 }
 
 fn sessions(remote: &str) -> Vec<SshSession> {
@@ -77,7 +106,7 @@ fn pane_choice_wins_over_all() {
     store(&d.choices, &Scope::All, "asus", 3600, 1000).expect("all");
     store(
         &d.choices,
-        &Scope::pane("w1:p1").expect("pane"),
+        &Scope::pane(SOCKET, "w1:p1").expect("pane"),
         "main",
         3600,
         1000,
@@ -87,7 +116,7 @@ fn pane_choice_wins_over_all() {
     assert_eq!(got.seats, ["main"]);
     assert_eq!(
         got.source,
-        Source::Pane(Scope::pane("w1:p1").expect("pane"))
+        Source::Pane(Scope::pane(SOCKET, "w1:p1").expect("pane"))
     );
 }
 
@@ -97,6 +126,26 @@ fn all_choice_when_no_pane_choice() {
     ssh_tree(&d.proc_root, Some("w1:p1"));
     store(&d.choices, &Scope::All, "asus", 3600, 1000).expect("all");
     let got = go(&d, 1100, "100.64.0.10").expect("a seat");
+    assert_eq!(
+        (got.seats, got.source),
+        (vec!["asus".to_owned()], Source::All)
+    );
+}
+
+#[test]
+fn a_pane_choice_from_another_server_does_not_match() {
+    let d = dirs();
+    ssh_tree_at(&d.proc_root, Some("w1:p1"), "/run/user/1000/default.sock");
+    store(&d.choices, &Scope::All, "asus", 3600, 1000).expect("all");
+    store(
+        &d.choices,
+        &Scope::pane("/run/user/1000/test.sock", "w1:p1").expect("pane"),
+        "main",
+        3600,
+        1000,
+    )
+    .expect("pane");
+    let got = go(&d, 1100, "100.64.0.10").expect("all choice");
     assert_eq!(
         (got.seats, got.source),
         (vec!["asus".to_owned()], Source::All)
@@ -174,7 +223,7 @@ fn a_requester_that_cleared_its_environment_is_still_inside_herdr() {
     assert!(r.in_herdr);
     assert_eq!(
         r.pane,
-        Scope::pane("w1:p1"),
+        Scope::pane(SOCKET, "w1:p1"),
         "the nearest pane id counts for choices"
     );
     assert_eq!(go(&d, 1000, "100.64.0.10"), Err(NoSeat::NotChosen));

@@ -1,4 +1,4 @@
-//! A process's ancestry and herdr pane ids, read from `/proc` under a given root so tests can
+//! A process's ancestry and Herdr pane identities, read from `/proc` under a given root so tests can
 //! use a fake tree. The one place that parses `/proc/<pid>/stat`.
 
 use std::io::Read;
@@ -29,9 +29,18 @@ pub fn parent_of(proc_root: &Path, pid: u32) -> Option<u32> {
 pub struct Lineage {
     /// The process, then each parent, at most 64, stopping before pid 1 or a loop.
     pub ancestors: Vec<u32>,
-    /// Every `HERDR_PANE_ID` among them, nearest first, as found. What counts as a valid id is
-    /// the caller's rule.
-    pub pane_ids: Vec<String>,
+    /// Every Herdr pane context among them, nearest first. The socket can be absent in a
+    /// malformed environment. What counts as a valid identity is the caller's rule.
+    pub herdr_panes: Vec<HerdrPane>,
+}
+
+/// The raw Herdr environment for one process in a requester's ancestry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HerdrPane {
+    /// The raw `HERDR_PANE_ID` value.
+    pub id: String,
+    /// The raw `HERDR_SOCKET_PATH` value, when present.
+    pub socket: Option<String>,
 }
 
 /// The lineage of `pid` under `proc_root`.
@@ -47,22 +56,30 @@ pub fn lineage(proc_root: &Path, pid: u32) -> Lineage {
         }
         ancestors.push(parent);
     }
-    let pane_ids = ancestors
+    let herdr_panes = ancestors
         .iter()
-        .filter_map(|&p| pane_var(proc_root, p))
+        .filter_map(|&p| herdr_pane(proc_root, p))
         .collect();
     Lineage {
         ancestors,
-        pane_ids,
+        herdr_panes,
     }
 }
 
-/// The raw `HERDR_PANE_ID` in `pid`'s environment, if the variable is there at all.
-fn pane_var(proc_root: &Path, pid: u32) -> Option<String> {
+/// The raw Herdr pane context in `pid`'s environment, if it names a pane at all.
+fn herdr_pane(proc_root: &Path, pid: u32) -> Option<HerdrPane> {
     let file = std::fs::File::open(proc_root.join(pid.to_string()).join("environ")).ok()?;
     let mut env = Vec::new();
     file.take(MAX_ENVIRON).read_to_end(&mut env).ok()?;
-    env.split(|&b| b == 0)
-        .find_map(|v| v.strip_prefix(b"HERDR_PANE_ID="))
-        .map(|v| String::from_utf8_lossy(v).into_owned())
+    let mut id = None;
+    let mut socket = None;
+    for variable in env.split(|&byte| byte == 0) {
+        if let Some(value) = variable.strip_prefix(b"HERDR_PANE_ID=") {
+            id = Some(String::from_utf8_lossy(value).into_owned());
+        }
+        if let Some(value) = variable.strip_prefix(b"HERDR_SOCKET_PATH=") {
+            socket = Some(String::from_utf8_lossy(value).into_owned());
+        }
+    }
+    id.map(|id| HerdrPane { id, socket })
 }
