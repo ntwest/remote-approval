@@ -1,9 +1,9 @@
 repos:
   - repo: local
     hooks:
-      - id: sprawl
-        name: sprawl
-        entry: just sprawl
+      - id: agent-practice-sprawl
+        name: agent-practice-sprawl
+        entry: just agent-practice-sprawl
         language: system
         pass_filenames: false
         always_run: true

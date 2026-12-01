@@ -11,5 +11,5 @@ check-all:
     cargo test --workspace
 
 # Growth check. Observe mode reports and does not fail the recipe.
-sprawl *ARGS:
-    sprawl check {{ARGS}}
+agent-practice-sprawl *ARGS:
+    agent-practice-sprawl check {{ARGS}}
