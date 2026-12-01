@@ -235,6 +235,29 @@ fn seat_env() -> (Env, SeatOptions) {
     (e, o)
 }
 
+/// Every upgrade is a second install over the first: it must leave every file as it was.
+#[test]
+fn a_second_seat_install_changes_no_file() {
+    let (e, o) = seat_env();
+    seat::install(&e.p, &o, &mut quiet()).expect("seat");
+    let first: Vec<(PathBuf, String)> = files(&e.p.home)
+        .into_iter()
+        .map(|f| {
+            let h = sha(&f);
+            (f, h)
+        })
+        .collect();
+    seat::install(&e.p, &o, &mut quiet()).expect("again");
+    let second: Vec<(PathBuf, String)> = files(&e.p.home)
+        .into_iter()
+        .map(|f| {
+            let h = sha(&f);
+            (f, h)
+        })
+        .collect();
+    assert_eq!(first, second);
+}
+
 #[test]
 fn seat_install_writes_units_and_ssh_block() {
     let (e, o) = seat_env();
