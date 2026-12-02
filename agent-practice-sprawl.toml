@@ -228,8 +228,8 @@ exceptions = []
 [[module]]
 name = "requester-src"
 paths = ["crates/requester/src/**"]
-budget_lines = 285
-reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+budget_lines = 360
+reason = "Raised 2026-12-01 from 285: Match::Ambiguous names the colliding records (Competitor, describe_competitors) so a step-aside can be explained from the journal. Owner to review."
 owns = "Reads and writes the polkit request record, and reads the asking process's parent chain, which it marks as reported."
 capabilities = []
 may_import = ["approval-msg-src"]
