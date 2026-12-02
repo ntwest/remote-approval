@@ -6,8 +6,13 @@ use std::io;
 
 use crate::{Paths, put, remove, sha256_file};
 
-/// The PAM line, verbatim from the spec.
-pub const PAM_LINE: &str =
+/// The PAM line, verbatim from the spec. `quiet` keeps `pam_exec` from sending its own "failed: exit
+/// code N" error into the PAM conversation each time approve-pam steps aside; the line still goes
+/// to syslog, so there is no `quiet_log`.
+pub const PAM_LINE: &str = "auth [success=done default=ignore] pam_exec.so quiet /usr/local/lib/remote-approval/approve-pam";
+/// [`PAM_LINE`] as earlier installs wrote it, without `quiet`. Reinstall replaces it, uninstall
+/// still takes it out, and doctor warns about it.
+pub const PAM_LINE_WITHOUT_QUIET: &str =
     "auth [success=done default=ignore] pam_exec.so /usr/local/lib/remote-approval/approve-pam";
 /// After [`PAM_LINE`]: stops the stack when the seat refused, so B's own key is not asked.
 pub const PAM_REFUSED_LINE: &str = "auth [success=die default=ignore] pam_exec.so quiet quiet_log \
@@ -19,8 +24,7 @@ const PAM_SHA: &str = layout::PAM_SHA_FILE;
 pub(crate) fn insert(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     let pam = p.sys(PAM);
     let text = fs::read_to_string(&pam)?;
-    let has = |want: &str| text.lines().any(|l| l.trim() == want);
-    if has(PAM_LINE) && has(PAM_REFUSED_LINE) {
+    if already_installed(&text) {
         return Ok(());
     }
     if !p.sys(PAM_BACKUP).exists() {
@@ -61,6 +65,21 @@ pub(crate) fn insert(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     put(&pam, out.as_bytes(), mode & 0o7777, log)
 }
 
+/// Whether the first two auth lines are exactly ours, each of our lines appears once, and the
+/// line without `quiet` appears nowhere.
+fn already_installed(text: &str) -> bool {
+    let count = |want: &str| text.lines().filter(|l| l.trim() == want).count();
+    let mut auth = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("auth"));
+    auth.next() == Some(PAM_LINE)
+        && auth.next() == Some(PAM_REFUSED_LINE)
+        && count(PAM_LINE) == 1
+        && count(PAM_REFUSED_LINE) == 1
+        && count(PAM_LINE_WITHOUT_QUIET) == 0
+}
+
 pub(crate) fn restore(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     let pam = p.sys(PAM);
     let backup = p.sys(PAM_BACKUP);
@@ -84,10 +103,7 @@ pub(crate) fn restore(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
         }
         _ => {
             // No trustworthy backup, or the file changed since: take out only our line.
-            if text
-                .lines()
-                .any(|l| l.trim() == PAM_LINE || l.trim() == PAM_REFUSED_LINE)
-            {
+            if text.lines().any(|l| is_ours(l.trim())) {
                 log(&format!(
                     "the file changed since install or has no usable backup; removing only the \
                      approve-pam line from {}",
@@ -108,7 +124,12 @@ fn lines(text: &str) -> String {
 /// `text` without our PAM lines, every line ending in a newline.
 fn without_our_line(text: &str) -> String {
     text.lines()
-        .filter(|l| l.trim() != PAM_LINE && l.trim() != PAM_REFUSED_LINE)
+        .filter(|l| !is_ours(l.trim()))
         .flat_map(|l| [l, "\n"])
         .collect()
+}
+
+/// Whether a trimmed line is one we wrote, in this or an earlier version.
+fn is_ours(line: &str) -> bool {
+    line == PAM_LINE || line == PAM_LINE_WITHOUT_QUIET || line == PAM_REFUSED_LINE
 }

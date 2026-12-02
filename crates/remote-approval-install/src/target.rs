@@ -9,7 +9,7 @@ use machine_config::TargetConfig;
 use crate::seat::GENERATED;
 use crate::{Paths, put, remove, run};
 
-pub use crate::pam::{PAM_LINE, PAM_REFUSED_LINE};
+pub use crate::pam::{PAM_LINE, PAM_LINE_WITHOUT_QUIET, PAM_REFUSED_LINE};
 pub use crate::skills::SKILL_MARK;
 
 const RULE: &[u8] = include_bytes!("../../../polkit/90-remote-approval.rules");
