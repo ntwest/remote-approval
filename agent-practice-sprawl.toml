@@ -267,8 +267,8 @@ exceptions = []
 [[module]]
 name = "seat-agent-proxy-conn"
 paths = ["crates/seat-agent-proxy/src/conn/**"]
-budget_lines = 1036
-reason = "Split from seat-agent-proxy-src on 2026-12-01 by file globs; budgets share its 3772 lines in proportion to size."
+budget_lines = 1100
+reason = "Split from seat-agent-proxy-src on 2026-12-01 by file globs. Raised 2026-12-02 with the owner's agreement: routes a local login to the relay."
 owns = "Runs one agent connection: reads each message, applies the request checks in order, waits on the card and the key, and writes the only reply."
 capabilities = []
 may_import = ["agent-wire-src", "card-client-src", "classify-src", "fido-src", "machine-config-src", "seat-agent-proxy-card", "seat-agent-proxy-context", "seat-agent-proxy-key", "seat-agent-proxy-relay", "seat-agent-proxy-service"]
@@ -293,8 +293,8 @@ exceptions = []
 [[module]]
 name = "seat-agent-proxy-context"
 paths = ["crates/seat-agent-proxy/src/binds.rs", "crates/seat-agent-proxy/src/local.rs", "crates/seat-agent-proxy/src/lock.rs", "crates/seat-agent-proxy/src/queue.rs"]
-budget_lines = 416
-reason = "Split from seat-agent-proxy-src on 2026-12-01 by file globs; budgets share its 3772 lines in proportion to size."
+budget_lines = 700
+reason = "Split from seat-agent-proxy-src on 2026-12-01 by file globs. Raised 2026-12-02 with the owner's agreement: reads ssh -F files to verify herdr's connections; keeps each connection's binds for the relay."
 owns = "Knows what surrounds a request: who the local caller is, the connection's verified host binds, whether the seat is locked, and the auth turn."
 capabilities = ["subprocess"]
 may_import = ["card-client-src", "classify-src", "host-lock-src", "seat-agent-proxy-card"]
