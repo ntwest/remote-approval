@@ -1,6 +1,8 @@
 //! The local socket's caller: the seat's own ssh, told apart from anything else by its
 //! `/proc/<pid>` entries, and the host its command line names.
 
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
@@ -11,7 +13,8 @@ const TAKES_ARGUMENT: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 
 /// `-o` options that make ssh load a library or run a program which could talk to the key, or
 /// name a different host than the one on the command line. ssh compares them without case.
-/// `-I` sets `PKCS11Provider`, and `-F` names a config file that may set any of them.
+/// `-I` sets `PKCS11Provider`. `-F` names a config file that may set any of them: the file is
+/// read, and only a plain one passes (see [`plain_config`]).
 /// `HostName` and `CanonicalizeHostname` in `~/.ssh/config` stay outside this check: the command
 /// line is what this reads.
 const OVERRIDES: [&str; 5] = [
@@ -28,9 +31,9 @@ pub struct Caller {
     pub pid: i32,
     /// Its start time, which tells it apart from a later process with its pid.
     pub start: u64,
-    /// Whether it is the configured ssh, of this user, with none of [`OVERRIDES`] and no `-F`
-    /// on its command line, no `LD_` loader variable in its environment, and still the same
-    /// process once all of that was read.
+    /// Whether it is the configured ssh, of this user, with none of [`OVERRIDES`] on its command
+    /// line, every `-F` file plain (see [`plain_config`]), no `LD_` loader variable in its
+    /// environment, and still the same process once all of that was read.
     pub verified: bool,
     /// The host its command line names, for a plain `publickey` login, which names none.
     pub destination: Option<String>,
@@ -72,11 +75,16 @@ pub(crate) fn caller(stream: &UnixStream, ssh_exe: &Path) -> Caller {
     // The loader reads these before ssh runs; an unreadable environment counts as one.
     let loader_free = std::fs::read(format!("/proc/{}/environ", c.pid))
         .is_ok_and(|env| !env.split(|&b| b == 0).any(|v| v.starts_with(b"LD_")));
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let configs_plain = line
+        .configs
+        .iter()
+        .all(|f| plain_config(Path::new(f), cred.uid.as_raw(), home.as_deref()));
     // A pid taken over by another process meanwhile: what was read belongs to neither.
     if stat(c.pid).map(|(_, s)| s) != Some(start) {
         return c;
     }
-    c.verified = is_ssh && loader_free && !line.overridden;
+    c.verified = is_ssh && loader_free && !line.overridden && configs_plain;
     c.destination = line.host;
     c.command = command_line(&cmdline);
     c
@@ -104,6 +112,8 @@ fn command_line(cmdline: &[u8]) -> Option<String> {
 struct SshLine {
     host: Option<String>,
     overridden: bool,
+    /// Each `-F` file, as written.
+    configs: Vec<String>,
 }
 
 /// Reads ssh's arguments as ssh does: options before and after the destination, up to the
@@ -136,8 +146,11 @@ fn parse(args: &[String]) -> SshLine {
             } else {
                 rest
             };
-            // `-I` is PKCS11Provider's own flag; `-F` names a config file that may set any.
-            line.overridden |= matches!(flag, 'I' | 'F') || (flag == 'o' && overrides(value));
+            // `-I` is PKCS11Provider's own flag; a `-F` file is read before it counts.
+            line.overridden |= flag == 'I' || (flag == 'o' && overrides(value));
+            if flag == 'F' {
+                line.configs.push(value.to_owned());
+            }
             break;
         }
     }
@@ -153,6 +166,84 @@ fn overrides(value: &str) -> bool {
         .unwrap_or_default()
         .trim_matches('"');
     OVERRIDES.iter().any(|o| name.eq_ignore_ascii_case(o))
+}
+
+/// The largest `-F` file read; a bigger one is not plain.
+const CONFIG_MAX_BYTES: u64 = 64 * 1024;
+
+/// Keywords a plain `-F` file may set, besides `Host` and the two `Include`s: none of them can
+/// load code, run a program, name another host or another key, or weaken host key checks.
+const PLAIN_KEYWORDS: [&str; 9] = [
+    "ServerAliveInterval",
+    "ServerAliveCountMax",
+    "ConnectTimeout",
+    "ConnectionAttempts",
+    "TCPKeepAlive",
+    "BatchMode",
+    "Compression",
+    "LogLevel",
+    "NumberOfPasswordPrompts",
+];
+
+/// Whether `-F` file `path` is plain: `none`, or an absolute, regular file, not a link, owned by
+/// `uid` in a folder owned by `uid`, neither writable by anyone else, whose text passes
+/// [`plain_config_text`]. Herdr's remote connections write such a file.
+fn plain_config(path: &Path, uid: u32, home: Option<&Path>) -> bool {
+    if path == Path::new("none") {
+        return true;
+    }
+    let private = |m: &std::fs::Metadata| m.uid() == uid && m.mode() & 0o022 == 0;
+    let folder_ok = path
+        .parent()
+        .and_then(|p| std::fs::symlink_metadata(p).ok())
+        .is_some_and(|m| m.is_dir() && private(&m));
+    let file_ok = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && private(&m));
+    if !path.is_absolute() || !folder_ok || !file_ok {
+        return false;
+    }
+    let mut text = String::new();
+    let read = std::fs::File::open(path).is_ok_and(|f| {
+        f.metadata().is_ok_and(|m| m.is_file() && private(&m))
+            && f.take(CONFIG_MAX_BYTES + 1)
+                .read_to_string(&mut text)
+                .is_ok()
+    });
+    read && text.len() as u64 <= CONFIG_MAX_BYTES && plain_config_text(&text, home)
+}
+
+/// Whether config text sets only [`PLAIN_KEYWORDS`] with one plain word each, `Host` lines, and
+/// `Include`s of the user's own config and the system one, which ssh would read anyway.
+fn plain_config_text(text: &str, home: Option<&Path>) -> bool {
+    let own = home.map(|h| h.join(".ssh/config"));
+    text.lines().all(|raw| {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with('#') {
+            return true;
+        }
+        let (keyword, rest) = l
+            .split_once(|c: char| c.is_whitespace() || c == '=')
+            .unwrap_or((l, ""));
+        let value = rest
+            .trim_start_matches(|c: char| c.is_whitespace() || c == '=')
+            .trim_end();
+        if keyword.eq_ignore_ascii_case("Host") {
+            return !value.is_empty() && !value.contains('#');
+        }
+        if keyword.eq_ignore_ascii_case("Include") {
+            let path = value
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(value);
+            return path == "~/.ssh/config"
+                || path == "/etc/ssh/ssh_config"
+                || own.as_deref().is_some_and(|o| Path::new(path) == o);
+        }
+        PLAIN_KEYWORDS
+            .iter()
+            .any(|k| keyword.eq_ignore_ascii_case(k))
+            && !value.is_empty()
+            && value.chars().all(|c| c.is_ascii_alphanumeric())
+    })
 }
 
 /// The host in ssh's destination: `[user@]host` or `ssh://[user@]host[:port]`.
@@ -171,7 +262,84 @@ fn host_of(destination: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{SshLine, command_line, host_of, parse};
+    use super::{SshLine, command_line, host_of, parse, plain_config, plain_config_text};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    const HERDR: &str = "Include \"/home/u/.ssh/config\"\nInclude \"/etc/ssh/ssh_config\"\nHost *\n  ServerAliveInterval 15\n  ServerAliveCountMax 4\n";
+
+    fn plain(text: &str) -> bool {
+        plain_config_text(text, Some(Path::new("/home/u")))
+    }
+
+    #[test]
+    fn herdrs_config_is_plain() {
+        assert!(plain(HERDR));
+        assert!(plain(
+            "# c\n\nInclude ~/.ssh/config\nBatchMode=yes\nhost a b\n"
+        ));
+    }
+
+    #[test]
+    fn a_config_that_can_run_or_load_code_or_move_the_login_is_not_plain() {
+        for text in [
+            "ProxyCommand nc %h %p",
+            "Host *\n  ProxyJump b",
+            "Match exec true",
+            "PKCS11Provider /x.so",
+            "SecurityKeyProvider /x.so",
+            "HostName other",
+            "IdentityAgent /tmp/a",
+            "IdentityFile /tmp/k",
+            "LocalCommand x",
+            "Include /tmp/other.conf",
+            "Include \"/home/u/.ssh/config\" /tmp/x",
+            "Include /home/other/.ssh/config",
+            "StrictHostKeyChecking no",
+            "ServerAliveInterval 15 x",
+            "ServerAliveInterval $(x)",
+            "ServerAliveInterval",
+            "Host",
+        ] {
+            assert!(!plain(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_config_file_passes_only_when_private_to_its_owner() {
+        let uid = rustix::process::getuid().as_raw();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.path().join("config");
+        std::fs::write(&file, HERDR.replace("/home/u", "/h")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(plain_config(&file, uid, Some(Path::new("/h"))));
+        assert!(!plain_config(&file, uid + 1, Some(Path::new("/h"))));
+        assert!(plain_config(Path::new("none"), uid, None));
+        assert!(!plain_config(
+            Path::new("config"),
+            uid,
+            Some(Path::new("/h"))
+        ));
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(!plain_config(&link, uid, Some(Path::new("/h"))));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o620)).unwrap();
+        assert!(!plain_config(&file, uid, Some(Path::new("/h"))));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(!plain_config(&file, uid, Some(Path::new("/h"))));
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(&file, "a".repeat(70 * 1024)).unwrap();
+        assert!(!plain_config(&file, uid, Some(Path::new("/h"))));
+    }
+
+    #[test]
+    fn every_f_file_is_collected_and_none_overrides_by_itself() {
+        let l = line(&["-F", "/a", "-CvF/b", "h"]);
+        assert_eq!(l.configs, ["/a", "/b"]);
+        assert!(!l.overridden);
+    }
 
     #[test]
     fn the_command_line_keeps_empty_arguments_and_drops_only_the_trailing_one() {
@@ -227,9 +395,6 @@ mod tests {
             &["-Cvo", "SecurityKeyProvider=x", "h"],
             &["-Ix.so", "h"],
             &["h", "-o", "ProxyCommand=x"],
-            &["-F", "evil.conf", "h"],
-            &["-Fevil.conf", "h"],
-            &["-CvF", "evil.conf", "h"],
             &["-o", "HostName=other", "h"],
             &["-oHostName=elsewhere", "h"],
             &["-o", "CanonicalizeHostname=yes", "h"],

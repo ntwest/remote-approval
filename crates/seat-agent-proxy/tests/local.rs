@@ -464,6 +464,38 @@ fn non_ssh_caller_unverified_and_pin_key_refused() {
     );
 }
 
+fn ssh_with_a_plain_config_file_verified() {
+    use std::os::unix::fs::PermissionsExt;
+    // The file herdr's remote connections pass with `-F`.
+    let dir = tempfile::tempdir().expect("dir");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("mode");
+    let home = std::env::var("HOME").expect("HOME");
+    let file = dir.path().join("config");
+    std::fs::write(
+        &file,
+        format!(
+            "Include \"{home}/.ssh/config\"\nInclude \"/etc/ssh/ssh_config\"\nHost *\n  ServerAliveInterval 15\n  ServerAliveCountMax 4\n"
+        ),
+    )
+    .expect("write");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    let path = file.to_str().expect("utf-8");
+    let r = rig(&this_exe());
+    let p = peer(&r, &["-F", path, "laptop"]);
+    let reply = send(&p, &plain_login(&r.touch, "ntw"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed");
+    let card = first_card(&r);
+    assert_eq!(card["subtitle"], "asked by this seat's ssh", "{card}");
+    // One line more and the same file is not plain.
+    let mut text = std::fs::read_to_string(&file).expect("read");
+    text.push_str("  ProxyCommand nc %h %p\n");
+    std::fs::write(&file, text).expect("write");
+    let p = peer(&r, &["-F", path, "laptop"]);
+    let refusals = log_count("unverified caller");
+    assert_eq!(send(&p, &plain_login(&r.pin, "ntw")), vec![wire::FAILURE]);
+    assert_eq!(log_count("unverified caller"), refusals + 1);
+}
+
 fn ssh_with_security_key_provider_override_unverified() {
     let spellings: [&[&str]; 14] = [
         &["-oSecurityKeyProvider=/tmp/evil.so", "laptop"],
@@ -644,7 +676,7 @@ fn main() {
         relay(&socket);
         return;
     }
-    let tests: [(&str, fn()); 15] = [
+    let tests: [(&str, fn()); 16] = [
         (
             "caller_command_line_with_control_chars_is_escaped",
             caller_command_line_with_control_chars_is_escaped,
@@ -666,6 +698,10 @@ fn main() {
             two_local_logins_queue_not_refused,
         ),
         ("verified_ssh_caller", verified_ssh_caller),
+        (
+            "ssh_with_a_plain_config_file_verified",
+            ssh_with_a_plain_config_file_verified,
+        ),
         (
             "non_ssh_caller_unverified_and_pin_key_refused",
             non_ssh_caller_unverified_and_pin_key_refused,

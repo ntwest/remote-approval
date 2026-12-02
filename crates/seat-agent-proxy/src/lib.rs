@@ -7,7 +7,7 @@
 //! socket serves the seat's own ssh (see [`serve_local`]): it lists only login keys, refuses
 //! approvals, and takes a plain `publickey` login's destination from its caller's command line,
 //! through the seat config's `[[host]]` aliases. A caller that is not the configured ssh, or an
-//! ssh told to load a key provider, run a proxy command or read another config file, or started
+//! ssh told to load a key provider, run a proxy command or read a config file that is not plain, or started
 //! with a loader variable, is shown as unverified, and its requests for a PIN key are refused.
 //!
 //! A sign request goes, in order: the request's own checks; the allowed check, where the key
