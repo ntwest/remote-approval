@@ -6,7 +6,7 @@ start
 :start a 25 s watchdog and a pidfd watch on the requester;
 if (exactly one live request record for this user?) then (yes)
 else (none, two, or another user's)
-  :step aside: "no request record" or "ambiguous request";
+  :step aside: "no request record" or\n"ambiguous request: N live records: uid= pid= age= comm=";
   stop
 endif
 if (a live choice for this Herdr pane?) then (yes)

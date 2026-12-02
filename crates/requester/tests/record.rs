@@ -1,6 +1,8 @@
 mod support;
 
-use requester::{Match, Record, consume, find_for_user_at, write_record};
+use requester::{
+    Competitor, Match, Record, consume, describe_competitors, find_for_user_at, write_record,
+};
 use support::fake_proc;
 
 const NOW: u64 = 1_800_000_000;
@@ -14,6 +16,15 @@ fn record(uid: u32, pid: u32, start: u64, written: u64) -> Record {
         program: "/usr/bin/true".to_owned(),
         command_line: "/usr/bin/true APPROVE-1".to_owned(),
         written_unix: written,
+    }
+}
+
+fn competitor(uid: u32, pid: u32, age: u64, comm: &str) -> Competitor {
+    Competitor {
+        uid,
+        subject_pid: pid,
+        age_secs: age,
+        comm: Some(comm.to_owned()),
     }
 }
 
@@ -57,7 +68,10 @@ fn two_live_records_for_same_user_are_ambiguous() {
     write_record(&d.spool, &record(1000, 43, 778, NOW - 2)).expect("writes");
     assert_eq!(
         find_for_user_at(&d.spool, &d.proc_root, 1000, NOW),
-        Match::Ambiguous
+        Match::Ambiguous(vec![
+            competitor(1000, 42, 1, "bash"),
+            competitor(1000, 43, 2, "bash"),
+        ])
     );
 }
 
@@ -90,7 +104,7 @@ fn other_users_record_alone_steps_aside() {
     write_record(&d.spool, &record(1001, 42, 777, NOW - 1)).expect("writes");
     assert_eq!(
         find_for_user_at(&d.spool, &d.proc_root, 1000, NOW),
-        Match::Ambiguous
+        Match::Ambiguous(vec![competitor(1001, 42, 1, "bash")])
     );
 }
 
@@ -106,12 +120,58 @@ fn consume_removes_the_file() {
 fn live_record_of_another_user_makes_it_ambiguous() {
     let d = dirs();
     fake_proc(&d.proc_root, 42, "bash", 1, 777);
-    fake_proc(&d.proc_root, 43, "bash", 1, 778);
+    fake_proc(&d.proc_root, 43, "sudo", 1, 778);
     write_record(&d.spool, &record(1000, 42, 777, NOW - 1)).expect("writes");
-    write_record(&d.spool, &record(1001, 43, 778, NOW - 1)).expect("writes");
+    write_record(&d.spool, &record(1001, 43, 778, NOW - 7)).expect("writes");
     assert_eq!(
         find_for_user_at(&d.spool, &d.proc_root, 1000, NOW),
-        Match::Ambiguous
+        Match::Ambiguous(vec![
+            competitor(1000, 42, 1, "bash"),
+            competitor(1001, 43, 7, "sudo"),
+        ])
+    );
+}
+
+#[test]
+fn unreadable_comm_is_none() {
+    let d = dirs();
+    fake_proc(&d.proc_root, 42, "bash", 1, 777);
+    fake_proc(&d.proc_root, 43, "bash", 1, 778);
+    std::fs::remove_file(d.proc_root.join("43").join("comm")).expect("rm comm");
+    write_record(&d.spool, &record(1000, 42, 777, NOW)).expect("writes");
+    write_record(&d.spool, &record(1000, 43, 778, NOW)).expect("writes");
+    let Match::Ambiguous(c) = find_for_user_at(&d.spool, &d.proc_root, 1000, NOW) else {
+        panic!("expected ambiguous");
+    };
+    assert_eq!(c[1].comm, None);
+}
+
+#[test]
+fn description_is_one_bounded_sanitized_line() {
+    let many: Vec<Competitor> = (0..6)
+        .map(|i| Competitor {
+            uid: 1000,
+            subject_pid: 40 + i,
+            age_secs: 3,
+            comm: Some("a\nb\x1b[31mverylongcommandname".to_owned()),
+        })
+        .collect();
+    let line = describe_competitors(&many);
+    assert!(line.starts_with(
+        "6 live records: uid=1000 pid=40 age=3s comm=a?b?[31mverylong; uid=1000 pid=41"
+    ));
+    assert!(line.ends_with("; +2 more"), "{line}");
+    assert_eq!(line.matches("pid=").count(), 4);
+    assert!(!line.chars().any(char::is_control), "{line:?}");
+    let none = Competitor {
+        uid: 1,
+        subject_pid: 2,
+        age_secs: 0,
+        comm: None,
+    };
+    assert_eq!(
+        describe_competitors(&[none]),
+        "1 live records: uid=1 pid=2 age=0s comm=?"
     );
 }
 

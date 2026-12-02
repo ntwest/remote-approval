@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use approval_msg::Challenge;
 use race::{Contender, Finish, race};
-use requester::{Match, consume, find_for_user_at, reported_chain};
+use requester::{Match, consume, describe_competitors, find_for_user_at, reported_chain};
 use seat_choice::ChoiceStore;
 use seat_locator::{Requester, locate};
 use sha2::{Digest, Sha256};
@@ -118,7 +118,11 @@ fn approve(
     let (record, path) = match find_for_user_at(&cfg.spool, &cfg.proc_root, uid, now) {
         Match::One(r, p) => (r, p),
         Match::None => return Err("no request record".into()),
-        Match::Ambiguous => return Err("ambiguous request".into()),
+        Match::Ambiguous(competitors) => {
+            return Err(
+                format!("ambiguous request: {}", describe_competitors(&competitors)).into(),
+            );
+        }
     };
     watch(record.subject_pid);
     log(&format!(

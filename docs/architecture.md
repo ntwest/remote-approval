@@ -308,7 +308,7 @@ No database. Files and sockets only.
 
 **Challenge.** Not stored as a row. `approve-pam` holds the issued bytes for the run. The request record that was hashed is removed after a successful verify when `consume` can unlink it. A record that cannot be removed expires with the 25-second window. The spool keeps at most 256 records.
 
-**Request record.** JSON at `/run/remote-approval/requests/<uid>-<subject_pid>-<subject_start>.json`. Fields: `action_id`, `subject_pid`, `subject_start`, `uid`, `program`, `command_line`, `written_unix`. Written by rename so a reader never sees half a file. Two live records for the user, or a live record of another user, are ambiguous and `approve-pam` steps aside. Detail: [`crates/requester/src/record.rs`](../crates/requester/src/record.rs).
+**Request record.** JSON at `/run/remote-approval/requests/<uid>-<subject_pid>-<subject_start>.json`. Fields: `action_id`, `subject_pid`, `subject_start`, `uid`, `program`, `command_line`, `written_unix`. Written by rename so a reader never sees half a file. Two live records for the user, or a live record of another user, are ambiguous and `approve-pam` steps aside, logging `ambiguous request: N live records: uid=U pid=P age=Ns comm=C; …` (at most four listed, then `+K more`; `comm` is cut to 16 printable ASCII characters). Detail: [`crates/requester/src/record.rs`](../crates/requester/src/record.rs).
 
 **Trust list and seats.** Generated from `/etc/remote-approval/target.toml` into `/etc/remote-approval/trusted` and `/etc/remote-approval/seats`. Root owns them. Example: [`examples/target.toml`](../examples/target.toml).
 

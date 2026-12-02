@@ -27,7 +27,60 @@ pub struct Record {
 pub enum Match {
     One(Record, PathBuf),
     None,
-    Ambiguous,
+    /// More than one live record, or a live record of another user. Holds every live record
+    /// found, ordered by uid then pid, so the caller can say what collided.
+    Ambiguous(Vec<Competitor>),
+}
+
+/// A live record that took part in an ambiguous answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Competitor {
+    pub uid: u32,
+    pub subject_pid: u32,
+    /// Seconds between the record being written and the lookup.
+    pub age_secs: u64,
+    /// The subject's `comm`, read from the proc root; `None` when it cannot be read.
+    pub comm: Option<String>,
+}
+
+/// Most competitors [`describe_competitors`] lists.
+const MAX_LISTED: usize = 4;
+
+/// Most characters of a `comm` kept (the kernel's own limit is 15).
+const MAX_COMM_CHARS: usize = 16;
+
+/// One bounded line naming the competitors, safe for the journal: at most four are listed,
+/// then a count of the rest, and a `comm` is cut short and stripped of anything but printable
+/// ASCII, which becomes `?`.
+#[must_use]
+pub fn describe_competitors(competitors: &[Competitor]) -> String {
+    let listed = competitors
+        .iter()
+        .take(MAX_LISTED)
+        .map(|c| {
+            let comm: String = c.comm.as_deref().map_or_else(
+                || "?".to_owned(),
+                |name| {
+                    name.chars()
+                        .take(MAX_COMM_CHARS)
+                        .map(|ch| if ch.is_ascii_graphic() { ch } else { '?' })
+                        .collect()
+                },
+            );
+            format!(
+                "uid={} pid={} age={}s comm={comm}",
+                c.uid, c.subject_pid, c.age_secs
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let more = competitors.len().saturating_sub(MAX_LISTED);
+    let tail = if more > 0 {
+        format!("; +{more} more")
+    } else {
+        String::new()
+    };
+    format!("{} live records: {listed}{tail}", competitors.len())
 }
 
 /// Writes `r` as `<uid>-<subject_pid>-<subject_start>.json`, through a temporary name and a
@@ -53,12 +106,13 @@ pub fn write_record(spool: &Path, r: &Record) -> io::Result<PathBuf> {
 ///
 /// A live record of any other user also makes the answer [`Match::Ambiguous`]: PAM's user is
 /// not always the requester, and the rule cannot tell which request PAM is authenticating.
+/// The ambiguous answer lists every live record, so the scan reads the whole spool.
 #[must_use]
 pub fn find_for_user_at(spool: &Path, proc_root: &Path, uid: u32, now_unix: u64) -> Match {
     let Ok(entries) = fs::read_dir(spool) else {
         return Match::None;
     };
-    let mut found: Option<(Record, PathBuf)> = None;
+    let mut live: Vec<(Record, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().is_none_or(|e| e != "json") {
@@ -76,12 +130,27 @@ pub fn find_for_user_at(spool: &Path, proc_root: &Path, uid: u32, now_unix: u64)
         if !fresh || !alive {
             continue;
         }
-        if found.is_some() || r.uid != uid {
-            return Match::Ambiguous;
-        }
-        found = Some((r, path));
+        live.push((r, path));
     }
-    found.map_or(Match::None, |(r, p)| Match::One(r, p))
+    if live.is_empty() {
+        return Match::None;
+    }
+    if live.len() == 1 && live[0].0.uid == uid {
+        return live.pop().map_or(Match::None, |(r, p)| Match::One(r, p));
+    }
+    let mut competitors: Vec<Competitor> = live
+        .iter()
+        .map(|(r, _)| Competitor {
+            uid: r.uid,
+            subject_pid: r.subject_pid,
+            age_secs: now_unix.saturating_sub(r.written_unix),
+            comm: fs::read_to_string(proc_root.join(r.subject_pid.to_string()).join("comm"))
+                .ok()
+                .map(|c| c.trim_end().to_owned()),
+        })
+        .collect();
+    competitors.sort_by_key(|c| (c.uid, c.subject_pid));
+    Match::Ambiguous(competitors)
 }
 
 /// Removes records older than [`RECORD_WINDOW_SECS`], then the oldest beyond

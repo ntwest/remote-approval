@@ -282,7 +282,10 @@ fn ambiguous_records_step_aside() {
     let e = env(&k, Some("laptop"), 2, Mode::Keys(vec![agent_k]), SEAT_IP);
     let (ok, lines) = go(&e);
     assert!(!ok);
-    assert!(logged(&lines, "ambiguous request"), "{lines:?}");
+    assert!(
+        logged(&lines, "ambiguous request: 2 live records: uid="),
+        "{lines:?}"
+    );
 }
 
 #[test]
