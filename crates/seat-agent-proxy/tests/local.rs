@@ -85,6 +85,10 @@ enum Answer {
     Sign,
     Refuse,
     Never,
+    /// Refuses a session-bind.
+    FailBind,
+    /// Closes the connection on the first message.
+    Hangup,
 }
 
 /// A seat connected to this one, and when and how it answers.
@@ -116,6 +120,8 @@ fn shut(stream: &UnixStream) -> bool {
 #[derive(Default)]
 struct FakeSeats {
     choice: Option<&'static str>,
+    /// Why the caller cannot be placed, when it cannot.
+    choice_error: Option<&'static str>,
     connected: Vec<FakeSeat>,
     heard: Heard,
     /// The auth turn's gate, once the test has a rig; asking it when a seat is connected to
@@ -148,8 +154,16 @@ impl FakeSeats {
                     return;
                 };
                 note(&msg);
+                if answer == Answer::Hangup {
+                    return;
+                }
                 if msg[0] == wire::EXTENSION {
-                    let _ = wire::write_message(&theirs, &[wire::SUCCESS]);
+                    let ok = if answer == Answer::FailBind {
+                        wire::FAILURE
+                    } else {
+                        wire::SUCCESS
+                    };
+                    let _ = wire::write_message(&theirs, &[ok]);
                     continue;
                 }
                 // Waits for the answer's time, or for the relay to shut the connection.
@@ -188,8 +202,11 @@ impl FakeSeats {
 }
 
 impl RelaySeats for FakeSeats {
-    fn chosen(&self, _: &Caller) -> Option<String> {
-        self.choice.map(str::to_owned)
+    fn chosen(&self, _: &Caller) -> Result<Option<String>, String> {
+        match self.choice_error {
+            Some(why) => Err(why.to_owned()),
+            None => Ok(self.choice.map(str::to_owned)),
+        }
     }
 
     fn connect(&self, seat: &str) -> Option<UnixStream> {
@@ -873,9 +890,13 @@ fn seat(name: &'static str, answer: Answer, delay: Duration) -> FakeSeat {
 }
 
 fn relay_rig(seats: &Arc<FakeSeats>, locked: bool) -> Rig {
+    relay_rig_with(seats, locked, Limits::default())
+}
+
+fn relay_rig_with(seats: &Arc<FakeSeats>, locked: bool, limits: Limits) -> Rig {
     build(
         &this_exe(),
-        Limits::default(),
+        limits,
         Duration::from_millis(50),
         Seat {
             relay: Some(Arc::clone(seats) as Arc<dyn RelaySeats>),
@@ -1094,6 +1115,197 @@ fn an_unverified_caller_is_not_relayed() {
     assert!(seats.heard_by("legion").is_empty(), "legion heard nothing");
 }
 
+/// A bind message for `host`'s session `sid`, as the caller sends it.
+fn bind_msg(host: &ed25519_dalek::SigningKey, sid: &[u8], forwarding: bool) -> Vec<u8> {
+    let mut bind = vec![wire::EXTENSION];
+    bind.extend(session_bind_with(host, sid, sid, forwarding));
+    bind
+}
+
+/// Waits until `cond` holds, or fails the test.
+fn wait_for(what: &str, cond: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(8);
+    while !cond() {
+        assert!(Instant::now() < until, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn has_closed(seats: &FakeSeats, seat: &str) -> bool {
+    seats.heard_by(seat).iter().any(|m| m == CLOSED)
+}
+
+fn one_seat(answer: Answer, delay: Duration) -> Arc<FakeSeats> {
+    Arc::new(FakeSeats {
+        connected: vec![seat("legion", answer, delay)],
+        ..FakeSeats::default()
+    })
+}
+
+fn two_distinct_binds_arrive_in_order_before_the_sign_request() {
+    let seats = one_seat(Answer::Sign, Duration::ZERO);
+    let r = relay_rig(&seats, true);
+    let p = peer(&r, &["laptop"]);
+    let (hop, dest) = (host(3), host(2));
+    name_host(&r, "laptop", &dest);
+    let (first, second) = (
+        bind_msg(&hop, b"sid1", true),
+        bind_msg(&dest, b"sid2", false),
+    );
+    assert_eq!(send(&p, &first), vec![wire::SUCCESS]);
+    assert_eq!(send(&p, &second), vec![wire::SUCCESS]);
+    let data = userauth(b"sid2", "ntw", SK, &blob(&r.touch), Some(&host_blob(&dest)));
+    let sign = sign_request(&r.touch, &data);
+    assert_eq!(send(&p, &sign), signed_by("legion"));
+    assert_eq!(seats.heard_by("legion")[..3], [first, second, sign]);
+}
+
+fn a_repeated_bind_is_sent_once() {
+    let seats = one_seat(Answer::Sign, Duration::ZERO);
+    let r = relay_rig(&seats, true);
+    let p = peer(&r, &["laptop"]);
+    let (hop, dest) = (host(3), host(2));
+    name_host(&r, "laptop", &dest);
+    let (first, last) = (
+        bind_msg(&hop, b"sid1", true),
+        bind_msg(&dest, b"sid2", false),
+    );
+    assert_eq!(send(&p, &first), vec![wire::SUCCESS]);
+    assert_eq!(send(&p, &first), vec![wire::SUCCESS], "a held bind again");
+    assert_eq!(send(&p, &last), vec![wire::SUCCESS]);
+    let data = userauth(b"sid2", "ntw", SK, &blob(&r.touch), Some(&host_blob(&dest)));
+    let sign = sign_request(&r.touch, &data);
+    assert_eq!(send(&p, &sign), signed_by("legion"));
+    assert_eq!(seats.heard_by("legion")[..3], [first, last, sign]);
+}
+
+fn a_failed_bind_means_nothing_is_relayed() {
+    let seats = one_seat(Answer::Sign, Duration::ZERO);
+    let r = relay_rig(&seats, true);
+    let p = peer(&r, &["laptop"]);
+    let dest = host(2);
+    name_host(&r, "laptop", &dest);
+    // Signed over something other than its session id.
+    let mut bad = vec![wire::EXTENSION];
+    bad.extend(session_bind_with(&dest, b"sid", b"other", false));
+    assert_eq!(send(&p, &bad), vec![wire::FAILURE]);
+    let data = userauth(b"sid", "ntw", SK, &blob(&r.touch), Some(&host_blob(&dest)));
+    assert_eq!(
+        send(&p, &sign_request(&r.touch, &data)),
+        vec![wire::FAILURE]
+    );
+    assert!(seats.heard_by("legion").is_empty(), "nothing was relayed");
+    assert_nothing_local(&r);
+}
+
+fn a_local_ssh_that_goes_away_withdraws_the_relay() {
+    let seats = one_seat(Answer::Never, Duration::ZERO);
+    let r = relay_rig(&seats, true);
+    let mut p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    let withdrawn = log_count("relay withdrawn");
+    wire::write_message(&p.conn, &login.sign).expect("write");
+    wait_for("the seat to be asked", || {
+        seats.heard_by("legion").len() >= 2
+    });
+    p.child.kill().expect("kill");
+    wait_for("the seat's connection to be shut", || {
+        has_closed(&seats, "legion")
+    });
+    assert_eq!(log_count("relay withdrawn"), withdrawn + 1);
+}
+
+fn no_answer_by_the_deadline_fails_and_shuts_every_seat() {
+    let seats = Arc::new(FakeSeats {
+        connected: vec![
+            seat("legion", Answer::Never, Duration::ZERO),
+            seat("asus", Answer::Never, Duration::ZERO),
+        ],
+        ..FakeSeats::default()
+    });
+    // A card that waits no time, so the deadline is the five seconds of grace.
+    let limits = Limits {
+        card_secs: 0,
+        ..Limits::default()
+    };
+    let r = relay_rig_with(&seats, true, limits);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    let started = Instant::now();
+    assert_eq!(send(&p, &login.sign), vec![wire::FAILURE]);
+    assert!(
+        started.elapsed() >= Duration::from_secs(4),
+        "waited for the grace"
+    );
+    wait_for("both seats to be shut", || {
+        has_closed(&seats, "legion") && has_closed(&seats, "asus")
+    });
+    assert_nothing_local(&r);
+}
+
+fn every_seat_dropping_out_fails() {
+    let seats = Arc::new(FakeSeats {
+        connected: vec![
+            seat("legion", Answer::FailBind, Duration::ZERO),
+            seat("asus", Answer::Hangup, Duration::ZERO),
+        ],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, true);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    let none = log_count("no seat signed");
+    assert_eq!(send(&p, &login.sign), vec![wire::FAILURE]);
+    assert_eq!(log_count("no seat signed"), none + 1);
+    assert_nothing_local(&r);
+}
+
+fn the_local_cap_refuses_an_extra_relay() {
+    let seats = one_seat(Answer::Sign, Duration::from_millis(1500));
+    let limits = Limits {
+        local_total: 1,
+        ..Limits::default()
+    };
+    let r = relay_rig_with(&seats, true, limits);
+    let (first, second) = (peer(&r, &["laptop"]), peer(&r, &["laptop"]));
+    let login = hostbound_login(&r, &first);
+    let other = hostbound_login(&r, &second);
+    wire::write_message(&first.conn, &login.sign).expect("write");
+    wait_for("the first relay to ask", || {
+        seats.heard_by("legion").len() >= 2
+    });
+    let refused = log_count("refused: too many requests");
+    assert_eq!(send(&second, &other.sign), vec![wire::FAILURE]);
+    assert_eq!(log_count("refused: too many requests"), refused + 1);
+    // The first relay was not disturbed, and its place is free again afterwards.
+    let reply =
+        wire::read_message(&first.conn, Instant::now() + Duration::from_secs(10)).expect("reply");
+    assert_eq!(reply, signed_by("legion"));
+    let third = peer(&r, &["laptop"]);
+    let again = hostbound_login(&r, &third);
+    assert_eq!(send(&third, &again.sign), signed_by("legion"));
+}
+
+fn a_caller_that_cannot_be_placed_fails_with_no_local_sign() {
+    let seats = Arc::new(FakeSeats {
+        choice_error: Some("the caller's process cannot be read"),
+        connected: vec![seat("legion", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    // Unlocked, key plugged: this seat could sign, and must not.
+    let r = relay_rig(&seats, false);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    let why = log_count("refused: the caller's process cannot be read");
+    assert_eq!(send(&p, &login.sign), vec![wire::FAILURE]);
+    assert_eq!(
+        log_count("refused: the caller's process cannot be read"),
+        why + 1
+    );
+    assert_nothing_local(&r);
+    assert!(seats.heard_by("legion").is_empty(), "legion heard nothing");
+}
+
 /// Every test, named as its function is.
 fn tests() -> Vec<(&'static str, fn())> {
     macro_rules! named {
@@ -1129,6 +1341,14 @@ fn tests() -> Vec<(&'static str, fn())> {
         an_unplugged_key_with_no_connected_seat_fails_as_before,
         an_unlocked_seat_with_the_key_plugged_and_no_choice_signs_locally,
         an_unverified_caller_is_not_relayed,
+        two_distinct_binds_arrive_in_order_before_the_sign_request,
+        a_repeated_bind_is_sent_once,
+        a_failed_bind_means_nothing_is_relayed,
+        a_local_ssh_that_goes_away_withdraws_the_relay,
+        no_answer_by_the_deadline_fails_and_shuts_every_seat,
+        every_seat_dropping_out_fails,
+        the_local_cap_refuses_an_extra_relay,
+        a_caller_that_cannot_be_placed_fails_with_no_local_sign,
     ]
 }
 

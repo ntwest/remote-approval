@@ -21,6 +21,7 @@ classify = { path = "../classify" }
 rustix = { version = "1", features = ["net", "process"] }
 fido = { path = "../fido" }
 machine-config = { path = "../machine-config" }
+requester = { path = "../requester" }
 seat-choice = { path = "../seat-choice" }
 seat-locator = { path = "../seat-locator" }
 socket-resolver = { path = "../socket-resolver" }

@@ -235,7 +235,7 @@ capabilities = []
 may_import = ["approval-msg-src"]
 public = ["crates/requester/src/lib.rs"]
 external = ["serde", "serde_json"]
-consumers = ["approval-record-src", "approve-pam-src", "seat-locator-src", "socket-resolver-src"]
+consumers = ["approval-record-src", "approve-pam-src", "seat-agent-proxy-relay", "seat-locator-src", "socket-resolver-src"]
 exceptions = []
 
 [[module]]
@@ -284,7 +284,7 @@ budget_lines = 320
 reason = "Added 2026-12-02 with the plan 2026-12-02-relay-logins-to-a-remote-seat; the owner approved the module and its charter changes (\"approved\"). Size plus 15%."
 owns = "Passes a verified local caller's host-bound login to the seat the owner chose, or to every connected seat when this seat cannot sign, and returns the first answer."
 capabilities = []
-may_import = ["agent-wire-src", "host-lock-src", "seat-agent-proxy-context", "seat-choice-src", "seat-locator-src", "socket-resolver-src"]
+may_import = ["agent-wire-src", "host-lock-src", "requester-src", "seat-agent-proxy-context", "seat-choice-src", "seat-locator-src", "socket-resolver-src"]
 public = []
 external = []
 consumers = ["seat-agent-proxy-conn", "seat-agent-proxy-service"]

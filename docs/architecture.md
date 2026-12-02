@@ -257,7 +257,7 @@ A seat that cannot sign one of its own logins passes it to a seat the owner can 
 
 The relay applies only to a request on `local.sock` that passed the allowed check, from a verified caller, and that is a host-bound login (`publickey-hostbound-v00@openssh.com`) whose binds this connection verified. A remote seat refuses a plain `publickey` login on its forwarded socket, so a plain one is not relayed, and the log says why. An unverified caller is not relayed either. Anything not relayed goes on as in the previous story.
 
-Where it goes comes from the owner's `approval-seat` choices, read through `seat-locator` with a requester built from the caller's pid, as `approve-pam` builds one. Only a live choice counts here: the other sources `seat-locator` has are not used.
+Where it goes comes from the owner's `approval-seat` choices, read through `seat-locator` with a requester built from the caller's pid, as `approve-pam` builds one. Only a live choice counts here: the other sources `seat-locator` has are not used. The caller's start time under `/proc` must still match the one read when it connected. If the process cannot be read, or is another process now, the login fails with a logged reason and is not signed here instead.
 
 1. A live choice decides: the caller's herdr pane, else the choice for everything. The login goes to that seat only, even when this seat could sign. If that seat is not connected, the reply is `FAILURE`, nothing is signed here, and the log says "<seat> chosen but not connected".
 2. With no choice and an unlocked seat, the login takes the usual local path. This is the previous story, unchanged.
@@ -269,7 +269,7 @@ A connected seat is a name in `/etc/remote-approval/seats` with a live forwarded
 - `REFUSED_BY_OWNER` (byte 28) from any seat is returned as byte 28, and the other connections are shut.
 - No answer by the card's deadline plus 5 seconds is `FAILURE`. So is the local `ssh` going away, which also shuts every connection. A seat that refuses a bind or answers anything else drops out and the others keep going.
 
-This seat shows no card for a relayed login and holds no auth turn while it is relayed. It logs "relayed to <seat>" and the outcome. A choice's idle clock restarts when an approval uses it, and `approve-pam` writes that note as root. The key service runs as the user and cannot, so a relayed login does not restart it. The choice still lasts its 8 hours, or what `--for` set.
+This seat shows no card for a relayed login and holds no auth turn while it is relayed. It does hold one of the local socket's places (`local_total`, 8 by default) until the relay ends, so relays are bounded like local signs. With none free the log says "refused: too many requests" and the reply is `FAILURE`. It logs "relayed to <seat>" and the outcome. A choice's idle clock restarts when an approval uses it, and `approve-pam` writes that note as root. The key service runs as the user and cannot, so a relayed login does not restart it. The choice still lasts its 8 hours, or what `--for` set.
 
 The relay gives a process on this host no reach it lacks. Any process of the same user can already open the forwarded socket and ask the remote seat to sign. The relay is narrower: it needs a verified caller, a host-bound login and this seat's own allowed check, and the remote seat applies its own checks and shows its own card. The touch at the remote seat is still the approval. The card there names the hops. The caller's command line is not sent.
 

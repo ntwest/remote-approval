@@ -294,6 +294,14 @@ enum Look {
 /// No card, turn, pending place or key is taken here.
 fn relayed(state: &Arc<State>, r: &Relaying, look: Look) -> Option<Vec<u8>> {
     let seats = state.deps.relay.as_deref()?;
+    let asker_here = || !peer_gone(r.stream);
+    let admit = || -> Option<relay::Place<'_>> {
+        let place = Pending::take(&state.pending_local, state.limits.local_total);
+        if place.is_none() {
+            (state.deps.log)("refused: too many requests");
+        }
+        place.map(|p| Box::new(p) as relay::Place<'_>)
+    };
     let ask = relay::Ask {
         caller: r.caller,
         binds: r.binds,
@@ -301,11 +309,12 @@ fn relayed(state: &Arc<State>, r: &Relaying, look: Look) -> Option<Vec<u8>> {
         host_bound: matches!(r.request, Request::Login(_, Dest::Verified(_))),
         card_secs: r.card_secs,
         log: state.deps.log,
+        asker_here: &asker_here,
+        admit: &admit,
     };
-    let asker_here = || !peer_gone(r.stream);
     match look {
-        Look::First => relay::route(seats, &ask, state.deps.lock.locked(), &asker_here),
-        Look::NoKey => relay::route_unsignable(seats, &ask, &asker_here),
+        Look::First => relay::route(seats, &ask, state.deps.lock.locked()),
+        Look::NoKey => relay::route_unsignable(seats, &ask),
     }
 }
 

@@ -65,3 +65,45 @@ impl Binds {
             .filter(|b| b.forwarding && self.failed.is_none())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use classify::testkit::session_bind_with;
+    use ed25519_dalek::SigningKey;
+
+    use super::Binds;
+
+    fn key(n: u8) -> SigningKey {
+        SigningKey::from_bytes(&[n; 32])
+    }
+
+    fn quiet(_: &str) {}
+
+    #[test]
+    fn raw_keeps_each_kept_bind_in_order() {
+        let (hop, dest) = (
+            session_bind_with(&key(3), b"a", b"a", true),
+            session_bind_with(&key(2), b"b", b"b", false),
+        );
+        let mut binds = Binds::default();
+        assert!(binds.offer(&hop, quiet));
+        assert!(binds.offer(&dest, quiet));
+        assert_eq!(binds.raw, [hop, dest]);
+    }
+
+    #[test]
+    fn raw_skips_a_repeat_and_a_refused_bind() {
+        let hop = session_bind_with(&key(3), b"a", b"a", true);
+        let dest = session_bind_with(&key(2), b"b", b"b", false);
+        let mut binds = Binds::default();
+        assert!(binds.offer(&hop, quiet));
+        // A repeat of a held bind is answered success and takes no place.
+        assert!(binds.offer(&hop, quiet));
+        // Signed over something other than its session id.
+        assert!(!binds.offer(&session_bind_with(&key(4), b"c", b"x", true), quiet));
+        assert!(binds.offer(&dest, quiet));
+        // Nothing may bind after a login's bind.
+        assert!(!binds.offer(&session_bind_with(&key(5), b"d", b"d", true), quiet));
+        assert_eq!(binds.raw, [hop, dest]);
+    }
+}

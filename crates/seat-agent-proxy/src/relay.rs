@@ -36,9 +36,14 @@ const POLL: Duration = Duration::from_millis(100);
 
 /// Where a relayed login can go: the owner's choice, and the seats connected to this host.
 pub trait RelaySeats: Send + Sync {
-    /// The seat the owner chose for `caller`, while the choice is live. A pane's choice wins
-    /// over the choice for everything. Nothing else picks a seat here.
-    fn chosen(&self, caller: &Caller) -> Option<String>;
+    /// The seat the owner chose for `caller`, while the choice is live: `Ok(None)` for none. A
+    /// pane's choice wins over the choice for everything. Nothing else picks a seat here.
+    ///
+    /// # Errors
+    ///
+    /// Why the caller could not be placed, when its process cannot be read or is no longer the
+    /// one that connected. The login then fails; it is not signed here instead.
+    fn chosen(&self, caller: &Caller) -> Result<Option<String>, String>;
 
     /// A new connection to `seat`'s forwarded agent socket, if it is connected.
     fn connect(&self, seat: &str) -> Option<UnixStream>;
@@ -98,8 +103,15 @@ impl LiveSeats {
 }
 
 impl RelaySeats for LiveSeats {
-    fn chosen(&self, caller: &Caller) -> Option<String> {
-        let requester = Requester::read(&self.proc_root, u32::try_from(caller.pid).ok()?);
+    fn chosen(&self, caller: &Caller) -> Result<Option<String>, String> {
+        let pid = u32::try_from(caller.pid).map_err(|_| "the caller has no process id")?;
+        // A pid may have been taken over since the caller connected; its pane is then not ours.
+        if requester::start_time(&self.proc_root, pid) != Some(caller.start) {
+            return Err(
+                "the caller's process cannot be read, or is not the one that connected".to_owned(),
+            );
+        }
+        let requester = Requester::read(&self.proc_root, pid);
         // No sessions are given and the host lock is never asked for: only a choice may answer,
         // and every other source the locator has is an error or ignored here.
         let located = locate(
@@ -110,11 +122,11 @@ impl RelaySeats for LiveSeats {
             &SeatFile::read(&self.seats_file),
             &|| Lock::Unknown,
         )
-        .ok()?;
-        match located.source {
-            Source::Pane(_) | Source::All => located.seats.into_iter().next(),
+        .ok();
+        Ok(located.and_then(|l| match l.source {
+            Source::Pane(_) | Source::All => l.seats.into_iter().next(),
             Source::SshSession { .. } | Source::Desktop => None,
-        }
+        }))
     }
 
     fn connect(&self, seat: &str) -> Option<UnixStream> {
@@ -145,20 +157,23 @@ pub(crate) struct Ask<'a> {
     /// The seconds a local card would wait; a remote card gets the same, plus [`GRACE`].
     pub card_secs: u64,
     pub log: fn(&str),
+    /// False once the local ssh has gone, which withdraws the request at every seat.
+    pub asker_here: &'a dyn Fn() -> bool,
+    /// Takes one of the local socket's places for as long as the relay lasts, so relays are
+    /// bounded like local signs; `None`, logged by the taker, when none is free.
+    pub admit: &'a dyn Fn() -> Option<Place<'a>>,
 }
+
+/// A place held until dropped.
+pub(crate) type Place<'a> = Box<dyn Send + 'a>;
 
 /// The reply to `ask` when it goes to another seat; `None` when this seat handles it as usual.
 ///
 /// This is the first look, before the seat's turn, and it never touches a key. A live choice
 /// decides. With none, a locked seat goes to every connected seat; an unlocked one is left to
-/// sign here, and [`route_unsignable`] runs if its turn finds no key. `asker_here` is false once
-/// the local ssh has gone, which withdraws the request at every seat.
-pub(crate) fn route(
-    seats: &dyn RelaySeats,
-    ask: &Ask,
-    locked: bool,
-    asker_here: &dyn Fn() -> bool,
-) -> Option<Vec<u8>> {
+/// sign here, and [`route_unsignable`] runs if its turn finds no key. A relay holds a place from
+/// `ask.admit`; with none free the reply is byte 5.
+pub(crate) fn route(seats: &dyn RelaySeats, ask: &Ask, locked: bool) -> Option<Vec<u8>> {
     let log = ask.log;
     if !ask.caller.verified {
         log("not relayed: the caller is not a verified ssh");
@@ -168,15 +183,25 @@ pub(crate) fn route(
         log("not relayed: a plain publickey login, which a remote seat refuses");
         return None;
     }
-    if let Some(name) = seats.chosen(ask.caller) {
+    let chosen = match seats.chosen(ask.caller) {
+        Ok(chosen) => chosen,
+        Err(why) => {
+            log(&format!("refused: {why}"));
+            return Some(vec![wire::FAILURE]);
+        }
+    };
+    if let Some(name) = chosen {
+        let Some(_place) = (ask.admit)() else {
+            return Some(vec![wire::FAILURE]);
+        };
         let Some(stream) = seats.connect(&name) else {
             log(&format!("{name} chosen but not connected"));
             return Some(vec![wire::FAILURE]);
         };
-        return Some(relay(&[(name, stream)], ask, asker_here));
+        return Some(relay(&[(name, stream)], ask));
     }
     if locked {
-        return relay_all(seats, ask, asker_here);
+        return relay_all(seats, ask);
     }
     None
 }
@@ -184,27 +209,26 @@ pub(crate) fn route(
 /// The second look, for an unlocked seat whose turn found no plugged key holding the credential,
 /// once the turn is released and no card was shown. No choice was live at the first look, so
 /// the login goes to every connected seat. `None` leaves the failure to this seat.
-pub(crate) fn route_unsignable(
-    seats: &dyn RelaySeats,
-    ask: &Ask,
-    asker_here: &dyn Fn() -> bool,
-) -> Option<Vec<u8>> {
+pub(crate) fn route_unsignable(seats: &dyn RelaySeats, ask: &Ask) -> Option<Vec<u8>> {
     // The first look logged why a login that cannot be relayed is not.
     if ask.caller.verified && ask.host_bound {
-        relay_all(seats, ask, asker_here)
+        relay_all(seats, ask)
     } else {
         None
     }
 }
 
 /// Relays to every connected seat; `None`, logged, when there is none.
-fn relay_all(seats: &dyn RelaySeats, ask: &Ask, asker_here: &dyn Fn() -> bool) -> Option<Vec<u8>> {
+fn relay_all(seats: &dyn RelaySeats, ask: &Ask) -> Option<Vec<u8>> {
+    let Some(_place) = (ask.admit)() else {
+        return Some(vec![wire::FAILURE]);
+    };
     let all = seats.connect_all();
     if all.is_empty() {
         (ask.log)("no connected seat to relay to");
         return None;
     }
-    Some(relay(&all, ask, asker_here))
+    Some(relay(&all, ask))
 }
 
 /// How a seat's side of the conversation ended: its reply to return, or why it dropped out.
@@ -212,7 +236,7 @@ type Answer = Result<Vec<u8>, &'static str>;
 
 /// Asks every seat in `contenders`; the first signature or refusal is the reply, and anything
 /// else is byte 5.
-fn relay(contenders: &[(String, UnixStream)], ask: &Ask, asker_here: &dyn Fn() -> bool) -> Vec<u8> {
+fn relay(contenders: &[(String, UnixStream)], ask: &Ask) -> Vec<u8> {
     let log = ask.log;
     let names: Vec<&str> = contenders.iter().map(|(name, _)| name.as_str()).collect();
     log(&format!("relayed to {}", names.join(", ")));
@@ -236,7 +260,7 @@ fn relay(contenders: &[(String, UnixStream)], ask: &Ask, asker_here: &dyn Fn() -
         }
         drop(tx);
         let reply = loop {
-            if !asker_here() {
+            if !(ask.asker_here)() {
                 log("relay withdrawn: the ssh has gone");
                 break None;
             }
