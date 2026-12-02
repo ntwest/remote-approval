@@ -19,7 +19,7 @@ The context picture opens the container picture. The container picture opens the
 
 The owner sits at a seat, the machine where the security key is plugged in. A program on the target runs `pkexec`. polkit records the request and runs `approve-pam` through PAM. `approve-pam` builds one challenge, sends it over the SSH-forwarded agent socket, and accepts the action only when a trusted key signs that challenge with a touch.
 
-The seat process is `seat-agent-proxy`. It is the key service. It does not sit in front of a dedicated `ssh-agent`. It signs with `libfido2` using the handles in `seat.toml`. A card from `auth-cards` shows what is being asked. Escape refuses the request on the target, unless that cancel has fewer than 1.5 seconds left, which is treated as the deadline. A lock, an expiry, or a withdrawn asker does not refuse.
+The seat process is `seat-agent-proxy`. It is the key service. It does not sit in front of a dedicated `ssh-agent`. It signs with `libfido2` using the handles in `seat.toml`. A card from `auth-cards` shows what is being asked. Escape refuses the request on the target, unless that cancel has fewer than 1.5 seconds left, which is treated as the deadline. A lock, an expiry, or a withdrawn asker does not refuse. When the asker goes away after its card was summoned, the seat also raises a desktop notice, "Login gave up before the touch", so a late touch is not a mystery. If the key is still held by the cancelled sign, the "Security key still waiting" notice says that instead.
 
 PIN keys exist in the code. The 2026-11-22 spec said there would be none. A PIN is checked with no touch. An accepted PIN continues into the sign. The touch is still the approval.
 

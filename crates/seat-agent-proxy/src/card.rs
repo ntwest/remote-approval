@@ -282,11 +282,10 @@ fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> 
     rows
 }
 
-/// The "still waiting" notification's body. The command comes from B, so it is cleaned the way
-/// the card plugin cleans text (control characters and bidirectional marks escaped, 512
+/// `command` as a notification body shows it. The command comes from B, so it is cleaned the
+/// way the card plugin cleans text (control characters and bidirectional marks escaped, 512
 /// characters) and escaped for the notification daemon's markup.
-#[must_use]
-pub fn still_waiting_body(command: &str) -> String {
+fn markup_safe(command: &str) -> String {
     let mut shown = String::new();
     for c in card_client::clean_text(command).chars() {
         match c {
@@ -296,7 +295,23 @@ pub fn still_waiting_body(command: &str) -> String {
             _ => shown.push(c),
         }
     }
+    shown
+}
+
+/// The "still waiting" notification's body, with the command cleaned by `markup_safe`.
+#[must_use]
+pub fn still_waiting_body(command: &str) -> String {
+    let shown = markup_safe(command);
     format!(
         "Touch to release it (the cancelled request '{shown}' will not run), or wait ~{KEY_TOUCH_SECS} s"
+    )
+}
+
+/// The "gave up" notification's body: the asker went away after its card was up, so a touch
+/// now signs nothing. The command is cleaned by `markup_safe`.
+pub(crate) fn withdrawn_body(command: &str) -> String {
+    format!(
+        "'{}' stopped waiting; a touch now does nothing",
+        markup_safe(command)
     )
 }

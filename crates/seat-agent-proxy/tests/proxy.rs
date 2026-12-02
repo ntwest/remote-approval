@@ -1095,6 +1095,60 @@ fn a_withdrawn_request_at_the_key_holds_the_key_and_says_so() {
             == 1),
         "the owner is told the key still waits"
     );
+    // That notice says more than a "gave up" one would, so it is the only one.
+    std::thread::sleep(Duration::from_millis(300));
+    let notes = r.notes.lock().expect("notes");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].0, "Security key still waiting");
+}
+
+/// The notice for a login that gave up, once it is the only one.
+fn only_gave_up_notice(r: &Rig) -> bool {
+    within(Duration::from_secs(2), || {
+        r.notes.lock().expect("notes").len() == 1
+    }) && {
+        std::thread::sleep(Duration::from_millis(300));
+        let notes = r.notes.lock().expect("notes");
+        notes.len() == 1
+            && notes[0].0 == "Login gave up before the touch"
+            && notes[0].1.contains("'/usr/bin/true APPROVE-1'")
+            && notes[0].1.contains("a touch now does nothing")
+    }
+}
+
+#[test]
+fn a_withdrawn_request_at_the_key_tells_the_owner_it_gave_up() {
+    // The key honors the cancel, so it is not held and no "still waiting" notice comes.
+    let r = rig_touch(None, 0, limits(), Duration::from_secs(10));
+    let s = send_only(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert!(
+        within(Duration::from_secs(2), || r.signs() == 1),
+        "the key was asked"
+    );
+    drop(s);
+    assert!(
+        only_gave_up_notice(&r),
+        "{:?}",
+        r.notes.lock().expect("notes")
+    );
+}
+
+#[test]
+fn a_withdrawn_request_whose_card_was_never_confirmed_tells_the_owner() {
+    let r = rig(None, 0, limits());
+    r.shell.ack.store(false, Ordering::SeqCst);
+    let s = send_only(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert!(
+        within(Duration::from_secs(2), || shows(&r) == 1),
+        "card summoned"
+    );
+    drop(s);
+    assert!(
+        only_gave_up_notice(&r),
+        "{:?}",
+        r.notes.lock().expect("notes")
+    );
+    assert_eq!(r.signs(), 0, "the key was never asked");
 }
 
 #[test]
@@ -1126,6 +1180,10 @@ fn a_withdrawn_request_in_the_queue_never_shows_a_card() {
     r.queue.hold.store(false, Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(shows(&r), 0, "no card for a request nobody waits for");
+    assert!(
+        r.notes.lock().expect("notes").is_empty(),
+        "no card was up, so there is nothing to explain"
+    );
     // Its pending slot is free again.
     let reply = ask(&r, &sign_request(&r.key, &challenge("SHA256:x")));
     assert_eq!(reply[0], 14);

@@ -40,7 +40,8 @@ pub(super) fn at_the_card(
             if asker_here() {
                 log(&format!("refused before the card was shown: {reply:?}"));
             } else {
-                log("refused: request withdrawn");
+                // The card was summoned and may have been on screen, so the owner is told.
+                withdrawn(state, command);
             }
             return vec![wire::FAILURE];
         }
@@ -55,6 +56,7 @@ pub(super) fn at_the_card(
             &PinStep {
                 stream,
                 dev: &job.dev,
+                command,
                 deadline,
             },
             shown,
@@ -92,9 +94,14 @@ pub(super) fn at_the_card(
         }
         shown.close(shell);
         if answer.is_none() {
-            release(state, &asked, command);
+            let held = release(state, &asked, command);
             if !asker_here() {
-                log("refused: request withdrawn");
+                // A held key was just named in its own notice, which says more.
+                if held {
+                    log("refused: request withdrawn");
+                } else {
+                    withdrawn(state, command);
+                }
                 return vec![wire::FAILURE];
             }
         }
@@ -114,6 +121,7 @@ enum PinReady {
 struct PinStep<'a> {
     stream: &'a UnixStream,
     dev: &'a str,
+    command: &'a str,
     deadline: Instant,
 }
 
@@ -129,6 +137,7 @@ fn pin_ready(
         stream,
         dev,
         deadline,
+        ..
     } = *step;
     match pin.take() {
         None => PinReady::Use(shown, None, None),
@@ -153,11 +162,11 @@ fn pin_ready(
                         PinReady::Stop(key_failed(state, shown, pin::refusal(e), deadline))
                     }
                     Err(CheckEnd::Ended(reply)) => {
-                        PinReady::Stop(ended_at_pin(state, stream, shown, reply, deadline))
+                        PinReady::Stop(ended_at_pin(state, step, shown, reply))
                     }
                 }
             }
-            Err(reply) => PinReady::Stop(ended_at_pin(state, stream, shown, reply, deadline)),
+            Err(reply) => PinReady::Stop(ended_at_pin(state, step, shown, reply)),
         },
     }
 }
@@ -175,19 +184,13 @@ fn owner_reply(reply: Reply, deadline: Instant) -> Reply {
 }
 
 /// The request ended while its card waited for the PIN; the key was never asked.
-fn ended_at_pin(
-    state: &State,
-    stream: &UnixStream,
-    shown: Shown,
-    reply: Reply,
-    deadline: Instant,
-) -> Vec<u8> {
+fn ended_at_pin(state: &State, step: &PinStep<'_>, shown: Shown, reply: Reply) -> Vec<u8> {
     shown.close(state.deps.shell.as_ref());
-    if peer_gone(stream) {
-        (state.deps.log)("refused: request withdrawn");
+    if peer_gone(step.stream) {
+        withdrawn(state, step.command);
         return vec![wire::FAILURE];
     }
-    finish(state, owner_reply(reply, deadline), None)
+    finish(state, owner_reply(reply, step.deadline), None)
 }
 
 /// The key refused: the card shows an error, with `text` if there is one, then closes.
@@ -281,21 +284,32 @@ fn wait_for_key(
 }
 
 /// A request ended with its sign perhaps still at the key: the sign gets a moment to come back
-/// from the cancel. A key still waiting after that is held, and the owner is told so.
-fn release(state: &State, asked: &KeyAsk, command: &str) {
+/// from the cancel. A key still waiting after that is held, and the owner is told so; the
+/// answer is whether it was.
+fn release(state: &State, asked: &KeyAsk, command: &str) -> bool {
     if !matches!(
         asked.answer.recv_timeout(CANCEL_GRACE),
         Err(RecvTimeoutError::Timeout)
-    ) {
-        return;
+    ) || !state.keyops.hold_key(&asked.dev, command, &asked.ended)
+    {
+        return false;
     }
-    if state.keyops.hold_key(&asked.dev, command, &asked.ended) {
-        (state.deps.log)("the key still waits for the cancelled sign");
-        (state.deps.notify)(
-            "Security key still waiting",
-            &card::still_waiting_body(command),
-        );
-    }
+    (state.deps.log)("the key still waits for the cancelled sign");
+    (state.deps.notify)(
+        "Security key still waiting",
+        &card::still_waiting_body(command),
+    );
+    true
+}
+
+/// The asker went away after its card was summoned: log it and tell the owner, who may have
+/// touched the key for a login that has already given up.
+fn withdrawn(state: &State, command: &str) {
+    (state.deps.log)("refused: request withdrawn");
+    (state.deps.notify)(
+        "Login gave up before the touch",
+        &card::withdrawn_body(command),
+    );
 }
 
 /// The answer for a request whose card has closed: the signature only when the key signed and

@@ -146,6 +146,8 @@ struct Rig {
     lock: Arc<FakeLock>,
     key: SoftSkKey,
     auth: Arc<FakeAuthenticator>,
+    /// Desktop notifications: title and body.
+    notes: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 /// A service whose one listed key needs its PIN and a touch, with the PIN [`PIN`], and whose
@@ -175,6 +177,8 @@ fn rig_with(peers: PinPeers, limits: Limits) -> Rig {
     auth.set_pin(Some(PIN));
     let shell = Arc::new(FakeShell::default());
     let lock = Arc::new(FakeLock(AtomicBool::new(false)));
+    let notes: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let note_list = Arc::clone(&notes);
     let listener = UnixListener::bind(&proxy).expect("bind");
     let deps = Deps {
         auth: auth.clone(),
@@ -186,7 +190,12 @@ fn rig_with(peers: PinPeers, limits: Limits) -> Rig {
         queue: Arc::new(FreeQueue),
         lock: lock.clone(),
         log,
-        notify: Arc::new(|_: &str, _: &str| {}),
+        notify: Arc::new(move |title: &str, body: &str| {
+            note_list
+                .lock()
+                .expect("notes")
+                .push((title.to_owned(), body.to_owned()));
+        }),
         clear_notice: Arc::new(|| {}),
         pin_peers: peers,
         ssh_exe: PathBuf::from("/nonexistent/ssh"),
@@ -199,6 +208,7 @@ fn rig_with(peers: PinPeers, limits: Limits) -> Rig {
         lock,
         key,
         auth,
+        notes,
     }
 }
 
@@ -304,6 +314,32 @@ fn within(limit: Duration, done: impl Fn() -> bool) -> bool {
         std::thread::sleep(Duration::from_millis(10));
     }
     done()
+}
+
+#[test]
+fn a_withdrawn_request_at_the_pin_card_tells_the_owner() {
+    let r = rig(this_process_peers(), 5);
+    let mut body = vec![wire::SIGN_REQUEST];
+    wire::put_string(&mut body, &r.key.public().to_bytes().expect("blob")).expect("put");
+    wire::put_string(&mut body, &challenge()).expect("put");
+    body.extend_from_slice(&0u32.to_be_bytes());
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    wire::write_message(&s, &body).expect("send");
+    let _ = r.pin_card(0);
+    drop(s);
+    assert!(
+        within(Duration::from_secs(2), || r
+            .notes
+            .lock()
+            .expect("notes")
+            .len()
+            == 1),
+        "the owner is told"
+    );
+    let notes = r.notes.lock().expect("notes");
+    assert_eq!(notes[0].0, "Login gave up before the touch", "{notes:?}");
+    assert!(notes[0].1.contains("a touch now does nothing"), "{notes:?}");
+    assert_eq!(r.auth.signs(DEV), 0, "the key was never asked");
 }
 
 #[test]
