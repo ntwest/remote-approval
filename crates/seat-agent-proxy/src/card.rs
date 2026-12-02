@@ -315,3 +315,17 @@ pub(crate) fn withdrawn_body(command: &str) -> String {
         markup_safe(command)
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::withdrawn_body;
+
+    #[test]
+    fn the_withdrawn_notice_cannot_be_rewritten_by_the_command() {
+        let body = withdrawn_body("<b>x</b> & \u{1b}[2J");
+        assert_eq!(
+            body,
+            "'&lt;b&gt;x&lt;/b&gt; &amp; \\x1b[2J' stopped waiting; a touch now does nothing"
+        );
+    }
+}

@@ -336,9 +336,15 @@ fn a_withdrawn_request_at_the_pin_card_tells_the_owner() {
             == 1),
         "the owner is told"
     );
+    std::thread::sleep(Duration::from_millis(300));
     let notes = r.notes.lock().expect("notes");
+    assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].0, "Login gave up before the touch", "{notes:?}");
-    assert!(notes[0].1.contains("a touch now does nothing"), "{notes:?}");
+    assert!(
+        notes[0].1.contains("'/usr/bin/true PIN-TEST'")
+            && notes[0].1.contains("a touch now does nothing"),
+        "{notes:?}"
+    );
     assert_eq!(r.auth.signs(DEV), 0, "the key was never asked");
 }
 

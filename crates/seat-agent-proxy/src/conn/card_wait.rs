@@ -41,7 +41,7 @@ pub(super) fn at_the_card(
                 log(&format!("refused before the card was shown: {reply:?}"));
             } else {
                 // The card was summoned and may have been on screen, so the owner is told.
-                withdrawn(state, command);
+                withdrawn(state, command, reply);
             }
             return vec![wire::FAILURE];
         }
@@ -94,17 +94,14 @@ pub(super) fn at_the_card(
         }
         shown.close(shell);
         if answer.is_none() {
-            let held = release(state, &asked, command);
+            release(state, &asked, command);
             if !asker_here() {
-                // A held key was just named in its own notice, which says more.
-                if held {
-                    log("refused: request withdrawn");
-                } else {
-                    withdrawn(state, command);
-                }
+                withdrawn(state, command, reply);
                 return vec![wire::FAILURE];
             }
         }
+        // Silent on purpose when a signature arrived as the asker left: the owner's touch
+        // worked, the key signed, and "gave up" would arrive after the fact with nothing to do.
         return finish(state, owner_reply(reply, deadline), answer);
     }
 }
@@ -187,7 +184,7 @@ fn owner_reply(reply: Reply, deadline: Instant) -> Reply {
 fn ended_at_pin(state: &State, step: &PinStep<'_>, shown: Shown, reply: Reply) -> Vec<u8> {
     shown.close(state.deps.shell.as_ref());
     if peer_gone(step.stream) {
-        withdrawn(state, step.command);
+        withdrawn(state, step.command, reply);
         return vec![wire::FAILURE];
     }
     finish(state, owner_reply(reply, step.deadline), None)
@@ -284,28 +281,31 @@ fn wait_for_key(
 }
 
 /// A request ended with its sign perhaps still at the key: the sign gets a moment to come back
-/// from the cancel. A key still waiting after that is held, and the owner is told so; the
-/// answer is whether it was.
-fn release(state: &State, asked: &KeyAsk, command: &str) -> bool {
+/// from the cancel. A key still waiting after that is held, and the owner is told so.
+fn release(state: &State, asked: &KeyAsk, command: &str) {
     if !matches!(
         asked.answer.recv_timeout(CANCEL_GRACE),
         Err(RecvTimeoutError::Timeout)
     ) || !state.keyops.hold_key(&asked.dev, command, &asked.ended)
     {
-        return false;
+        return;
     }
     (state.deps.log)("the key still waits for the cancelled sign");
     (state.deps.notify)(
         "Security key still waiting",
         &card::still_waiting_body(command),
     );
-    true
 }
 
-/// The asker went away after its card was summoned: log it and tell the owner, who may have
-/// touched the key for a login that has already given up.
-fn withdrawn(state: &State, command: &str) {
+/// The asker went away after its card was summoned: log it and, when that is why the wait
+/// ended (`Stopped`, not the owner's no or the deadline), tell the owner, who may have touched
+/// the key for a login that has already given up. A held key keeps its own "still waiting"
+/// notice: a second one would replace it with less, and a touch there does release the key.
+fn withdrawn(state: &State, command: &str, reply: Reply) {
     (state.deps.log)("refused: request withdrawn");
+    if reply != Reply::Stopped || state.keyops.held_by(Instant::now()).is_some() {
+        return;
+    }
     (state.deps.notify)(
         "Login gave up before the touch",
         &card::withdrawn_body(command),

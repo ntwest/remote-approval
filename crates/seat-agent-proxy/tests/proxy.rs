@@ -1134,6 +1134,39 @@ fn a_withdrawn_request_at_the_key_tells_the_owner_it_gave_up() {
 }
 
 #[test]
+fn a_withdrawn_request_while_another_holds_the_key_keeps_the_still_waiting_notice() {
+    let r = rig_touch(None, 0, limits(), Duration::from_secs(10));
+    r.fake().set_ignores_cancel(true);
+    let a = send_only(&r, &sign_request(&r.key, &challenge("SHA256:x")));
+    assert!(
+        within(Duration::from_secs(2), || r.signs() == 1),
+        "the key was asked"
+    );
+    std::thread::sleep(Duration::from_millis(400));
+    drop(a);
+    assert!(
+        within(Duration::from_secs(2), || !r
+            .notes
+            .lock()
+            .expect("notes")
+            .is_empty()),
+        "the key is held and named"
+    );
+    let b = send_only(&r, &sign_request(&r.key, &challenge("SHA256:y")));
+    assert!(
+        within(Duration::from_secs(2), || shows(&r) >= 2),
+        "the later request has its card"
+    );
+    drop(b);
+    std::thread::sleep(Duration::from_millis(800));
+    let notes = r.notes.lock().expect("notes");
+    assert!(
+        notes.iter().all(|n| n.0 == "Security key still waiting"),
+        "{notes:?}"
+    );
+}
+
+#[test]
 fn a_withdrawn_request_whose_card_was_never_confirmed_tells_the_owner() {
     let r = rig(None, 0, limits());
     r.shell.ack.store(false, Ordering::SeqCst);
