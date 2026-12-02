@@ -36,25 +36,37 @@ plugged into main, so every reconnect after a seat reinstall waited for a touch 
 
 ## The design
 
-### When main relays
+### When main relays, and to which seat
 
-Main's seat relays a sign request from `local.sock` when all of these hold:
+The owner says where they are with the existing `approval-seat` command, on main, as for
+approvals: `approval-seat legion` for everything, or for one herdr pane. Main's seat reads those
+choices through `seat-locator`, with a requester built from the local caller, the same way
+`approve-pam` does.
 
-1. The caller is verified, as `local.rs` defines it.
-2. The request is a host-bound login (`publickey-hostbound-v00@openssh.com`) whose binds this
-   connection verified. A remote seat refuses a plain `publickey` login on its forwarded socket,
-   so a plain one is not relayed; the log says why.
-3. Main's own allowed check passes for that key, user and destination.
-4. Main cannot sign it itself: main's seat is locked, or no plugged security key holds the
-   requested credential.
+1. **A live choice decides.** If the caller's herdr pane has a choice, or there is a choice for
+   everything, main relays to that seat, even when main could sign itself. If the chosen seat is
+   not connected, the request fails and the log says "legion chosen but not connected"; it does
+   not fall back to main's key, because the owner said they are elsewhere.
+2. **No choice: main signs when it can.** An unlocked main with the requested key plugged in
+   signs as today.
+3. **No choice and main cannot sign** (main is locked, or no plugged key holds the credential):
+   main relays to every connected seat at once.
 
-Otherwise nothing changes: an unlocked main with the key plugged in signs as today.
+A relay also requires all of these, or the request is handled as today:
 
-### Where it goes
+- The caller is verified, as `local.rs` defines it.
+- The request is a host-bound login (`publickey-hostbound-v00@openssh.com`) whose binds this
+  connection verified. A remote seat refuses a plain `publickey` login on its forwarded socket,
+  so a plain one is not relayed; the log says why.
+- Main's own allowed check passes for that key, user and destination.
 
-Every seat named in `/etc/remote-approval/seats` with a live forwarded socket on main, found
-through `socket-resolver` exactly as `approve-pam` finds them. With none, the request fails as it
-does today and the log says "no connected seat to relay to".
+A connected seat is one named in `/etc/remote-approval/seats` with a live forwarded socket on
+main, found through `socket-resolver` exactly as `approve-pam` finds it. With none, the request
+fails as today and the log says "no connected seat to relay to".
+
+A choice's clock restarts when an approval uses it. `approve-pam` writes that note as root; the
+seat service runs as the user and cannot, so a relayed login does not restart the clock. The
+choice still lasts its 8 hours, or what `--for` set.
 
 ### How it goes
 
@@ -95,7 +107,8 @@ approval.
 | New lines, estimated | 300 | 300 | 0 | |
 
 The new module is `crates/seat-agent-proxy/src/relay.rs`, charter `seat-agent-proxy-relay`, which
-may import `agent-wire-src`, `socket-resolver-src` and `seat-agent-proxy-context`. The charter
+may import `agent-wire-src`, `requester-src`, `seat-choice-src`, `seat-locator-src`,
+`socket-resolver-src` and `seat-agent-proxy-context`. The charter
 `seat-agent-proxy-conn` gains `seat-agent-proxy-relay` in `may_import`. Both changes need the
 owner's agreement.
 
@@ -105,13 +118,16 @@ not needed: the change reuses the workspace's socket-resolver, race pattern and 
 
 ## Steps
 
-1. `relay.rs`: resolve the connected seats, open each, replay the binds and the sign request,
+1. `relay.rs`: locate the seat through `seat-locator`, resolve the connected seats, open each, replay the binds and the sign request,
    take the first answer. Tests with the existing testkit sockets: one seat signs; one refuses;
-   none connected; one slow and one fast; a plain `publickey` login is not relayed.
-2. `conn`: keep each `local.sock` connection's raw bind messages; call the relay when the four
-   conditions hold. Tests: locked main relays; unplugged key relays; unlocked with the key plugged
-   signs locally; unverified caller is not relayed.
+   none connected; one slow and one fast; a plain `publickey` login is not relayed; a choice for
+   everything relays even when main could sign; a chosen seat that is not connected fails with no
+   local sign; a pane choice wins over the choice for everything.
+2. `conn`: keep each `local.sock` connection's raw bind messages; call the relay as the rules above
+   say. Tests: locked main relays; unplugged key relays; unlocked with the key plugged and no
+   choice signs locally; unverified caller is not relayed.
 3. Docs: `docs/architecture.md` (a fourth runtime story), `docs/diagrams/sequence-login.puml`.
 4. Owner review, then install on main and Legion. Live check: with main locked and Legion's
    herdr connected to main, `ssh omarchy-basement true` on main shows the card on Legion, a touch
-   there logs in, and Escape there refuses.
+   there logs in, and Escape there refuses. Then unlocked, with `approval-seat legion` on main:
+   the same login goes to Legion, not main's key.
