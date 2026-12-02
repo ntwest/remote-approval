@@ -610,6 +610,70 @@ fn a_reinstall_replaces_the_line_without_quiet() {
     assert_eq!(text.lines().filter(|l| l.trim() == PAM_LINE).count(), 1);
 }
 
+/// After a reinstall: one `PAM_LINE`, no old line, and the pair first among the auth lines.
+fn assert_clean_pair(pam: &std::path::Path) {
+    let text = fs::read_to_string(pam).expect("pam");
+    let auth: Vec<&str> = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with("auth"))
+        .collect();
+    assert_eq!(&auth[..2], [PAM_LINE, PAM_REFUSED_LINE], "{text}");
+    assert_eq!(text.lines().filter(|l| l.trim() == PAM_LINE).count(), 1);
+    assert_eq!(
+        text.lines().filter(|l| l.contains("--was-refused")).count(),
+        1
+    );
+    assert!(
+        !text.lines().any(|l| l.trim() == PAM_LINE_WITHOUT_QUIET),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_reinstall_strips_an_old_line_kept_beside_the_new_pair() {
+    let e = env();
+    let pam = install_with_old_line(&e);
+    target::install_root(&e.p, None, &mut quiet()).expect("reinstall");
+    let text = fs::read_to_string(&pam).expect("pam");
+    // Both lines present, the old one further down.
+    fs::write(&pam, format!("{text}{PAM_LINE_WITHOUT_QUIET}\n")).expect("stale");
+    target::install_root(&e.p, None, &mut quiet()).expect("again");
+    assert_clean_pair(&pam);
+}
+
+#[test]
+fn a_reinstall_fixes_the_old_line_with_the_refusal_line() {
+    let e = env();
+    let pam = install_with_old_line(&e);
+    // The old first line already followed by the refusal line.
+    assert_eq!(
+        fs::read_to_string(&pam).expect("pam").lines().nth(1),
+        Some(PAM_REFUSED_LINE)
+    );
+    target::install_root(&e.p, None, &mut quiet()).expect("reinstall");
+    assert_clean_pair(&pam);
+}
+
+#[test]
+fn doctor_fails_on_a_stale_old_line_after_a_correct_first_line() {
+    let e = env();
+    target::install_root(&e.p, None, &mut quiet()).expect("install");
+    let pam = e.p.sys("/etc/pam.d/polkit-1");
+    let text = fs::read_to_string(&pam).expect("pam");
+    fs::write(&pam, format!("{text}{PAM_LINE_WITHOUT_QUIET}\n")).expect("stale");
+    let checks = doctor::target(&e.p);
+    let stale = checks
+        .iter()
+        .find(|c| c.what.contains("duplicate or stale"))
+        .expect("stale check");
+    assert_eq!(stale.status, doctor::Status::Fail, "{stale:?}");
+    let first = checks
+        .iter()
+        .find(|c| c.what.contains("first auth line"))
+        .expect("first");
+    assert_eq!(first.status, doctor::Status::Ok);
+}
+
 #[test]
 fn uninstall_from_an_install_with_the_old_line_restores_the_backup() {
     let e = env();

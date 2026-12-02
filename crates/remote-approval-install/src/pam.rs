@@ -24,8 +24,7 @@ const PAM_SHA: &str = layout::PAM_SHA_FILE;
 pub(crate) fn insert(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
     let pam = p.sys(PAM);
     let text = fs::read_to_string(&pam)?;
-    let has = |want: &str| text.lines().any(|l| l.trim() == want);
-    if has(PAM_LINE) && has(PAM_REFUSED_LINE) {
+    if already_installed(&text) {
         return Ok(());
     }
     if !p.sys(PAM_BACKUP).exists() {
@@ -64,6 +63,21 @@ pub(crate) fn insert(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
         pam.display()
     ));
     put(&pam, out.as_bytes(), mode & 0o7777, log)
+}
+
+/// Whether the first two auth lines are exactly ours, each of our lines appears once, and the
+/// line without `quiet` appears nowhere.
+fn already_installed(text: &str) -> bool {
+    let count = |want: &str| text.lines().filter(|l| l.trim() == want).count();
+    let mut auth = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with("auth"));
+    auth.next() == Some(PAM_LINE)
+        && auth.next() == Some(PAM_REFUSED_LINE)
+        && count(PAM_LINE) == 1
+        && count(PAM_REFUSED_LINE) == 1
+        && count(PAM_LINE_WITHOUT_QUIET) == 0
 }
 
 pub(crate) fn restore(p: &Paths, log: &mut dyn FnMut(&str)) -> io::Result<()> {
