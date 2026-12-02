@@ -16,7 +16,8 @@ use card_client::OmarchyShell;
 use seat_agent_proxy::auth::Libfido2;
 use seat_agent_proxy::pin::PinPeers;
 use seat_agent_proxy::{
-    AuthTurn, Deps, HyprlandLock, Limits, State, harden_process, serve_forwarded, serve_local,
+    AuthTurn, Deps, HyprlandLock, Limits, LiveSeats, State, harden_process, serve_forwarded,
+    serve_local,
 };
 
 fn main() -> ExitCode {
@@ -54,6 +55,13 @@ fn main() -> ExitCode {
     let Some((forwarded, local)) = listeners(passed, &dir) else {
         return ExitCode::FAILURE;
     };
+    let relay = LiveSeats::new(
+        layout::choices_dir(&runtime),
+        PathBuf::from(layout::USED_DIR),
+        PathBuf::from(layout::SEATS_FILE),
+        home.clone(),
+        rustix::process::getuid().as_raw(),
+    );
     let deps = Deps {
         auth: Arc::new(Libfido2::default()),
         keys: Arc::new(RwLock::new(Vec::new())),
@@ -72,6 +80,7 @@ fn main() -> ExitCode {
             shell: PathBuf::from(layout::DESKTOP_SHELL),
         },
         ssh_exe: PathBuf::from("/usr/bin/ssh"),
+        relay: Some(Arc::new(relay)),
     };
     let state = State::new(deps, Limits::default());
     reload(&state, &config, &home);

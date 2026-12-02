@@ -1,0 +1,278 @@
+//! Passes a login this seat cannot sign to another seat that is connected to it.
+//!
+//! A verified local caller's host-bound login, which this seat's allowed check passed, goes to
+//! the seat the owner chose with `approval-seat` (for the caller's herdr pane, else for
+//! everything). With no live choice it stays here when this seat can sign, and otherwise goes
+//! to every connected seat at once. The first answer decides, and the other connections are
+//! shut, which closes their cards. This seat shows no card and takes no auth turn.
+//!
+//! A choice's clock restarts when an approval uses it. That note is written as root, and this
+//! service runs as the user, so a relayed login does not write it: the choice still lasts
+//! its idle time (8 hours, or what `--for` set).
+
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use agent_wire as wire;
+use host_lock::Lock;
+use seat_choice::ChoiceStore;
+use seat_locator::{Requester, Source, locate};
+use socket_resolver::{Logind, SeatFile, Sessions, SshSession, resolve_from};
+
+use crate::binds::Binds;
+use crate::local::Caller;
+
+/// How long past the card's own deadline a remote seat gets to answer.
+const GRACE: Duration = Duration::from_secs(5);
+
+/// How often a waiting relay checks whether its own ssh has gone.
+const POLL: Duration = Duration::from_millis(100);
+
+/// Where a relayed login can go: the owner's choice, and the seats connected to this host.
+pub trait RelaySeats: Send + Sync {
+    /// The seat the owner chose for `caller`, while the choice is live. A pane's choice wins
+    /// over the choice for everything. Nothing else picks a seat here.
+    fn chosen(&self, caller: &Caller) -> Option<String>;
+
+    /// A new connection to `seat`'s forwarded agent socket, if it is connected.
+    fn connect(&self, seat: &str) -> Option<UnixStream>;
+
+    /// A new connection to every connected seat's forwarded agent socket, with its name.
+    fn connect_all(&self) -> Vec<(String, UnixStream)>;
+}
+
+/// The real seats: the owner's choices, `/etc/remote-approval/seats` and the forwarded sockets
+/// in `~/.ssh/agent/`, found as `approve-pam` finds them.
+pub struct LiveSeats {
+    pub choices: ChoiceStore,
+    pub seats_file: PathBuf,
+    pub home: PathBuf,
+    pub proc_root: PathBuf,
+    pub sessions: Arc<dyn Sessions + Send + Sync>,
+    /// Unix time now, for a choice's expiry.
+    pub now: fn() -> u64,
+}
+
+impl LiveSeats {
+    /// Seats for user `uid`, read from the system: logind, `/proc` and the clock.
+    #[must_use]
+    pub fn new(
+        choices: PathBuf,
+        used: PathBuf,
+        seats_file: PathBuf,
+        home: PathBuf,
+        uid: u32,
+    ) -> Self {
+        Self {
+            choices: ChoiceStore {
+                dir: choices,
+                used,
+                uid,
+            },
+            seats_file,
+            home,
+            proc_root: PathBuf::from("/proc"),
+            sessions: Arc::new(Logind),
+            now: unix_now,
+        }
+    }
+
+    fn resolve(&self, seat: &str, sessions: &[SshSession], addrs: &SeatFile) -> Option<UnixStream> {
+        resolve_from(
+            seat,
+            None,
+            self.choices.uid,
+            &self.home,
+            &self.proc_root,
+            sessions,
+            addrs,
+        )
+        .map(|resolved| resolved.stream)
+    }
+}
+
+impl RelaySeats for LiveSeats {
+    fn chosen(&self, caller: &Caller) -> Option<String> {
+        let requester = Requester::read(&self.proc_root, u32::try_from(caller.pid).ok()?);
+        // No sessions are given and the host lock is never asked for: only a choice may answer,
+        // and every other source the locator has is an error or ignored here.
+        let located = locate(
+            &requester,
+            &self.choices,
+            (self.now)(),
+            &[],
+            &SeatFile::read(&self.seats_file),
+            &|| Lock::Unknown,
+        )
+        .ok()?;
+        match located.source {
+            Source::Pane(_) | Source::All => located.seats.into_iter().next(),
+            Source::SshSession { .. } | Source::Desktop => None,
+        }
+    }
+
+    fn connect(&self, seat: &str) -> Option<UnixStream> {
+        let sessions = self.sessions.ssh_sessions(self.choices.uid);
+        self.resolve(seat, &sessions, &SeatFile::read(&self.seats_file))
+    }
+
+    fn connect_all(&self) -> Vec<(String, UnixStream)> {
+        let sessions = self.sessions.ssh_sessions(self.choices.uid);
+        let seats = SeatFile::read(&self.seats_file);
+        seats
+            .names()
+            .into_iter()
+            .filter_map(|name| Some((name.to_owned(), self.resolve(name, &sessions, &seats)?)))
+            .collect()
+    }
+}
+
+/// One login the seat's own ssh asked this seat to sign.
+pub(crate) struct Ask<'a> {
+    pub caller: &'a Caller,
+    /// The connection's binds, replayed to each seat before the request.
+    pub binds: &'a Binds,
+    /// The sign request's payload, as received.
+    pub payload: &'a [u8],
+    /// Whether it is a host-bound login whose binds this connection verified.
+    pub host_bound: bool,
+    /// The seconds a local card would wait; a remote card gets the same, plus [`GRACE`].
+    pub card_secs: u64,
+    pub log: fn(&str),
+}
+
+/// The reply to `ask` when it goes to another seat; `None` when this seat handles it as usual.
+///
+/// `can_sign_here` says whether this seat is unlocked with a plugged key holding the
+/// credential; it is asked only when no choice is live. `asker_here` is false once the local ssh
+/// has gone, which withdraws the request at every seat.
+pub(crate) fn route(
+    seats: &dyn RelaySeats,
+    ask: &Ask,
+    can_sign_here: &dyn Fn() -> bool,
+    asker_here: &dyn Fn() -> bool,
+) -> Option<Vec<u8>> {
+    let log = ask.log;
+    if !ask.caller.verified {
+        log("not relayed: the caller is not a verified ssh");
+        return None;
+    }
+    if !ask.host_bound {
+        log("not relayed: a plain publickey login, which a remote seat refuses");
+        return None;
+    }
+    let contenders = if let Some(name) = seats.chosen(ask.caller) {
+        let Some(stream) = seats.connect(&name) else {
+            log(&format!("{name} chosen but not connected"));
+            return Some(vec![wire::FAILURE]);
+        };
+        vec![(name, stream)]
+    } else {
+        if can_sign_here() {
+            return None;
+        }
+        let all = seats.connect_all();
+        if all.is_empty() {
+            log("no connected seat to relay to");
+            return None;
+        }
+        all
+    };
+    Some(relay(&contenders, ask, asker_here))
+}
+
+/// How a seat's side of the conversation ended: its reply to return, or why it dropped out.
+type Answer = Result<Vec<u8>, &'static str>;
+
+/// Asks every seat in `contenders`; the first signature or refusal is the reply, and anything
+/// else is byte 5.
+fn relay(contenders: &[(String, UnixStream)], ask: &Ask, asker_here: &dyn Fn() -> bool) -> Vec<u8> {
+    let log = ask.log;
+    let names: Vec<&str> = contenders.iter().map(|(name, _)| name.as_str()).collect();
+    log(&format!("relayed to {}", names.join(", ")));
+    let deadline = Instant::now() + Duration::from_secs(ask.card_secs) + GRACE;
+    let mut request = vec![wire::SIGN_REQUEST];
+    request.extend_from_slice(ask.payload);
+    let (tx, rx) = mpsc::channel::<(usize, Answer)>();
+    std::thread::scope(|scope| {
+        for (i, (_, stream)) in contenders.iter().enumerate() {
+            let tx = tx.clone();
+            let stream = stream.try_clone();
+            let (binds, request) = (&ask.binds.raw, &request);
+            scope.spawn(move || {
+                let answer = match stream {
+                    Ok(s) => converse(&s, binds, request, deadline),
+                    Err(_) => Err("connection failed"),
+                };
+                // The relay may be over; nobody is listening then.
+                let _ = tx.send((i, answer));
+            });
+        }
+        drop(tx);
+        let reply = loop {
+            if !asker_here() {
+                log("relay withdrawn: the ssh has gone");
+                break None;
+            }
+            if Instant::now() >= deadline {
+                log("no seat answered in time");
+                break None;
+            }
+            match rx.recv_timeout(POLL) {
+                Ok((i, Ok(reply))) => {
+                    let outcome = if reply.first() == Some(&wire::SIGN_RESPONSE) {
+                        "signed"
+                    } else {
+                        "refused by the owner"
+                    };
+                    log(&format!("relayed to {}: {outcome}", names[i]));
+                    break Some(reply);
+                }
+                Ok((i, Err(why))) => log(&format!("relayed to {}: {why}", names[i])),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    log("no seat signed");
+                    break None;
+                }
+            }
+        };
+        // Wakes every seat still asking: its thread returns and its card closes.
+        for (_, stream) in contenders {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        reply.unwrap_or_else(|| vec![wire::FAILURE])
+    })
+}
+
+/// One seat's side: the binds in order, then the sign request, then its answer. A signature
+/// comes back whole and a refusal as byte 28; any other answer, or none, is why the seat
+/// dropped out.
+fn converse(stream: &UnixStream, binds: &[Vec<u8>], request: &[u8], deadline: Instant) -> Answer {
+    wire::set_deadline(stream, deadline).map_err(|_| "no connection")?;
+    for payload in binds {
+        let mut message = vec![wire::EXTENSION];
+        message.extend_from_slice(payload);
+        wire::write_message(stream, &message).map_err(|_| "no connection")?;
+        let reply = wire::read_message(stream, deadline).map_err(|_| "no answer to a bind")?;
+        if reply.first() != Some(&wire::SUCCESS) {
+            return Err("refused a bind");
+        }
+    }
+    wire::write_message(stream, request).map_err(|_| "no connection")?;
+    let reply = wire::read_message(stream, deadline).map_err(|_| "no answer")?;
+    match reply.first() {
+        Some(&wire::SIGN_RESPONSE) => Ok(reply),
+        Some(&wire::REFUSED_BY_OWNER) => Ok(vec![wire::REFUSED_BY_OWNER]),
+        _ => Err("did not sign"),
+    }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}

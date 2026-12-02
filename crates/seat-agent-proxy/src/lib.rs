@@ -10,6 +10,10 @@
 //! ssh told to load a key provider, run a proxy command or read a config file that is not plain, or started
 //! with a loader variable, is shown as unverified, and its requests for a PIN key are refused.
 //!
+//! A host-bound login from a verified local caller may go to another seat instead (see
+//! [`RelaySeats`]): the one the owner chose, or, when this seat cannot sign it, every connected
+//! seat. The first answer is the reply, and this seat shows no card for it.
+//!
 //! A sign request goes, in order: the request's own checks; the allowed check, where the key
 //! must be listed for this purpose and, for a login, for this user and destination; the seat's
 //! turn and an unlocked seat; the probe, which needs a plugged key holding the credential and
@@ -35,6 +39,7 @@ mod local;
 mod lock;
 pub mod pin;
 mod queue;
+mod relay;
 pub mod sksig;
 #[cfg(feature = "testkit")]
 pub mod testkit;
@@ -55,6 +60,7 @@ use crate::keys::EnrolledKey;
 pub use local::Caller;
 pub use lock::{HyprlandLock, LockState};
 pub use queue::{AuthTurn, SeatQueue, Turn};
+pub use relay::{LiveSeats, RelaySeats};
 
 /// A security key's own wait for a touch, in seconds: nothing on the computer can end it sooner.
 pub use machine_config::KEY_TOUCH_SECS;
@@ -129,6 +135,8 @@ pub struct Deps {
     pub pin_peers: pin::PinPeers,
     /// The seat's ssh: a local caller running anything else is unverified.
     pub ssh_exe: PathBuf,
+    /// Where a login this seat cannot sign may go instead; `None` relays nothing.
+    pub relay: Option<Arc<dyn RelaySeats>>,
 }
 
 /// Shared between connections on both sockets, so the caps and the one sign per device hold

@@ -21,6 +21,9 @@ classify = { path = "../classify" }
 rustix = { version = "1", features = ["net", "process"] }
 fido = { path = "../fido" }
 machine-config = { path = "../machine-config" }
+seat-choice = { path = "../seat-choice" }
+seat-locator = { path = "../seat-locator" }
+socket-resolver = { path = "../socket-resolver" }
 sha2 = "0.10"
 signal-hook = "0.3.18"
 trust = { path = "../trust", features = ["testkit"], optional = true }
@@ -29,6 +32,8 @@ listenfd = "1"
 [dev-dependencies]
 classify = { path = "../classify", features = ["testkit"] }
 ed25519-dalek = "3"
+requester = { path = "../requester", features = ["testkit"] }
+socket-resolver = { path = "../socket-resolver", features = ["testkit"] }
 seat-agent-proxy = { path = ".", features = ["testkit"] }
 signature = "2"
 serde_json = "1.0.154"

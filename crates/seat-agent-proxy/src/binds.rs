@@ -15,11 +15,24 @@ pub struct Binds {
     /// Why a session-bind was refused, if one was: logins on this connection are then refused,
     /// as a hop may be missing from `list`.
     pub failed: Option<&'static str>,
+    /// The extension payload of each bind kept, as received, in order: what a relay replays to
+    /// another seat so its agent sees the same hops.
+    pub raw: Vec<Vec<u8>>,
 }
 
 impl Binds {
     /// Takes one `session-bind@openssh.com` extension payload; `true` to answer success.
     pub fn offer(&mut self, payload: &[u8], log: fn(&str)) -> bool {
+        let held = self.list.len();
+        let accepted = self.take(payload, log);
+        // A repeat of a held bind takes no place, so it is not replayed either.
+        if accepted && self.list.len() > held {
+            self.raw.push(payload.to_vec());
+        }
+        accepted
+    }
+
+    fn take(&mut self, payload: &[u8], log: fn(&str)) -> bool {
         let b = match parse_session_bind(payload) {
             Ok(b) => b,
             Err(why) => {

@@ -307,6 +307,7 @@ fn rig_in(
             shell: PathBuf::from("/nonexistent/quickshell"),
         },
         ssh_exe: PathBuf::from("/nonexistent/ssh"),
+        relay: None,
     };
     std::thread::spawn(move || serve(&listener, deps, limits));
     Rig {

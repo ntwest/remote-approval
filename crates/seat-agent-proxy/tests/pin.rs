@@ -199,6 +199,7 @@ fn rig_with(peers: PinPeers, limits: Limits) -> Rig {
         clear_notice: Arc::new(|| {}),
         pin_peers: peers,
         ssh_exe: PathBuf::from("/nonexistent/ssh"),
+        relay: None,
     };
     std::thread::spawn(move || serve(&listener, deps, limits));
     Rig {

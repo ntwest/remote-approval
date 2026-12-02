@@ -23,7 +23,9 @@ use classify::testkit::{host_blob, session_bind_with, userauth};
 use machine_config::{Purposes, UserHost};
 use seat_agent_proxy::keys::EnrolledKey;
 use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled};
-use seat_agent_proxy::{Deps, Limits, LockState, SeatQueue, State, Turn, serve_local};
+use seat_agent_proxy::{
+    Caller, Deps, Limits, LockState, RelaySeats, SeatQueue, State, Turn, serve_local,
+};
 use trust::testkit::SoftSkKey;
 
 /// Set in a child run as the "ssh": the socket to relay to.
@@ -69,10 +71,130 @@ impl Shell for FakeShell {
     }
 }
 
-struct Unlocked;
-impl LockState for Unlocked {
+/// A seat that is locked or not, as the test says.
+struct FakeLock(bool);
+impl LockState for FakeLock {
     fn locked(&self) -> bool {
-        false
+        self.0
+    }
+}
+
+/// How a fake remote seat answers a sign request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Sign,
+    Refuse,
+    Never,
+}
+
+/// A seat connected to this one, and when and how it answers.
+struct FakeSeat {
+    name: &'static str,
+    answer: Answer,
+    delay: Duration,
+}
+
+/// What a fake seat's connection heard, as `(seat, message)`; a connection shut by the relay
+/// adds `CLOSED`.
+type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+const CLOSED: &[u8] = b"closed";
+
+/// Whether the other end of `stream` has closed it.
+fn shut(stream: &UnixStream) -> bool {
+    use rustix::io::Errno;
+    use rustix::net::{RecvFlags, recv};
+    match recv(stream, &mut [0u8; 1], RecvFlags::PEEK | RecvFlags::DONTWAIT) {
+        Ok((0, _)) => true,
+        Ok(_) | Err(Errno::AGAIN | Errno::INTR) => false,
+        Err(_) => true,
+    }
+}
+
+/// The relay's seats: the owner's choice, and the seats connected, each served by a thread
+/// holding the far end of a socket pair.
+#[derive(Default)]
+struct FakeSeats {
+    choice: Option<&'static str>,
+    connected: Vec<FakeSeat>,
+    heard: Heard,
+}
+
+impl FakeSeats {
+    fn serve(&self, seat: &FakeSeat) -> UnixStream {
+        let (ours, theirs) = UnixStream::pair().expect("pair");
+        let (name, answer, delay) = (seat.name.to_owned(), seat.answer, seat.delay);
+        let heard = Arc::clone(&self.heard);
+        std::thread::spawn(move || {
+            let note = |m: &[u8]| {
+                heard
+                    .lock()
+                    .expect("heard")
+                    .push((name.clone(), m.to_vec()));
+            };
+            loop {
+                let Ok(msg) = wire::read_message(&theirs, Instant::now() + Duration::from_secs(60))
+                else {
+                    note(CLOSED);
+                    return;
+                };
+                note(&msg);
+                if msg[0] == wire::EXTENSION {
+                    let _ = wire::write_message(&theirs, &[wire::SUCCESS]);
+                    continue;
+                }
+                // Waits for the answer's time, or for the relay to shut the connection.
+                let until = Instant::now() + delay;
+                while Instant::now() < until || answer == Answer::Never {
+                    if shut(&theirs) {
+                        note(CLOSED);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let reply = if answer == Answer::Sign {
+                    let mut body = vec![wire::SIGN_RESPONSE];
+                    wire::put_string(&mut body, format!("signed by {name}").as_bytes())
+                        .expect("put");
+                    body
+                } else {
+                    vec![wire::REFUSED_BY_OWNER]
+                };
+                let _ = wire::write_message(&theirs, &reply);
+            }
+        });
+        ours
+    }
+
+    /// What `seat` heard, in order, as message type bytes with the sign request whole.
+    fn heard_by(&self, seat: &str) -> Vec<Vec<u8>> {
+        self.heard
+            .lock()
+            .expect("heard")
+            .iter()
+            .filter(|(name, _)| name == seat)
+            .map(|(_, m)| m.clone())
+            .collect()
+    }
+}
+
+impl RelaySeats for FakeSeats {
+    fn chosen(&self, _: &Caller) -> Option<String> {
+        self.choice.map(str::to_owned)
+    }
+
+    fn connect(&self, seat: &str) -> Option<UnixStream> {
+        self.connected
+            .iter()
+            .find(|s| s.name == seat)
+            .map(|s| self.serve(s))
+    }
+
+    fn connect_all(&self) -> Vec<(String, UnixStream)> {
+        self.connected
+            .iter()
+            .map(|s| (s.name.to_owned(), self.serve(s)))
+            .collect()
     }
 }
 
@@ -114,6 +236,7 @@ impl SeatQueue for CountingQueue {
 
 struct Rig {
     tmp: tempfile::TempDir,
+    auth: Arc<FakeAuthenticator>,
     socket: PathBuf,
     shell: Arc<FakeShell>,
     queue: Arc<CountingQueue>,
@@ -153,6 +276,19 @@ fn rig(ssh_exe: &Path) -> Rig {
 
 /// [`rig`] with the given `limits`, and a key that takes `touch_after` to sign.
 fn rig_with(ssh_exe: &Path, limits: Limits, touch_after: Duration) -> Rig {
+    build(ssh_exe, limits, touch_after, Seat::default())
+}
+
+/// What this seat has to relay with, and whether it can sign.
+#[derive(Default)]
+struct Seat {
+    relay: Option<Arc<dyn RelaySeats>>,
+    locked: bool,
+    /// Whether no key is plugged in.
+    unplugged: bool,
+}
+
+fn build(ssh_exe: &Path, limits: Limits, touch_after: Duration, seat: Seat) -> Rig {
     let tmp = tempfile::tempdir().expect("tmp");
     let socket = tmp.path().join("local.sock");
     let (touch, pin, approval) = (
@@ -163,6 +299,9 @@ fn rig_with(ssh_exe: &Path, limits: Limits, touch_after: Duration) -> Rig {
     let auth = Arc::new(FakeAuthenticator::new());
     auth.plug(DEV, &[touch.clone(), pin.clone(), approval.clone()]);
     auth.set_touch_after(touch_after);
+    if seat.unplugged {
+        auth.unplug(DEV);
+    }
     let approval_only = EnrolledKey {
         purposes: Purposes {
             login: false,
@@ -178,7 +317,7 @@ fn rig_with(ssh_exe: &Path, limits: Limits, touch_after: Duration) -> Rig {
     let shell = Arc::new(FakeShell::default());
     let queue = Arc::new(CountingQueue::default());
     let deps = Deps {
-        auth,
+        auth: auth.clone(),
         keys: Arc::new(RwLock::new(keys)),
         hosts: Arc::new(RwLock::new(HashMap::from([(
             "basement-root".to_owned(),
@@ -188,7 +327,7 @@ fn rig_with(ssh_exe: &Path, limits: Limits, touch_after: Duration) -> Rig {
         known_hosts: tmp.path().join("known_hosts"),
         shell: shell.clone(),
         queue: queue.clone(),
-        lock: Arc::new(Unlocked),
+        lock: Arc::new(FakeLock(seat.locked)),
         log,
         notify: Arc::new(|_: &str, _: &str| {}),
         clear_notice: Arc::new(|| {}),
@@ -196,12 +335,14 @@ fn rig_with(ssh_exe: &Path, limits: Limits, touch_after: Duration) -> Rig {
             shell: PathBuf::from("/nonexistent/quickshell"),
         },
         ssh_exe: ssh_exe.to_owned(),
+        relay: seat.relay,
     };
     let listener = UnixListener::bind(&socket).expect("bind");
     let state = State::new(deps, limits);
     std::thread::spawn(move || serve_local(&listener, &state));
     Rig {
         tmp,
+        auth,
         socket,
         shell,
         queue,
@@ -692,74 +833,277 @@ fn listing_offers_login_keys_only() {
     assert_eq!(blobs, [blob(&r.touch), blob(&r.pin)]);
 }
 
+/// A host-bound login to `laptop` as ntw with the touch key, for the caller `p`: the bind and
+/// the sign request, exactly as the caller sends them. The binds are sent, answered by this
+/// seat, and kept; sending the request is left to the test.
+struct Login {
+    bind: Vec<u8>,
+    sign: Vec<u8>,
+}
+
+fn hostbound_login(r: &Rig, p: &Peer) -> Login {
+    let dest = host(2);
+    name_host(r, "laptop", &dest);
+    let mut bind = vec![wire::EXTENSION];
+    bind.extend(session_bind_with(&dest, b"sid", b"sid", false));
+    assert_eq!(send(p, &bind), vec![wire::SUCCESS]);
+    let data = userauth(b"sid", "ntw", SK, &blob(&r.touch), Some(&host_blob(&dest)));
+    Login {
+        bind,
+        sign: sign_request(&r.touch, &data),
+    }
+}
+
+/// A seat that answers `answer` after `delay`.
+fn seat(name: &'static str, answer: Answer, delay: Duration) -> FakeSeat {
+    FakeSeat {
+        name,
+        answer,
+        delay,
+    }
+}
+
+fn relay_rig(seats: &Arc<FakeSeats>, locked: bool) -> Rig {
+    build(
+        &this_exe(),
+        Limits::default(),
+        Duration::from_millis(50),
+        Seat {
+            relay: Some(Arc::clone(seats) as Arc<dyn RelaySeats>),
+            locked,
+            unplugged: false,
+        },
+    )
+}
+
+fn signed_by(name: &str) -> Vec<u8> {
+    let mut body = vec![wire::SIGN_RESPONSE];
+    wire::put_string(&mut body, format!("signed by {name}").as_bytes()).expect("put");
+    body
+}
+
+/// Nothing happened at this seat: no card, no turn, no sign at the key.
+fn assert_nothing_local(r: &Rig) {
+    assert_eq!(cards(r).len(), 0, "no card here");
+    assert_eq!(r.queue.taken.load(Ordering::SeqCst), 0, "no turn taken");
+    assert_eq!(r.auth.signs(DEV), 0, "no sign at the key");
+}
+
+fn a_locked_seat_relays_to_the_one_connected_seat_and_it_signs() {
+    let seats = Arc::new(FakeSeats {
+        connected: vec![seat("legion", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, true);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    let relayed = log_count("relayed to legion: signed");
+    assert_eq!(send(&p, &login.sign), signed_by("legion"));
+    assert_eq!(log_count("relayed to legion: signed"), relayed + 1);
+    assert_nothing_local(&r);
+    // The bind, then the sign request unchanged: nothing else.
+    assert_eq!(seats.heard_by("legion")[..2], [login.bind, login.sign]);
+}
+
+fn a_seat_that_refuses_gives_byte_28() {
+    let seats = Arc::new(FakeSeats {
+        connected: vec![seat("legion", Answer::Refuse, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, true);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    assert_eq!(send(&p, &login.sign), vec![wire::REFUSED_BY_OWNER]);
+    assert_nothing_local(&r);
+}
+
+fn no_connected_seat_fails_as_a_locked_seat_does() {
+    let seats = Arc::new(FakeSeats::default());
+    let r = relay_rig(&seats, true);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    let none = log_count("no connected seat to relay to");
+    let locked = log_count("refused: seat locked");
+    assert_eq!(send(&p, &login.sign), vec![wire::FAILURE]);
+    assert_eq!(log_count("no connected seat to relay to"), none + 1);
+    assert_eq!(log_count("refused: seat locked"), locked + 1);
+    assert_nothing_local(&r);
+}
+
+fn the_first_answer_decides_and_the_slow_seat_is_shut() {
+    let seats = Arc::new(FakeSeats {
+        connected: vec![
+            seat("slow", Answer::Sign, Duration::from_secs(20)),
+            seat("fast", Answer::Sign, Duration::from_millis(100)),
+        ],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, true);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    assert_eq!(send(&p, &login.sign), signed_by("fast"));
+    // Its card closes: the connection is shut.
+    let until = Instant::now() + Duration::from_secs(5);
+    while !seats.heard_by("slow").iter().any(|m| m == CLOSED) {
+        assert!(
+            Instant::now() < until,
+            "the slow seat's connection was not shut"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(seats.heard_by("slow")[1], login.sign, "it was asked too");
+}
+
+fn a_plain_publickey_login_is_not_relayed() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("legion"),
+        connected: vec![seat("legion", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p = peer(&r, &["laptop"]);
+    let why = log_count("not relayed: a plain publickey login");
+    let reply = send(&p, &plain_login(&r.touch, "ntw"));
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed here");
+    assert_ne!(reply, signed_by("legion"));
+    assert_eq!(log_count("not relayed: a plain publickey login"), why + 1);
+    assert_eq!(cards(&r).len(), 1, "this seat's own card");
+    assert!(seats.heard_by("legion").is_empty(), "legion heard nothing");
+}
+
+fn a_choice_relays_even_when_this_seat_could_sign() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("legion"),
+        connected: vec![
+            seat("legion", Answer::Sign, Duration::ZERO),
+            seat("asus", Answer::Sign, Duration::ZERO),
+        ],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    assert_eq!(send(&p, &login.sign), signed_by("legion"));
+    assert_nothing_local(&r);
+    assert!(seats.heard_by("asus").is_empty(), "only the chosen seat");
+}
+
+fn a_chosen_seat_that_is_not_connected_fails_with_no_local_sign() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("legion"),
+        connected: vec![seat("asus", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    let why = log_count("legion chosen but not connected");
+    assert_eq!(send(&p, &login.sign), vec![wire::FAILURE]);
+    assert_eq!(log_count("legion chosen but not connected"), why + 1);
+    assert_nothing_local(&r);
+    assert!(seats.heard_by("asus").is_empty(), "no other seat is asked");
+}
+
+fn an_unplugged_key_relays() {
+    let seats = Arc::new(FakeSeats {
+        connected: vec![seat("legion", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    r.auth.unplug(DEV);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    assert_eq!(send(&p, &login.sign), signed_by("legion"));
+    assert_nothing_local(&r);
+}
+
+fn an_unlocked_seat_with_the_key_plugged_and_no_choice_signs_locally() {
+    let seats = Arc::new(FakeSeats {
+        connected: vec![seat("legion", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    let reply = send(&p, &login.sign);
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed here");
+    assert_ne!(reply, signed_by("legion"));
+    assert_eq!(cards(&r).len(), 1, "this seat's own card");
+    assert!(seats.heard_by("legion").is_empty(), "legion heard nothing");
+}
+
+fn an_unverified_caller_is_not_relayed() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("legion"),
+        connected: vec![seat("legion", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = build(
+        Path::new("/nonexistent/ssh"),
+        Limits::default(),
+        Duration::from_millis(50),
+        Seat {
+            relay: Some(Arc::clone(&seats) as Arc<dyn RelaySeats>),
+            ..Seat::default()
+        },
+    );
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    let why = log_count("not relayed: the caller is not a verified ssh");
+    // The touch key still signs here, with a card that says the caller is unverified.
+    let reply = send(&p, &login.sign);
+    assert_eq!(reply[0], wire::SIGN_RESPONSE, "signed here");
+    assert_ne!(reply, signed_by("legion"));
+    assert_eq!(
+        log_count("not relayed: the caller is not a verified ssh"),
+        why + 1
+    );
+    assert!(seats.heard_by("legion").is_empty(), "legion heard nothing");
+}
+
+/// Every test, named as its function is.
+fn tests() -> Vec<(&'static str, fn())> {
+    macro_rules! named {
+        ($($test:ident),* $(,)?) => {
+            vec![$((stringify!($test), $test as fn())),*]
+        };
+    }
+    named![
+        caller_command_line_with_control_chars_is_escaped,
+        huge_caller_argv_is_capped_and_the_pin_fetch_still_fits,
+        unverified_caller_command_line_is_not_shown,
+        local_login_card_shows_the_callers_ssh_command_line,
+        two_local_logins_queue_not_refused,
+        verified_ssh_caller,
+        ssh_with_a_plain_config_file_verified,
+        non_ssh_caller_unverified_and_pin_key_refused,
+        ssh_with_security_key_provider_override_unverified,
+        plain_publickey_login_shows_reported_destination,
+        hostbound_login_shows_verified_destination,
+        login_not_in_key_logins_refused_without_card,
+        approval_on_local_socket_refused,
+        listing_offers_login_keys_only,
+        loader_variables_make_a_caller_unverified,
+        a_reported_alias_is_matched_as_its_host,
+        a_locked_seat_relays_to_the_one_connected_seat_and_it_signs,
+        a_seat_that_refuses_gives_byte_28,
+        no_connected_seat_fails_as_a_locked_seat_does,
+        the_first_answer_decides_and_the_slow_seat_is_shut,
+        a_plain_publickey_login_is_not_relayed,
+        a_choice_relays_even_when_this_seat_could_sign,
+        a_chosen_seat_that_is_not_connected_fails_with_no_local_sign,
+        an_unplugged_key_relays,
+        an_unlocked_seat_with_the_key_plugged_and_no_choice_signs_locally,
+        an_unverified_caller_is_not_relayed,
+    ]
+}
+
 fn main() {
     if let Some(socket) = std::env::var_os(PEER_SOCKET) {
         relay(&socket);
         return;
     }
-    let tests: [(&str, fn()); 16] = [
-        (
-            "caller_command_line_with_control_chars_is_escaped",
-            caller_command_line_with_control_chars_is_escaped,
-        ),
-        (
-            "huge_caller_argv_is_capped_and_the_pin_fetch_still_fits",
-            huge_caller_argv_is_capped_and_the_pin_fetch_still_fits,
-        ),
-        (
-            "unverified_caller_command_line_is_not_shown",
-            unverified_caller_command_line_is_not_shown,
-        ),
-        (
-            "local_login_card_shows_the_callers_ssh_command_line",
-            local_login_card_shows_the_callers_ssh_command_line,
-        ),
-        (
-            "two_local_logins_queue_not_refused",
-            two_local_logins_queue_not_refused,
-        ),
-        ("verified_ssh_caller", verified_ssh_caller),
-        (
-            "ssh_with_a_plain_config_file_verified",
-            ssh_with_a_plain_config_file_verified,
-        ),
-        (
-            "non_ssh_caller_unverified_and_pin_key_refused",
-            non_ssh_caller_unverified_and_pin_key_refused,
-        ),
-        (
-            "ssh_with_security_key_provider_override_unverified",
-            ssh_with_security_key_provider_override_unverified,
-        ),
-        (
-            "plain_publickey_login_shows_reported_destination",
-            plain_publickey_login_shows_reported_destination,
-        ),
-        (
-            "hostbound_login_shows_verified_destination",
-            hostbound_login_shows_verified_destination,
-        ),
-        (
-            "login_not_in_key_logins_refused_without_card",
-            login_not_in_key_logins_refused_without_card,
-        ),
-        (
-            "approval_on_local_socket_refused",
-            approval_on_local_socket_refused,
-        ),
-        (
-            "listing_offers_login_keys_only",
-            listing_offers_login_keys_only,
-        ),
-        (
-            "loader_variables_make_a_caller_unverified",
-            loader_variables_make_a_caller_unverified,
-        ),
-        (
-            "a_reported_alias_is_matched_as_its_host",
-            a_reported_alias_is_matched_as_its_host,
-        ),
-    ];
+    let tests = tests();
     // Arguments not starting with '-' filter by name, as libtest's do.
     let filters: Vec<String> = std::env::args()
         .skip(1)

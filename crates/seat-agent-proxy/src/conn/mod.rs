@@ -11,9 +11,10 @@ use fido::FidoError;
 
 use crate::State;
 use crate::binds::Binds;
-use crate::card::{self, Request};
+use crate::card::{self, Dest, Request};
 use crate::keys::EnrolledKey;
 use crate::local::Caller;
+use crate::relay;
 
 mod card_wait;
 mod pin_flow;
@@ -174,6 +175,22 @@ fn sign(
         let card_secs = if key.needs_pin() { waits.1 } else { waits.0 };
         (request, key, card_secs)
     };
+    if let Front::Local(caller) = front
+        && let Some(reply) = relayed(
+            state,
+            &Relaying {
+                stream,
+                caller,
+                request: &request,
+                key: &key,
+                payload,
+                binds,
+                card_secs,
+            },
+        )
+    {
+        return reply;
+    }
     if let Front::Local(c) = front
         && !c.verified
         && key.needs_pin()
@@ -227,6 +244,34 @@ fn sign(
         data: data.to_vec(),
     };
     at_the_card(state, stream, shown, &card.command, job, pin, deadline)
+}
+
+/// A local login that may go to another seat.
+struct Relaying<'a> {
+    stream: &'a UnixStream,
+    caller: &'a Caller,
+    request: &'a Request,
+    key: &'a EnrolledKey,
+    payload: &'a [u8],
+    binds: &'a Binds,
+    card_secs: u64,
+}
+
+/// The reply from another seat, when the relay takes this login; `None` leaves it to this seat.
+/// No card, turn or pending place is taken here.
+fn relayed(state: &Arc<State>, r: &Relaying) -> Option<Vec<u8>> {
+    let seats = state.deps.relay.as_deref()?;
+    let ask = relay::Ask {
+        caller: r.caller,
+        binds: r.binds,
+        payload: r.payload,
+        host_bound: matches!(r.request, Request::Login(_, Dest::Verified(_))),
+        card_secs: r.card_secs,
+        log: state.deps.log,
+    };
+    // This seat signs only when unlocked with a plugged key that holds the credential.
+    let can_sign_here = || !state.deps.lock.locked() && state.keyops.find_device(r.key).is_some();
+    relay::route(seats, &ask, &can_sign_here, &|| !peer_gone(r.stream))
 }
 
 /// The socket, key and request a sign claims a turn for.
