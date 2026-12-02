@@ -200,30 +200,50 @@ fn plain_config(path: &Path, uid: u32, home: Option<&Path>) -> bool {
     if path == Path::new("none") {
         return true;
     }
-    let private = |m: &std::fs::Metadata| m.uid() == uid && m.mode() & 0o022 == 0;
     let Some(folder) = path.parent() else {
         return false;
     };
-    let folder_ok = std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir() && private(&m));
-    let ancestors_ok = folder.ancestors().skip(1).all(|a| {
-        std::fs::symlink_metadata(a).is_ok_and(|m| {
-            m.is_dir()
-                && (m.uid() == 0 || m.uid() == uid)
-                && (m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0)
-        })
-    });
-    let file_ok = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && private(&m));
-    if !path.is_absolute() || !folder_ok || !ancestors_ok || !file_ok {
+    let file_ok = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && private(&m, uid));
+    if !path.is_absolute() || !folder_plain(folder, uid) || !file_ok {
         return false;
     }
+    read_plain(path, uid).is_some_and(|text| plain_config_text(&text, home))
+}
+
+/// Whether `m` is owned by `uid` and writable by no one else.
+fn private(m: &std::fs::Metadata, uid: u32) -> bool {
+    m.uid() == uid && m.mode() & 0o022 == 0
+}
+
+/// Whether `folder` is a real directory private to `uid`, under real directories owned by root or
+/// `uid` that others cannot write unless sticky.
+fn folder_plain(folder: &Path, uid: u32) -> bool {
+    let folder_ok = std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir() && private(&m, uid));
+    folder_ok
+        && folder.ancestors().skip(1).all(|a| {
+            std::fs::symlink_metadata(a).is_ok_and(|m| {
+                m.is_dir()
+                    && (m.uid() == 0 || m.uid() == uid)
+                    && (m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0)
+            })
+        })
+}
+
+/// The text of the file at `path`, read through one open handle that is still a regular file
+/// private to `uid`, at most [`CONFIG_MAX_BYTES`].
+fn read_plain(path: &Path, uid: u32) -> Option<String> {
     let mut text = String::new();
-    let read = std::fs::File::open(path).is_ok_and(|f| {
-        f.metadata().is_ok_and(|m| m.is_file() && private(&m))
-            && f.take(CONFIG_MAX_BYTES + 1)
-                .read_to_string(&mut text)
-                .is_ok()
-    });
-    read && text.len() as u64 <= CONFIG_MAX_BYTES && plain_config_text(&text, home)
+    let file = std::fs::File::open(path).ok()?;
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && private(&m, uid))
+    {
+        return None;
+    }
+    file.take(CONFIG_MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= CONFIG_MAX_BYTES).then_some(text)
 }
 
 /// Whether config text sets only [`PLAIN_KEYWORDS`] with one plain word each, `Host` lines, and
@@ -231,7 +251,6 @@ fn plain_config(path: &Path, uid: u32, home: Option<&Path>) -> bool {
 /// Only printable ASCII and ssh's own whitespace (space, tab, CR before LF, LF) are allowed, so nothing
 /// depends on where Rust and ssh disagree about Unicode spaces or a NUL.
 fn plain_config_text(text: &str, home: Option<&Path>) -> bool {
-    let ssh_space = |c: char| matches!(c, ' ' | '\t' | '\r');
     if !text
         .chars()
         .all(|c| c.is_ascii_graphic() || ssh_space(c) || c == '\n')
@@ -240,33 +259,42 @@ fn plain_config_text(text: &str, home: Option<&Path>) -> bool {
         return false;
     }
     let own = home.map(|h| h.join(".ssh/config"));
-    text.split('\n').all(|raw| {
-        let l = raw.trim_matches(ssh_space);
-        if l.is_empty() || l.starts_with('#') {
-            return true;
-        }
-        let (keyword, rest) = l
-            .split_once(|c: char| ssh_space(c) || c == '=')
-            .unwrap_or((l, ""));
-        let value = rest.trim_start_matches(|c: char| ssh_space(c) || c == '=');
-        if keyword.eq_ignore_ascii_case("Host") {
-            return !value.is_empty() && !value.contains('#');
-        }
-        if keyword.eq_ignore_ascii_case("Include") {
-            let path = value
-                .strip_prefix('"')
-                .and_then(|v| v.strip_suffix('"'))
-                .unwrap_or(value);
-            return path == "~/.ssh/config"
-                || path == "/etc/ssh/ssh_config"
-                || own.as_deref().is_some_and(|o| Path::new(path) == o);
-        }
-        PLAIN_KEYWORDS
-            .iter()
-            .any(|k| keyword.eq_ignore_ascii_case(k))
-            && !value.is_empty()
-            && value.chars().all(|c| c.is_ascii_alphanumeric())
-    })
+    text.split('\n').all(|raw| plain_line(raw, own.as_deref()))
+}
+
+/// ssh's own whitespace within a line.
+fn ssh_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r')
+}
+
+/// Whether one config line is blank, a comment, a `Host` line, an `Include` of `own` or the
+/// system config, or a plain keyword with one plain word.
+fn plain_line(raw: &str, own: Option<&Path>) -> bool {
+    let l = raw.trim_matches(ssh_space);
+    if l.is_empty() || l.starts_with('#') {
+        return true;
+    }
+    let (keyword, rest) = l
+        .split_once(|c: char| ssh_space(c) || c == '=')
+        .unwrap_or((l, ""));
+    let value = rest.trim_start_matches(|c: char| ssh_space(c) || c == '=');
+    if keyword.eq_ignore_ascii_case("Host") {
+        return !value.is_empty() && !value.contains('#');
+    }
+    if keyword.eq_ignore_ascii_case("Include") {
+        let path = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(value);
+        return path == "~/.ssh/config"
+            || path == "/etc/ssh/ssh_config"
+            || own.is_some_and(|o| Path::new(path) == o);
+    }
+    PLAIN_KEYWORDS
+        .iter()
+        .any(|k| keyword.eq_ignore_ascii_case(k))
+        && !value.is_empty()
+        && value.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// The host in ssh's destination: `[user@]host` or `ssh://[user@]host[:port]`.

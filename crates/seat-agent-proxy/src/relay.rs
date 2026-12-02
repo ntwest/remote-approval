@@ -2,9 +2,11 @@
 //!
 //! A verified local caller's host-bound login, which this seat's allowed check passed, goes to
 //! the seat the owner chose with `approval-seat` (for the caller's herdr pane, else for
-//! everything). With no live choice it stays here when this seat can sign, and otherwise goes
-//! to every connected seat at once. The first answer decides, and the other connections are
-//! shut, which closes their cards. This seat shows no card and takes no auth turn.
+//! everything). With no live choice a locked seat goes to every connected seat at once, and an
+//! unlocked one signs here unless its turn finds no plugged key, when the turn is released and
+//! the login goes to every connected seat. No key is touched outside the auth turn. The first
+//! answer decides, and the other connections are shut, which closes their cards. This seat
+//! shows no card and holds no auth turn while a login is relayed.
 //!
 //! A choice's clock restarts when an approval uses it. That note is written as root, and this
 //! service runs as the user, so a relayed login does not write it: the choice still lasts
@@ -147,13 +149,14 @@ pub(crate) struct Ask<'a> {
 
 /// The reply to `ask` when it goes to another seat; `None` when this seat handles it as usual.
 ///
-/// `can_sign_here` says whether this seat is unlocked with a plugged key holding the
-/// credential; it is asked only when no choice is live. `asker_here` is false once the local ssh
-/// has gone, which withdraws the request at every seat.
+/// This is the first look, before the seat's turn, and it never touches a key. A live choice
+/// decides. With none, a locked seat goes to every connected seat; an unlocked one is left to
+/// sign here, and [`route_unsignable`] runs if its turn finds no key. `asker_here` is false once
+/// the local ssh has gone, which withdraws the request at every seat.
 pub(crate) fn route(
     seats: &dyn RelaySeats,
     ask: &Ask,
-    can_sign_here: &dyn Fn() -> bool,
+    locked: bool,
     asker_here: &dyn Fn() -> bool,
 ) -> Option<Vec<u8>> {
     let log = ask.log;
@@ -165,24 +168,43 @@ pub(crate) fn route(
         log("not relayed: a plain publickey login, which a remote seat refuses");
         return None;
     }
-    let contenders = if let Some(name) = seats.chosen(ask.caller) {
+    if let Some(name) = seats.chosen(ask.caller) {
         let Some(stream) = seats.connect(&name) else {
             log(&format!("{name} chosen but not connected"));
             return Some(vec![wire::FAILURE]);
         };
-        vec![(name, stream)]
+        return Some(relay(&[(name, stream)], ask, asker_here));
+    }
+    if locked {
+        return relay_all(seats, ask, asker_here);
+    }
+    None
+}
+
+/// The second look, for an unlocked seat whose turn found no plugged key holding the credential,
+/// once the turn is released and no card was shown. No choice was live at the first look, so
+/// the login goes to every connected seat. `None` leaves the failure to this seat.
+pub(crate) fn route_unsignable(
+    seats: &dyn RelaySeats,
+    ask: &Ask,
+    asker_here: &dyn Fn() -> bool,
+) -> Option<Vec<u8>> {
+    // The first look logged why a login that cannot be relayed is not.
+    if ask.caller.verified && ask.host_bound {
+        relay_all(seats, ask, asker_here)
     } else {
-        if can_sign_here() {
-            return None;
-        }
-        let all = seats.connect_all();
-        if all.is_empty() {
-            log("no connected seat to relay to");
-            return None;
-        }
-        all
-    };
-    Some(relay(&contenders, ask, asker_here))
+        None
+    }
+}
+
+/// Relays to every connected seat; `None`, logged, when there is none.
+fn relay_all(seats: &dyn RelaySeats, ask: &Ask, asker_here: &dyn Fn() -> bool) -> Option<Vec<u8>> {
+    let all = seats.connect_all();
+    if all.is_empty() {
+        (ask.log)("no connected seat to relay to");
+        return None;
+    }
+    Some(relay(&all, ask, asker_here))
 }
 
 /// How a seat's side of the conversation ended: its reply to return, or why it dropped out.

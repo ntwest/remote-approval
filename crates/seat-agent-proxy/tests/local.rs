@@ -118,10 +118,19 @@ struct FakeSeats {
     choice: Option<&'static str>,
     connected: Vec<FakeSeat>,
     heard: Heard,
+    /// The auth turn's gate, once the test has a rig; asking it when a seat is connected to
+    /// shows whether this seat's turn was still held then.
+    gate: Mutex<Option<Arc<Gate>>>,
+    /// Whether the turn was out each time a seat was connected to.
+    turn_out: Mutex<Vec<bool>>,
 }
 
 impl FakeSeats {
     fn serve(&self, seat: &FakeSeat) -> UnixStream {
+        if let Some(gate) = &*self.gate.lock().expect("gate") {
+            let out = *gate.busy.lock().expect("busy");
+            self.turn_out.lock().expect("turn_out").push(out);
+        }
         let (ours, theirs) = UnixStream::pair().expect("pair");
         let (name, answer, delay) = (seat.name.to_owned(), seat.answer, seat.delay);
         let heard = Arc::clone(&self.heard);
@@ -1004,17 +1013,41 @@ fn a_chosen_seat_that_is_not_connected_fails_with_no_local_sign() {
     assert!(seats.heard_by("asus").is_empty(), "no other seat is asked");
 }
 
-fn an_unplugged_key_relays() {
+fn an_unplugged_key_relays_after_the_turn_is_released() {
     let seats = Arc::new(FakeSeats {
         connected: vec![seat("legion", Answer::Sign, Duration::ZERO)],
         ..FakeSeats::default()
     });
     let r = relay_rig(&seats, false);
+    *seats.gate.lock().expect("gate") = Some(Arc::clone(&r.queue.gate));
     r.auth.unplug(DEV);
     let p = peer(&r, &["laptop"]);
     let login = hostbound_login(&r, &p);
     assert_eq!(send(&p, &login.sign), signed_by("legion"));
-    assert_nothing_local(&r);
+    // The turn was taken, to find no key, and was free again when the seat was asked.
+    assert_eq!(r.queue.taken.load(Ordering::SeqCst), 1);
+    assert_eq!(*seats.turn_out.lock().expect("turn_out"), [false]);
+    assert!(!*r.queue.gate.busy.lock().expect("busy"));
+    assert_eq!(cards(&r).len(), 0, "no card here");
+    assert_eq!(r.auth.signs(DEV), 0, "no sign at the key");
+}
+
+fn an_unplugged_key_with_no_connected_seat_fails_as_before() {
+    let seats = Arc::new(FakeSeats::default());
+    let r = relay_rig(&seats, false);
+    r.auth.unplug(DEV);
+    let p = peer(&r, &["laptop"]);
+    let login = hostbound_login(&r, &p);
+    let none = log_count("no connected seat to relay to");
+    let nokey = log_count("refused: no plugged security key holds this key");
+    assert_eq!(send(&p, &login.sign), vec![wire::FAILURE]);
+    assert_eq!(log_count("no connected seat to relay to"), none + 1);
+    assert_eq!(
+        log_count("refused: no plugged security key holds this key"),
+        nokey + 1
+    );
+    assert_eq!(cards(&r).len(), 0, "no card");
+    assert_eq!(r.auth.signs(DEV), 0, "no sign at the key");
 }
 
 fn an_unlocked_seat_with_the_key_plugged_and_no_choice_signs_locally() {
@@ -1092,7 +1125,8 @@ fn tests() -> Vec<(&'static str, fn())> {
         a_plain_publickey_login_is_not_relayed,
         a_choice_relays_even_when_this_seat_could_sign,
         a_chosen_seat_that_is_not_connected_fails_with_no_local_sign,
-        an_unplugged_key_relays,
+        an_unplugged_key_relays_after_the_turn_is_released,
+        an_unplugged_key_with_no_connected_seat_fails_as_before,
         an_unlocked_seat_with_the_key_plugged_and_no_choice_signs_locally,
         an_unverified_caller_is_not_relayed,
     ]

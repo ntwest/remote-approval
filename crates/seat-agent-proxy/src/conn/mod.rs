@@ -175,19 +175,10 @@ fn sign(
         let card_secs = if key.needs_pin() { waits.1 } else { waits.0 };
         (request, key, card_secs)
     };
-    if let Front::Local(caller) = front
-        && let Some(reply) = relayed(
-            state,
-            &Relaying {
-                stream,
-                caller,
-                request: &request,
-                key: &key,
-                payload,
-                binds,
-                card_secs,
-            },
-        )
+    let relaying = Relaying::of(front, stream, &request, payload, binds, card_secs);
+    if let Some(reply) = relaying
+        .as_ref()
+        .and_then(|r| relayed(state, r, Look::First))
     {
         return reply;
     }
@@ -202,7 +193,7 @@ fn sign(
         return vec![wire::FAILURE];
     }
     // The pending count and the turn are held until this function returns, which releases both.
-    let Some((dev, deadline, _pending, _turn)) = hold_seat(
+    let (dev, deadline, _pending, _turn) = match hold_seat(
         state,
         &SeatClaim {
             stream,
@@ -212,8 +203,11 @@ fn sign(
             card_secs,
             now,
         },
-    ) else {
-        return vec![wire::FAILURE];
+    ) {
+        Ok(held) => held,
+        // hold_seat dropped the turn, and no card was shown: another seat may have a key.
+        Err(Refused::NoKey) => return relayed_or_failed(state, relaying.as_ref()),
+        Err(Refused::Other) => return vec![wire::FAILURE],
     };
 
     let mut card = card::build(
@@ -251,15 +245,54 @@ struct Relaying<'a> {
     stream: &'a UnixStream,
     caller: &'a Caller,
     request: &'a Request,
-    key: &'a EnrolledKey,
     payload: &'a [u8],
     binds: &'a Binds,
     card_secs: u64,
 }
 
+impl<'a> Relaying<'a> {
+    /// A local request's relay inputs; `None` on the forwarded socket, which never relays.
+    fn of(
+        front: &'a Front,
+        stream: &'a UnixStream,
+        request: &'a Request,
+        payload: &'a [u8],
+        binds: &'a Binds,
+        card_secs: u64,
+    ) -> Option<Self> {
+        match front {
+            Front::Local(caller) => Some(Self {
+                stream,
+                caller,
+                request,
+                payload,
+                binds,
+                card_secs,
+            }),
+            Front::Forwarded => None,
+        }
+    }
+}
+
+/// The relay's reply for a sign whose turn found no plugged key, or `FAILURE`.
+fn relayed_or_failed(state: &Arc<State>, relaying: Option<&Relaying>) -> Vec<u8> {
+    relaying
+        .and_then(|r| relayed(state, r, Look::NoKey))
+        .unwrap_or_else(|| vec![wire::FAILURE])
+}
+
+/// When in a sign request the relay is asked.
+#[derive(Clone, Copy)]
+enum Look {
+    /// Before the turn, with no key touched.
+    First,
+    /// After the turn found no plugged key holding the credential, and released.
+    NoKey,
+}
+
 /// The reply from another seat, when the relay takes this login; `None` leaves it to this seat.
-/// No card, turn or pending place is taken here.
-fn relayed(state: &Arc<State>, r: &Relaying) -> Option<Vec<u8>> {
+/// No card, turn, pending place or key is taken here.
+fn relayed(state: &Arc<State>, r: &Relaying, look: Look) -> Option<Vec<u8>> {
     let seats = state.deps.relay.as_deref()?;
     let ask = relay::Ask {
         caller: r.caller,
@@ -269,9 +302,11 @@ fn relayed(state: &Arc<State>, r: &Relaying) -> Option<Vec<u8>> {
         card_secs: r.card_secs,
         log: state.deps.log,
     };
-    // This seat signs only when unlocked with a plugged key that holds the credential.
-    let can_sign_here = || !state.deps.lock.locked() && state.keyops.find_device(r.key).is_some();
-    relay::route(seats, &ask, &can_sign_here, &|| !peer_gone(r.stream))
+    let asker_here = || !peer_gone(r.stream);
+    match look {
+        Look::First => relay::route(seats, &ask, state.deps.lock.locked(), &asker_here),
+        Look::NoKey => relay::route_unsignable(seats, &ask, &asker_here),
+    }
 }
 
 /// The socket, key and request a sign claims a turn for.
@@ -284,12 +319,19 @@ struct SeatClaim<'a> {
     now: u64,
 }
 
+/// Why a sign was not held: no plugged key holds the credential (the turn is released and
+/// nothing was shown), or any other refusal.
+enum Refused {
+    NoKey,
+    Other,
+}
+
+/// What a sign holds until it ends: the device, the card deadline, the pending place and the turn.
+type Held<'a> = (String, Instant, Pending<'a>, Box<dyn crate::Turn>);
+
 /// Takes this socket's pending place and the seat's turn, and the device that holds `key`.
-/// `None` is logged. The pending place and the turn stay taken until the caller drops them.
-fn hold_seat<'a>(
-    state: &'a Arc<State>,
-    claim: &SeatClaim<'_>,
-) -> Option<(String, Instant, Pending<'a>, Box<dyn crate::Turn>)> {
+/// A refusal is logged. The pending place and the turn stay taken until the caller drops them.
+fn hold_seat<'a>(state: &'a Arc<State>, claim: &SeatClaim<'_>) -> Result<Held<'a>, Refused> {
     let log = state.deps.log;
     // Each socket has its own cap; a local request then waits for its turn like any other.
     let (count, cap) = match claim.front {
@@ -298,7 +340,7 @@ fn hold_seat<'a>(
     };
     let Some(pending) = Pending::take(count, cap) else {
         log("refused: too many requests");
-        return None;
+        return Err(Refused::Other);
     };
     let secs_left = match claim.request {
         Request::Approval(c) => c
@@ -316,22 +358,22 @@ fn hold_seat<'a>(
         } else {
             "refused: request withdrawn"
         });
-        return None;
+        return Err(Refused::Other);
     };
     if !asker_here() {
         log("refused: request withdrawn");
-        return None;
+        return Err(Refused::Other);
     }
     if refused_locked(state) {
-        return None;
+        return Err(Refused::Other);
     }
     // In the turn, so nothing else on this seat is at the key while it is asked; dropping the
     // turn on a refusal releases it.
     let Some(dev) = state.keyops.find_device(claim.key) else {
         log("refused: no plugged security key holds this key");
-        return None;
+        return Err(Refused::NoKey);
     };
-    Some((dev, deadline, pending, turn))
+    Ok((dev, deadline, pending, turn))
 }
 
 /// Whether the seat is locked, logged when it is.
