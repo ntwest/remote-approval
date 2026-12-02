@@ -112,6 +112,8 @@ may import `agent-wire-src`, `requester-src`, `seat-choice-src`, `seat-locator-s
 `seat-agent-proxy-conn` gains `seat-agent-proxy-relay` in `may_import`. Both changes need the
 owner's agreement.
 
+Owner approved over-budget items: 2026-12-02: "approved"
+
 ## Library search
 
 not needed: the change reuses the workspace's socket-resolver, race pattern and agent-wire code
