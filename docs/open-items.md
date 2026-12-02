@@ -16,7 +16,15 @@ Each item gives its state, the evidence, and the next step. Done items stay list
 
    Unverified hypothesis, from the code only: the polkit rule spawns `approval-record` for every authorization check that no earlier rule decided. `find_for_user_at` in `crates/requester/src/record.rs` treats any second live record as ambiguous, even one of another user. So any other polkit check whose subject is still alive, inside the 25-second window, is enough.
 
-   Next step: read basement's journal for that minute. If the hypothesis holds, decide whether the rule should record only `org.freedesktop.policykit.exec`, the action `pkexec` asks for.
+   It happened again on Legion on 2026-12-01 at 21:43:32 EST, on the first labelled check of
+   release `03a7039` (`APPROVE-RELEASE-03a7039-legion`). Legion's shell had been restarted by that
+   install 15 seconds earlier, at 21:43:17. The next request, 32 seconds later, was not
+   ambiguous. Legion still ran the `approve-pam` from before `ca4e4bd`, so the log does not name
+   the other record. polkitd does not log checks that succeed, so the journal cannot show them
+   either.
+
+   Next step: install master's `approve-pam` (`ca4e4bd` names each live record) on the targets,
+   and read the competitor's `comm` the next time it happens. If the hypothesis holds, decide whether the rule should record only `org.freedesktop.policykit.exec`, the action `pkexec` asks for.
 4. **The Herdr-client seat source is not built.** That is step 4 of the 22 November design's seat order. It waits on `herdr client list` saying which machine is attached to which pane. `crates/seat-locator/src/lib.rs` records this. Next step: none until Herdr exposes that.
 5. **`herdr-ssh-keeper` was stopped on 2026-11-27.** The handoff says to ask the owner before starting it, because it can open touch cards. No later fact says it was restarted. Next step: ask the owner.
 6. **The seat key service design still reads "waiting for the owner's approval".** That design is `docs/specs/2026-11-24-seat-key-service-design.md` in omarchy-auth-prompts, and the service is built and installed on all three seats. Next step: the owner marks it approved, or the omarchy-auth-prompts session marks it as built.
