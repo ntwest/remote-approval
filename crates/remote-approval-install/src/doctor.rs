@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::Paths;
-use crate::target::{PAM_LINE, PAM_REFUSED_LINE};
+use crate::target::{PAM_LINE, PAM_LINE_WITHOUT_QUIET, PAM_REFUSED_LINE};
 
 /// How one check came out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,21 @@ fn file(path: &Path) -> Status {
     }
 }
 
+/// The first auth line. The line without `quiet` still approves; it only lets `pam_exec` add an error
+/// to the PAM conversation, so it is a warning, not a failure.
+fn first_line_check(first_auth: Option<&str>) -> Check {
+    if first_auth == Some(PAM_LINE_WITHOUT_QUIET) {
+        return with(
+            Status::Warning,
+            "approve-pam is the first auth line of polkit-1, but without `quiet`; reinstall to update",
+        );
+    }
+    check(
+        first_auth == Some(PAM_LINE),
+        "approve-pam is the first auth line of polkit-1",
+    )
+}
+
 /// Target checks.
 #[must_use]
 pub fn target(p: &Paths) -> Vec<Check> {
@@ -56,10 +71,7 @@ pub fn target(p: &Paths) -> Vec<Check> {
         .map(str::trim);
     let (first_auth, second_auth) = (auth.next(), auth.next());
     let mut out = vec![
-        check(
-            first_auth == Some(PAM_LINE),
-            "approve-pam is the first auth line of polkit-1",
-        ),
+        first_line_check(first_auth),
         check(
             second_auth == Some(PAM_REFUSED_LINE),
             "a seat's refusal stops polkit-1 (second auth line)",

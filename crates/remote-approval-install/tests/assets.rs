@@ -75,7 +75,7 @@ fn the_polkit_rule_runs_the_installed_recorder() {
 
 #[test]
 fn the_pam_lines_run_the_installed_approve_pam() {
-    assert!(PAM_LINE.ends_with(&format!("pam_exec.so {}", layout::APPROVE_PAM)));
+    assert!(PAM_LINE.ends_with(&format!("pam_exec.so quiet {}", layout::APPROVE_PAM)));
     assert!(PAM_REFUSED_LINE.ends_with(&format!(
         "{} {}",
         layout::APPROVE_PAM,

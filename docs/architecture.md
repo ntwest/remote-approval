@@ -285,7 +285,7 @@ pub const REFUSED_BY_OWNER: u8 = 28;
 PAM lines, verbatim from `remote-approval-install`:
 
 ```text
-auth [success=done default=ignore] pam_exec.so /usr/local/lib/remote-approval/approve-pam
+auth [success=done default=ignore] pam_exec.so quiet /usr/local/lib/remote-approval/approve-pam
 auth [success=die default=ignore] pam_exec.so quiet quiet_log /usr/local/lib/remote-approval/approve-pam --was-refused
 ```
 

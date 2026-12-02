@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use machine_config::{SeatConfig, TargetConfig, load_seat, load_target};
 use remote_approval_install::seat::{self, BLOCK_BEGIN, BLOCK_END, GENERATED, SeatOptions};
-use remote_approval_install::target::{self, PAM_LINE, PAM_REFUSED_LINE, RC_MARK};
+use remote_approval_install::target::{
+    self, PAM_LINE, PAM_LINE_WITHOUT_QUIET, PAM_REFUSED_LINE, RC_MARK,
+};
 use remote_approval_install::{Paths, doctor};
 
 const PAM: &str = "auth      [success=1 default=ignore]  pam_exec.so quiet quiet_log /usr/local/lib/omarchy-auth-prompts/bin/auth-turn-pam\nauth      sufficient pam_u2f.so cue authfile=/etc/fido2/fido2\nauth      required pam_unix.so\n\naccount   required pam_unix.so\n";
@@ -563,6 +565,86 @@ fn an_older_install_gains_the_refusal_line() {
     let text = fs::read_to_string(&pam).expect("pam");
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(&lines[..2], [PAM_LINE, PAM_REFUSED_LINE]);
+}
+
+/// An install made before `quiet`: the same file, backup and checksum, with the old first line.
+fn install_with_old_line(e: &Env) -> std::path::PathBuf {
+    target::install_root(&e.p, None, &mut quiet()).expect("install");
+    let pam = e.p.sys("/etc/pam.d/polkit-1");
+    let text = fs::read_to_string(&pam).expect("pam");
+    assert!(text.contains(PAM_LINE), "{text}");
+    fs::write(&pam, text.replace(PAM_LINE, PAM_LINE_WITHOUT_QUIET)).expect("old line");
+    pam
+}
+
+#[test]
+fn a_fresh_install_writes_the_quiet_line() {
+    let e = env();
+    target::install_root(&e.p, None, &mut quiet()).expect("install");
+    let text = fs::read_to_string(e.p.sys("/etc/pam.d/polkit-1")).expect("pam");
+    assert_eq!(
+        text.lines().next(),
+        Some(
+            "auth [success=done default=ignore] pam_exec.so quiet /usr/local/lib/remote-approval/approve-pam"
+        )
+    );
+    assert!(!text.contains("quiet_log /usr/local/lib/remote-approval/approve-pam\n"));
+}
+
+#[test]
+fn a_reinstall_replaces_the_line_without_quiet() {
+    let e = env();
+    let pam = install_with_old_line(&e);
+    target::install_root(&e.p, None, &mut quiet()).expect("reinstall");
+    let text = fs::read_to_string(&pam).expect("pam");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(&lines[..2], [PAM_LINE, PAM_REFUSED_LINE]);
+    assert!(
+        !text.lines().any(|l| l.trim() == PAM_LINE_WITHOUT_QUIET),
+        "{text}"
+    );
+    assert_eq!(
+        text.lines().filter(|l| l.contains("approve-pam")).count(),
+        2
+    );
+    assert_eq!(text.lines().filter(|l| l.trim() == PAM_LINE).count(), 1);
+}
+
+#[test]
+fn uninstall_from_an_install_with_the_old_line_restores_the_backup() {
+    let e = env();
+    let pam = install_with_old_line(&e);
+    let backup = e.p.sys("/etc/pam.d/polkit-1.remote-approval-backup");
+    assert_eq!(fs::read_to_string(&backup).expect("backup"), PAM);
+    target::uninstall_root(&e.p, &mut quiet()).expect("uninstall");
+    assert_eq!(fs::read_to_string(&pam).expect("pam"), PAM);
+    assert!(!backup.exists());
+}
+
+#[test]
+fn uninstall_takes_out_the_old_line_when_the_file_changed() {
+    let e = env();
+    let pam = install_with_old_line(&e);
+    let text = fs::read_to_string(&pam).expect("pam");
+    fs::write(&pam, format!("{text}# later edit\n")).expect("edit");
+    target::uninstall_root(&e.p, &mut quiet()).expect("uninstall");
+    assert_eq!(
+        fs::read_to_string(&pam).expect("pam"),
+        format!("{PAM}# later edit\n")
+    );
+}
+
+#[test]
+fn doctor_warns_to_reinstall_over_the_line_without_quiet() {
+    let e = env();
+    install_with_old_line(&e);
+    let checks = doctor::target(&e.p);
+    let first = checks
+        .iter()
+        .find(|c| c.what.contains("first auth line"))
+        .expect("first-line check");
+    assert_eq!(first.status, doctor::Status::Warning, "{first:?}");
+    assert!(first.what.contains("reinstall to update"), "{first:?}");
 }
 
 #[test]
