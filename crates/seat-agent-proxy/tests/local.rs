@@ -494,6 +494,27 @@ fn ssh_with_a_plain_config_file_verified() {
     let refusals = log_count("unverified caller");
     assert_eq!(send(&p, &plain_login(&r.pin, "ntw")), vec![wire::FAILURE]);
     assert_eq!(log_count("unverified caller"), refusals + 1);
+    // Every `-F` must be plain, and a missing or relative one is not.
+    let plain = dir.path().join("plain");
+    std::fs::write(&plain, "Host *\n  BatchMode yes\n").expect("write");
+    std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o600)).expect("mode");
+    let plain = plain.to_str().expect("utf-8");
+    let missing = dir.path().join("missing");
+    for args in [
+        &["-F", plain, "-F", path, "laptop"][..],
+        &["-F", path, "-F", plain, "laptop"],
+        &["-F", missing.to_str().expect("utf-8"), "laptop"],
+        &["-F", "config", "laptop"],
+    ] {
+        let p = peer(&r, args);
+        let refusals = log_count("unverified caller");
+        assert_eq!(
+            send(&p, &plain_login(&r.pin, "ntw")),
+            vec![wire::FAILURE],
+            "{args:?}"
+        );
+        assert_eq!(log_count("unverified caller"), refusals + 1, "{args:?}");
+    }
 }
 
 fn ssh_with_security_key_provider_override_unverified() {

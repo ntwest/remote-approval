@@ -16,13 +16,16 @@ const TAKES_ARGUMENT: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 /// `-I` sets `PKCS11Provider`. `-F` names a config file that may set any of them: the file is
 /// read, and only a plain one passes (see [`plain_config`]).
 /// `HostName` and `CanonicalizeHostname` in `~/.ssh/config` stay outside this check: the command
-/// line is what this reads.
-const OVERRIDES: [&str; 5] = [
+/// line is what this reads. `Include` and `Match` read another file or run a program, which may
+/// set any of them.
+const OVERRIDES: [&str; 7] = [
     "SecurityKeyProvider",
     "PKCS11Provider",
     "ProxyCommand",
     "HostName",
     "CanonicalizeHostname",
+    "Include",
+    "Match",
 ];
 
 /// The process on the other end of a local connection.
@@ -186,19 +189,31 @@ const PLAIN_KEYWORDS: [&str; 9] = [
 ];
 
 /// Whether `-F` file `path` is plain: `none`, or an absolute, regular file, not a link, owned by
-/// `uid` in a folder owned by `uid`, neither writable by anyone else, whose text passes
-/// [`plain_config_text`]. Herdr's remote connections write such a file.
+/// `uid` in a folder owned by `uid`, neither writable by anyone else, under folders that are not
+/// links, are owned by root or `uid`, and that nobody else can write to unless sticky, like
+/// `/tmp`; and whose text passes [`plain_config_text`]. Herdr's remote connections write such a
+/// file, and keep it while they run.
+///
+/// The file is read when the caller asks to sign, not when ssh read it; only `uid` can change it
+/// in between, the accepted same-user limit. The path is read in the seat's own mount namespace.
 fn plain_config(path: &Path, uid: u32, home: Option<&Path>) -> bool {
     if path == Path::new("none") {
         return true;
     }
     let private = |m: &std::fs::Metadata| m.uid() == uid && m.mode() & 0o022 == 0;
-    let folder_ok = path
-        .parent()
-        .and_then(|p| std::fs::symlink_metadata(p).ok())
-        .is_some_and(|m| m.is_dir() && private(&m));
+    let Some(folder) = path.parent() else {
+        return false;
+    };
+    let folder_ok = std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir() && private(&m));
+    let ancestors_ok = folder.ancestors().skip(1).all(|a| {
+        std::fs::symlink_metadata(a).is_ok_and(|m| {
+            m.is_dir()
+                && (m.uid() == 0 || m.uid() == uid)
+                && (m.mode() & 0o022 == 0 || m.mode() & 0o1000 != 0)
+        })
+    });
     let file_ok = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && private(&m));
-    if !path.is_absolute() || !folder_ok || !file_ok {
+    if !path.is_absolute() || !folder_ok || !ancestors_ok || !file_ok {
         return false;
     }
     let mut text = String::new();
@@ -213,19 +228,27 @@ fn plain_config(path: &Path, uid: u32, home: Option<&Path>) -> bool {
 
 /// Whether config text sets only [`PLAIN_KEYWORDS`] with one plain word each, `Host` lines, and
 /// `Include`s of the user's own config and the system one, which ssh would read anyway.
+/// Only printable ASCII and ssh's own whitespace (space, tab, CR before LF, LF) are allowed, so nothing
+/// depends on where Rust and ssh disagree about Unicode spaces or a NUL.
 fn plain_config_text(text: &str, home: Option<&Path>) -> bool {
+    let ssh_space = |c: char| matches!(c, ' ' | '\t' | '\r');
+    if !text
+        .chars()
+        .all(|c| c.is_ascii_graphic() || ssh_space(c) || c == '\n')
+        || text.replace("\r\n", "\n").contains('\r')
+    {
+        return false;
+    }
     let own = home.map(|h| h.join(".ssh/config"));
-    text.lines().all(|raw| {
-        let l = raw.trim();
+    text.split('\n').all(|raw| {
+        let l = raw.trim_matches(ssh_space);
         if l.is_empty() || l.starts_with('#') {
             return true;
         }
         let (keyword, rest) = l
-            .split_once(|c: char| c.is_whitespace() || c == '=')
+            .split_once(|c: char| ssh_space(c) || c == '=')
             .unwrap_or((l, ""));
-        let value = rest
-            .trim_start_matches(|c: char| c.is_whitespace() || c == '=')
-            .trim_end();
+        let value = rest.trim_start_matches(|c: char| ssh_space(c) || c == '=');
         if keyword.eq_ignore_ascii_case("Host") {
             return !value.is_empty() && !value.contains('#');
         }
@@ -278,6 +301,27 @@ mod tests {
         assert!(plain(
             "# c\n\nInclude ~/.ssh/config\nBatchMode=yes\nhost a b\n"
         ));
+    }
+
+    #[test]
+    fn ssh_spacing_is_read_as_ssh_reads_it() {
+        assert!(plain(
+            "Host *\r\n\tServerAliveInterval\t15\r\nBATCHMODE = yes\n"
+        ));
+        assert!(plain("Include=\"/etc/ssh/ssh_config\"\n"));
+        for text in [
+            "ServerAliveInterval\u{a0}15",
+            "ServerAliveInterval 15\0ProxyCommand x",
+            "Host *\rProxyCommand x",
+        ] {
+            assert!(!plain(text), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn include_and_match_on_the_command_line_override() {
+        assert!(line(&["-o", "Include=/tmp/x.conf", "h"]).overridden);
+        assert!(line(&["-oMatch exec true", "h"]).overridden);
     }
 
     #[test]
