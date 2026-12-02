@@ -64,7 +64,7 @@ Source: [sequence-pin.puml](sequence-pin.puml).
 
 ## Login
 
-This is an onward login on the forwarded socket, and a login from the seat's own ssh. The onward login is OpenSSH on the target machine. The seat's own ssh is OpenSSH on the seat machine.
+This is an onward login on the forwarded socket, and a login from the seat's own ssh. The onward login is OpenSSH on the target machine. The seat's own ssh is OpenSSH on the seat machine. A host-bound login from the seat's own ssh can also be relayed to a remote seat machine, where the owner touches that seat's key.
 
 [![Login on the forwarded socket and from the seat's own ssh. Click the picture to return to the seat key service.](sequence-login.png)](component-seat_agent_proxy.png)
 
