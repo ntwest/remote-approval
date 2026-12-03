@@ -12,19 +12,15 @@ Each item gives its state, the evidence, and the next step. Done items stay list
 
 1. **Master is 11 commits ahead of origin.** `git status -sb` on the primary checkout reads `ahead 11`. The shared fact `remote-approval-private-origin`, checked 2026-11-25, says master is pushed. That fact is now stale. Next step: the owner decides when to push. Then recheck and update the fact.
 2. **Asus has not approved anything as a seat.** The fact `asus-ssh-seat-to-main-live-20261129` tested SSH signing from Asus, not remote PAM approval. The 28 November handoff lists the same gap. Next step: with the owner at Asus, run one labelled `pkexec` on main from an SSH session that started on Asus.
-3. **The first remote approval to basement on 2026-12-01 stepped aside with "ambiguous request".** The second attempt passed (fact `auth-prompts-release-5b8b864-20261201`). No cause is recorded.
+3. **The records behind the 1 December 2026 basement and Legion step-asides are unidentified.**
 
-   Unverified hypothesis, from the code only: the polkit rule spawns `approval-record` for every authorization check that no earlier rule decided. `find_for_user_at` in `crates/requester/src/record.rs` treats any second live record as ambiguous, even one of another user. So any other polkit check whose subject is still alive, inside the 25-second window, is enough.
+   Basement logged “ambiguous request” at 09:30:15. Its journal shows one request that minute. The spool is gone. The 09:31 retry passed. See omarchy-auth-prompts open item 15c and release fact `auth-prompts-release-5b8b864-20261201`.
 
-   It happened again on Legion on 2026-12-01 at 21:43:32 EST, on the first labelled check of
-   release `03a7039` (`APPROVE-RELEASE-03a7039-legion`). Legion's shell had been restarted by that
-   install 15 seconds earlier, at 21:43:17. The next request, 32 seconds later, was not
-   ambiguous. Legion still ran the `approve-pam` from before `ca4e4bd`, so the log does not name
-   the other record. polkitd does not log checks that succeed, so the journal cannot show them
-   either.
+   Legion logged the same message at 21:43:32 EST for `APPROVE-RELEASE-03a7039-legion`, 15 seconds after the installer restarted its shell. The next check, 32 seconds later, cleared record selection. The locked screen explains why the local card dismissed the checks. The timing alone cannot identify a request from the shell. See release fact `auth-prompts-release-03a7039-20261202`.
 
-   Next step: install master's `approve-pam` (`ca4e4bd` names each live record) on the targets,
-   and read the competitor's `comm` the next time it happens. If the hypothesis holds, decide whether the rule should record only `org.freedesktop.policykit.exec`, the action `pkexec` asks for.
+   In the matcher before `ca4e4bd`, a record qualified if it was at most 25 seconds old and its subject PID still had the recorded process start time. A single qualifying record with a UID different from the PAM lookup UID could trigger the message. Multiple qualifying records could also trigger it. The rule can record a check that polkit authorizes without a prompt, so the journal's prompt count cannot distinguish these cases.
+
+   The missing observation on each target is the PAM lookup UID and the qualifying spool entries at the failed lookup, including their UIDs, subject PIDs and start times, write times and action IDs. Those would distinguish the two cases and identify the recorded actions. Since `ca4e4bd`, the ambiguity log gives the count and up to four subjects' UIDs, PIDs, ages and process names. It omits action IDs. The historical evidence supports keeping the requirement for exactly one qualifying record belonging to the lookup UID.
 4. **The Herdr-client seat source is not built.** That is step 4 of the 22 November design's seat order. It waits on `herdr client list` saying which machine is attached to which pane. `crates/seat-locator/src/lib.rs` records this. Next step: none until Herdr exposes that.
 5. **`herdr-ssh-keeper` was stopped on 2026-11-27.** The handoff says to ask the owner before starting it, because it can open touch cards. No later fact says it was restarted. Next step: ask the owner.
 6. **The seat key service design still reads "waiting for the owner's approval".** That design is `docs/specs/2026-11-24-seat-key-service-design.md` in omarchy-auth-prompts, and the service is built and installed on all three seats. Next step: the owner marks it approved, or the omarchy-auth-prompts session marks it as built.
