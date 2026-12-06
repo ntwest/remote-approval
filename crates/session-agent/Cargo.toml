@@ -2,6 +2,7 @@
 name = "session-agent"
 description = "Registers a polkit agent for one SSH-started login session."
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true

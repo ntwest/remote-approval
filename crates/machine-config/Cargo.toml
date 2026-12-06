@@ -2,6 +2,7 @@
 name = "machine-config"
 description = "The seat and target config files: parsed and checked once, for every part that reads them."
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true

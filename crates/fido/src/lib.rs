@@ -4,6 +4,11 @@
 //! This is the only crate in the workspace with `unsafe`. Every libfido2 object is owned by a
 //! Rust value whose `Drop` frees it, so no error path leaks one.
 
+#![allow(
+    unsafe_code,
+    reason = "This crate owns the libfido2 FFI boundary; each unsafe block documents its invariant"
+)]
+
 mod device;
 mod error;
 mod ffi;

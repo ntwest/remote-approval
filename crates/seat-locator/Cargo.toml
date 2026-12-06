@@ -2,6 +2,7 @@
 name = "seat-locator"
 description = "Which seat should approve a request: your choices, then the requester's SSH session."
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true

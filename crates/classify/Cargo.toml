@@ -2,6 +2,7 @@
 name = "classify"
 description = "Sort seat sign requests: an approval challenge, an SSH login tied to a verified host, or a refusal."
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true

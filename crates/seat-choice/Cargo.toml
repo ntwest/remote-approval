@@ -2,6 +2,7 @@
 name = "seat-choice"
 description = "Your explicit approval seat choices on this host, per herdr pane or for everything, with expiry."
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true

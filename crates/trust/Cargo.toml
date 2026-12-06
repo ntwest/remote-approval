@@ -2,6 +2,7 @@
 name = "trust"
 description = "Trusted credential list and every remote-approval signature check."
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true

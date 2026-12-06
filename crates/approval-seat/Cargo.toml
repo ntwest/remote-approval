@@ -2,6 +2,7 @@
 name = "approval-seat"
 description = "Set and show which seat approves this host's root requests."
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true

@@ -2,6 +2,7 @@
 name = "race"
 description = "Run one challenge against several seats; the first good signature wins."
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true

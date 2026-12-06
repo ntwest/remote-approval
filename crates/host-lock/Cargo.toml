@@ -2,6 +2,7 @@
 name = "host-lock"
 description = "Whether this host's screen is locked, from Hyprland's socket."
 edition.workspace = true
+rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true
