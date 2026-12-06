@@ -1,4 +1,4 @@
-//! approval-seat [use] <seat|auto> [--all] [--for <duration>] | show
+//! `approval-seat [use] <seat|auto> [--all] [--for <duration>] | show`
 //!
 //! With no arguments it shows the choices; a bare seat name means `use`.
 //! Sets which seat approves this host's root requests: for the Herdr pane it runs in (from

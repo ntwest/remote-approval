@@ -7,7 +7,7 @@ use crate::process::parent_of;
 const MAX_CHAIN: usize = 8;
 
 /// The `comm` of `pid` and its ancestors, nearest first, stopping at pid 1, at a process that
-/// cannot be read, or after [`MAX_CHAIN`] entries. User processes can rewrite these names, so
+/// cannot be read, or after `MAX_CHAIN` entries. User processes can rewrite these names, so
 /// the result is only ever shown as reported.
 #[must_use]
 pub fn reported_chain(pid: u32, proc_root: &Path) -> Vec<String> {

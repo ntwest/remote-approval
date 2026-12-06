@@ -31,3 +31,19 @@ The built implementation is a Rust workspace using OpenSSH agent transport and l
 
 This historical source is retired. Follow current architecture and repository instructions;
 do not execute its former build or live-check checklist.
+
+## Complexity budget
+
+This retired plan authorizes no new implementation.
+
+| Item | Budget | Planned | Over by | Reason |
+| --- | --- | --- | --- | --- |
+| New modules or packages | 0 | 0 | 0 | Retired plan retained only as an architecture pointer. |
+| New external services or daemons | 0 | 0 | 0 | No new implementation is authorized here. |
+| New protocols or wire formats | 0 | 0 | 0 | No new implementation is authorized here. |
+| New abstraction layers or wrappers around a framework | 0 | 0 | 0 | No new implementation is authorized here. |
+| New lines | 0 | 0 | 0 | No new implementation is authorized here. |
+
+## Library search
+
+Not needed: this retired plan authorizes no new implementation or dependency.

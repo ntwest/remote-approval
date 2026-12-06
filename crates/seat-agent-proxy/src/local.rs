@@ -14,7 +14,7 @@ const TAKES_ARGUMENT: &str = "BbcDEeFIiJLlmOoPpQRSWw";
 /// `-o` options that make ssh load a library or run a program which could talk to the key, or
 /// name a different host than the one on the command line. ssh compares them without case.
 /// `-I` sets `PKCS11Provider`. `-F` names a config file that may set any of them: the file is
-/// read, and only a plain one passes (see [`plain_config`]).
+/// read, and only a plain one passes (see `plain_config`).
 /// `HostName` and `CanonicalizeHostname` in `~/.ssh/config` stay outside this check: the command
 /// line is what this reads. `Include` and `Match` read another file or run a program, which may
 /// set any of them.
@@ -34,8 +34,8 @@ pub struct Caller {
     pub pid: i32,
     /// Its start time, which tells it apart from a later process with its pid.
     pub start: u64,
-    /// Whether it is the configured ssh, of this user, with none of [`OVERRIDES`] on its command
-    /// line, every `-F` file plain (see [`plain_config`]), no `LD_` loader variable in its
+    /// Whether it is the configured ssh, of this user, with none of `OVERRIDES` on its command
+    /// line, every `-F` file plain (see `plain_config`), no `LD_` loader variable in its
     /// environment, and still the same process once all of that was read.
     pub verified: bool,
     /// The host its command line names, for a plain `publickey` login, which names none.
@@ -160,7 +160,7 @@ fn parse(args: &[String]) -> SshLine {
     line
 }
 
-/// Whether `-o` value `value` sets one of [`OVERRIDES`], as `Name=value` or `Name value`.
+/// Whether `-o` value `value` sets one of `OVERRIDES`, as `Name=value` or `Name value`.
 fn overrides(value: &str) -> bool {
     let name = value
         .trim_start()
