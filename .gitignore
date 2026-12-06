@@ -3,3 +3,5 @@
 /.agent-practice-docs/
 
 /docs/diagrams/*.cmapx
+
+/.env.just

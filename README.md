@@ -26,7 +26,26 @@ The [current state](docs/context/current-state.md), [intent map](docs/context/in
 
 ## Check the source
 
-Run `just check-all` for formatting, pedantic clippy, and workspace tests. Card protocol tests
+The supported compiler is Rust 1.99.1, matching the toolchain pin and workspace
+`rust-version`. This is the release used for repository verification.
+Run `mise install` for the exact tools in `mise.toml`, then `just ci` (also
+available as `just check-all`) for Rust formatting, pedantic Clippy, rustdoc, workspace tests,
+config and shell checks, strict docs checks, and non-updating sprawl checks.
+Sprawl remains in observe mode: its findings are reported without blocking.
+Run `just deny` separately for the network-dependent license, advisory, duplicate, and source
+audit. It currently fails on dependency advisories; this branch does not upgrade dependencies.
+
+An ignored `.env.just` can set `BUILD_SCRATCH_ROOT` to an existing writable scratch directory.
+Use a short path such as `/mnt/scratch/ra5`: PIN tests create nested Unix sockets whose full
+paths must fit the Linux 107-byte limit.
+Cargo recipes then use checkout-specific compiler caches there and a private locked `TMPDIR`
+for each run. Without that setting, Cargo and temporary-file defaults apply.
+`just clean` removes only completed marked temporary runs for this project; it retains
+compiler caches and existing `target/` directories. `just install-worktree-hook` registers
+copying of the main checkout's ignored `.env.just` into future worktrees. It requires the
+scratch-copy script and environment file to be present in that main checkout.
+
+Card protocol tests
 read `/mnt/work/projects/auth-cards/protocol/examples` by default; set `AUTH_CARDS_PROTOCOL`
 for another checkout. The real auth-turn contract test is ignored by default and requires
 `OMARCHY_AUTH_TURN` when explicitly selected. See
@@ -49,7 +68,7 @@ it decides who may approve root actions. It lists the trusted approval keys and 
 Build the workspace, then run the installer from the build directory. Each step reads the role's
 config file, so write that first.
 
-1. Build: `cargo build --release`.
+1. Build: `cargo build --release --locked`.
 2. On a seat, write `~/.config/remote-approval/seat.toml` from the example below.
 3. Run `target/release/remote-approval-install install --role seat`. Pass
    `--cards-plugin DIR` with the `auth-cards` plugin directory to link it into the Omarchy shell.

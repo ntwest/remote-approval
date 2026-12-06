@@ -1,0 +1,8 @@
+---
+config:
+  MD013: false  # Prose uses semantic line breaks, without a line-length limit.
+ignores:
+  - "docs/archive/**"
+  - "docs/archived/**"
+  - "**/templates/**"
+  - "crates/remote-approval-install/assets/skills/**"

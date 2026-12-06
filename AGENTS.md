@@ -1,3 +1,9 @@
+---
+kind: process
+status: active
+last_verified: 2026-12-05
+---
+
 # remote-approval
 
 Approve a `pkexec` on machine B by touching the security key plugged into machine A.
@@ -20,7 +26,12 @@ Read them before changing anything here. Their implementation plans are in `docs
 Run before every commit:
 
     just check <crate>     # cargo fmt --check, clippy pedantic -D warnings, cargo test -p <crate>
-    just check-all         # the same over the workspace, before merge
+    just check-all         # full local gate, also available as just ci
+    just ci                # Rust, config, shell, docs and non-updating sprawl checks
+
+Sprawl stays in observe mode. Run `just deny` separately for the network-dependent
+dependency audit. Use `.env.just` with `BUILD_SCRATCH_ROOT` to route build and temp output
+to scratch; `just clean` removes completed temporary runs and retains compiler caches.
 
 ## Crates
 
