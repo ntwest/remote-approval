@@ -10,7 +10,11 @@ publish.workspace = true
 layout = { path = "../layout" }
 machine-config = { path = "../machine-config" }
 rustix = { version = "1", features = ["mm"] }
-ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
+ssh-key = { version = "0.6.7", default-features = false, features = [
+  "ed25519",
+  "alloc",
+  "std",
+] }
 
 [lints]
 workspace = true

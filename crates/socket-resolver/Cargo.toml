@@ -13,7 +13,10 @@ testkit = []
 rustix = { version = "1", features = ["process", "net", "event"] }
 seat-choice = { path = "../seat-choice" }
 requester = { path = "../requester" }
-zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+zbus = { version = "5", default-features = false, features = [
+  "blocking-api",
+  "async-io",
+] }
 
 [lints]
 workspace = true

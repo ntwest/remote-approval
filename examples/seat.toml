@@ -1,32 +1,32 @@
 # Seat role: ~/.config/remote-approval/seat.toml
 
 [[security_key]]
-name = "ntw-nano-a"                         # 1-32 letters, digits, - or _; the cards say it
-maker = "Yubico"                            # optional
-model = "YubiKey 5 Nano (USB-A)"            # optional
-serial = 12345678                           # optional
+name = "ntw-nano-a"              # 1-32 letters, digits, - or _; the cards say it
+maker = "Yubico"                 # optional
+model = "YubiKey 5 Nano (USB-A)" # optional
+serial = 12345678                # optional
 
 [[key]]
-file = "~/.ssh/id_ed25519_sk_approval_a"   # key handle file
-purposes = ["approval"]                     # signs only approval challenges
+file = "~/.ssh/id_ed25519_sk_approval_a" # key handle file
+purposes = ["approval"]                  # signs only approval challenges
 
 [[key]]
 file = "~/.ssh/id_ed25519_sk_login_a"
-on = "ntw-nano-a"                           # the security_key it lives on; optional
-purposes = ["login", "approval"]            # one key may do both
+on = "ntw-nano-a"                            # the security_key it lives on; optional
+purposes = ["login", "approval"]             # one key may do both
 logins = ["root@server-a", "admin@server-b"] # user@host it may log in as
 
 [[key]]
-file = "~/.ssh/id_ed25519_sk_login_pin_a"   # a key that needs the PIN (verify-required)
+file = "~/.ssh/id_ed25519_sk_login_pin_a"    # a key that needs the PIN (verify-required)
 found_by = "~/.ssh/id_ed25519_sk_approval_a" # touch key on the same security key; finds it
 purposes = ["login"]
 logins = ["root@server-b"]
 
 [[host]]
-alias = "server-a-root"   # ssh alias
-host = "server-a"         # name used in logins: the name ssh records in known_hosts for
-                          # this host (its HostName or HostKeyAlias); defaults to the alias
-forward = true            # also forward the seat socket here, for remote approval
+alias = "server-a-root" # ssh alias
+host = "server-a"       # name used in logins: the name ssh records in known_hosts for
+# this host (its HostName or HostKeyAlias); defaults to the alias
+forward = true # also forward the seat socket here, for remote approval
 
 [[host]]
 alias = "server-b"

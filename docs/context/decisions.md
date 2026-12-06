@@ -9,7 +9,7 @@ last_verified: 2026-12-05
 This log preserves design rationale and source dispositions. The architecture describes the
 implementation; historical decisions here do not certify live deployment.
 
-### 2026-11-22 — Use the existing SSH agent path for remote approval
+## 2026-11-22 — Use the existing SSH agent path for remote approval
 
 - **Context:** The old broker accumulated protocol and rollout work. Stock PAM agent modules
   could not show the actual polkit action on a seat card.
@@ -23,7 +23,7 @@ implementation; historical decisions here do not certify live deployment.
 - **Remaining work:** Phone transport, Herdr attachment discovery, and later hardening stay in
   the [intent map](intent-map.md).
 
-### 2026-11-23 — Bind freshness to issued bytes, not a nonce ledger
+## 2026-11-23 — Bind freshness to issued bytes, not a nonce ledger
 
 - **Context:** A persistent nonce ledger duplicated the exact-issued-challenge signature check.
 - **Decision:** Keep a fresh 32-byte nonce inside each issued challenge and verify those exact
@@ -34,7 +34,7 @@ implementation; historical decisions here do not certify live deployment.
   [verification tests](../../crates/trust/tests/verify.rs).
 - **Remaining work:** None for this decision.
 
-### 2026-11-23 — Distinguish Escape from an unavailable seat
+## 2026-11-23 — Distinguish Escape from an unavailable seat
 
 - **Context:** Falling through after Escape would ask the target's local key despite the refusal.
 - **Decision:** Byte 28 records owner refusal; a following PAM line stops the stack. Lock,
@@ -46,7 +46,7 @@ implementation; historical decisions here do not certify live deployment.
   [refusal tests](../../crates/approve-pam/tests/refusal.rs).
 - **Remaining work:** None for this decision.
 
-### 2026-11-24 — Replace the dedicated signer with a key service
+## 2026-11-24 — Replace the dedicated signer with a key service
 
 - **Context:** A forged askpass invocation could return a security-key PIN to its caller.
   A dedicated agent also could not own the full PIN, probe, cancel, and held-device lifetime.
@@ -61,7 +61,7 @@ implementation; historical decisions here do not certify live deployment.
 - **Remaining work:** Accepted same-user shell/pipe and caller-verification limits remain in
   architecture. They are not a claim of isolation from malicious owner processes.
 
-### 2026-12-02 — Relay eligible local logins without changing the agent request
+## 2026-12-02 — Relay eligible local logins without changing the agent request
 
 - **Context:** The plugged key may be at another connected seat, or the owner may explicitly
   choose that seat.
@@ -74,7 +74,7 @@ implementation; historical decisions here do not certify live deployment.
   `859d477`, `1ca869e`, and `ed919e7`.
 - **Remaining work:** A reported caller-text extension is deferred in the [intent map](intent-map.md).
 
-### 2026-12-05 — Promote implemented sources and retain compatibility redirects
+## 2026-12-05 — Promote implemented sources and retain compatibility redirects
 
 - **Context:** The monolithic architecture page and eleven design/plan sources mixed built
   behavior, superseded approaches, live transcripts, and future intent.

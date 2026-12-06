@@ -2,7 +2,14 @@
 mode = "observe"
 dup_min_lines = 8
 source = ["crates/*/**/*.rs"]
-tests = ["crates/*/tests/**", "crates/*/**/tests/**", "crates/*/**/test_*.py", "crates/*/**/*_test.py", "crates/*/**/*.test.*", "crates/*/**/*.spec.*"]
+tests = [
+  "crates/*/tests/**",
+  "crates/*/**/tests/**",
+  "crates/*/**/test_*.py",
+  "crates/*/**/*_test.py",
+  "crates/*/**/*.test.*",
+  "crates/*/**/*.spec.*",
+]
 generated = []
 vendor = []
 
@@ -13,7 +20,14 @@ max_unpushed_commits = 30
 
 [[module]]
 name = "tests"
-paths = ["crates/*/tests/**", "crates/*/**/tests/**", "crates/*/**/test_*.py", "crates/*/**/*_test.py", "crates/*/**/*.test.*", "crates/*/**/*.spec.*"]
+paths = [
+  "crates/*/tests/**",
+  "crates/*/**/tests/**",
+  "crates/*/**/test_*.py",
+  "crates/*/**/*_test.py",
+  "crates/*/**/*.test.*",
+  "crates/*/**/*.spec.*",
+]
 budget_lines = 10691
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 
@@ -27,7 +41,15 @@ capabilities = []
 may_import = []
 public = ["crates/agent-wire/src/lib.rs"]
 external = []
-consumers = ["classify-src", "polkit-agent-src", "seat-agent-proxy-conn", "seat-agent-proxy-key", "seat-agent-proxy-relay", "seat-src", "trust-src"]
+consumers = [
+  "classify-src",
+  "polkit-agent-src",
+  "seat-agent-proxy-conn",
+  "seat-agent-proxy-key",
+  "seat-agent-proxy-relay",
+  "seat-src",
+  "trust-src",
+]
 exceptions = []
 
 [[module]]
@@ -40,7 +62,13 @@ capabilities = []
 may_import = []
 public = ["crates/approval-msg/src/lib.rs"]
 external = []
-consumers = ["approve-pam-src", "classify-src", "requester-src", "seat-agent-proxy-card", "trust-src"]
+consumers = [
+  "approve-pam-src",
+  "classify-src",
+  "requester-src",
+  "seat-agent-proxy-card",
+  "trust-src",
+]
 exceptions = []
 
 [[module]]
@@ -76,7 +104,18 @@ budget_lines = 452
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "Is the target's PAM step: it finds the request record, picks the seats, races them on one challenge, and lets root through only on a trusted touch."
 capabilities = []
-may_import = ["approval-msg-src", "host-lock-src", "journal-src", "layout-src", "race-src", "requester-src", "seat-choice-src", "seat-locator-src", "socket-resolver-src", "trust-src"]
+may_import = [
+  "approval-msg-src",
+  "host-lock-src",
+  "journal-src",
+  "layout-src",
+  "race-src",
+  "requester-src",
+  "seat-choice-src",
+  "seat-locator-src",
+  "socket-resolver-src",
+  "trust-src",
+]
 public = ["crates/approve-pam/src/lib.rs"]
 external = ["nix", "rustix", "sha2", "ssh-key"]
 consumers = []
@@ -92,7 +131,12 @@ capabilities = ["subprocess"]
 may_import = ["layout-src"]
 public = ["crates/card-client/src/lib.rs"]
 external = ["rustix", "serde", "serde_json"]
-consumers = ["seat-agent-proxy-card", "seat-agent-proxy-conn", "seat-agent-proxy-context", "seat-agent-proxy-service"]
+consumers = [
+  "seat-agent-proxy-card",
+  "seat-agent-proxy-conn",
+  "seat-agent-proxy-context",
+  "seat-agent-proxy-service",
+]
 exceptions = []
 
 [[module]]
@@ -118,7 +162,12 @@ capabilities = ["crypto"]
 may_import = ["agent-wire-src", "approval-msg-src"]
 public = ["crates/classify/src/lib.rs"]
 external = ["ed25519-dalek", "ssh-key"]
-consumers = ["remote-approval-install-src", "seat-agent-proxy-card", "seat-agent-proxy-conn", "seat-agent-proxy-context"]
+consumers = [
+  "remote-approval-install-src",
+  "seat-agent-proxy-card",
+  "seat-agent-proxy-conn",
+  "seat-agent-proxy-context",
+]
 exceptions = []
 
 [[module]]
@@ -131,7 +180,13 @@ capabilities = []
 may_import = ["layout-src", "machine-config-src"]
 public = ["crates/fido/src/lib.rs"]
 external = ["rustix", "ssh-key"]
-consumers = ["card-pin-src", "seat-agent-proxy-card", "seat-agent-proxy-conn", "seat-agent-proxy-key", "seat-agent-proxy-testkit"]
+consumers = [
+  "card-pin-src",
+  "seat-agent-proxy-card",
+  "seat-agent-proxy-conn",
+  "seat-agent-proxy-key",
+  "seat-agent-proxy-testkit",
+]
 exceptions = []
 
 [[module]]
@@ -144,7 +199,12 @@ capabilities = []
 may_import = []
 public = ["crates/host-lock/src/lib.rs"]
 external = ["rustix", "serde_json"]
-consumers = ["approve-pam-src", "seat-agent-proxy-context", "seat-agent-proxy-relay", "seat-locator-src"]
+consumers = [
+  "approve-pam-src",
+  "seat-agent-proxy-context",
+  "seat-agent-proxy-relay",
+  "seat-locator-src",
+]
 exceptions = []
 
 [[module]]
@@ -170,7 +230,17 @@ capabilities = []
 may_import = []
 public = ["crates/layout/src/lib.rs"]
 external = []
-consumers = ["approval-record-src", "approval-seat-src", "approve-pam-src", "card-client-src", "card-pin-src", "fido-src", "remote-approval-install-src", "seat-agent-proxy-card", "seat-agent-proxy-service"]
+consumers = [
+  "approval-record-src",
+  "approval-seat-src",
+  "approve-pam-src",
+  "card-client-src",
+  "card-pin-src",
+  "fido-src",
+  "remote-approval-install-src",
+  "seat-agent-proxy-card",
+  "seat-agent-proxy-service",
+]
 exceptions = []
 
 [[module]]
@@ -183,7 +253,15 @@ capabilities = []
 may_import = []
 public = ["crates/machine-config/src/lib.rs"]
 external = ["serde", "ssh-key", "toml"]
-consumers = ["fido-src", "remote-approval-install-src", "seat-agent-proxy-card", "seat-agent-proxy-conn", "seat-agent-proxy-key", "seat-agent-proxy-service", "seat-agent-proxy-testkit"]
+consumers = [
+  "fido-src",
+  "remote-approval-install-src",
+  "seat-agent-proxy-card",
+  "seat-agent-proxy-conn",
+  "seat-agent-proxy-key",
+  "seat-agent-proxy-service",
+  "seat-agent-proxy-testkit",
+]
 exceptions = []
 
 [[module]]
@@ -235,7 +313,13 @@ capabilities = []
 may_import = ["approval-msg-src"]
 public = ["crates/requester/src/lib.rs"]
 external = ["serde", "serde_json"]
-consumers = ["approval-record-src", "approve-pam-src", "seat-agent-proxy-relay", "seat-locator-src", "socket-resolver-src"]
+consumers = [
+  "approval-record-src",
+  "approve-pam-src",
+  "seat-agent-proxy-relay",
+  "seat-locator-src",
+  "socket-resolver-src",
+]
 exceptions = []
 
 [[module]]
@@ -253,12 +337,26 @@ exceptions = []
 
 [[module]]
 name = "seat-agent-proxy-service"
-paths = ["crates/seat-agent-proxy/src/lib.rs", "crates/seat-agent-proxy/src/main.rs", "crates/seat-agent-proxy/src/activation.rs"]
+paths = [
+  "crates/seat-agent-proxy/src/lib.rs",
+  "crates/seat-agent-proxy/src/main.rs",
+  "crates/seat-agent-proxy/src/activation.rs",
+]
 budget_lines = 576
 reason = "Split from seat-agent-proxy-src on 2026-12-01 by file globs; budgets share its 3772 lines in proportion to size."
 owns = "Starts the seat key service: takes its two sockets from systemd, loads seat.toml, reloads it on SIGHUP, sets the limits, and hands each connection on."
 capabilities = ["subprocess"]
-may_import = ["card-client-src", "journal-src", "layout-src", "machine-config-src", "seat-agent-proxy-card", "seat-agent-proxy-conn", "seat-agent-proxy-context", "seat-agent-proxy-key", "seat-agent-proxy-relay"]
+may_import = [
+  "card-client-src",
+  "journal-src",
+  "layout-src",
+  "machine-config-src",
+  "seat-agent-proxy-card",
+  "seat-agent-proxy-conn",
+  "seat-agent-proxy-context",
+  "seat-agent-proxy-key",
+  "seat-agent-proxy-relay",
+]
 public = ["crates/seat-agent-proxy/src/lib.rs"]
 external = ["listenfd", "rustix", "signal-hook"]
 consumers = ["seat-agent-proxy-card", "seat-agent-proxy-conn"]
@@ -271,7 +369,18 @@ budget_lines = 1100
 reason = "Split from seat-agent-proxy-src on 2026-12-01 by file globs. Raised 2026-12-02 with the owner's agreement: routes a local login to the relay."
 owns = "Runs one agent connection: reads each message, applies the request checks in order, waits on the card and the key, and writes the only reply."
 capabilities = []
-may_import = ["agent-wire-src", "card-client-src", "classify-src", "fido-src", "machine-config-src", "seat-agent-proxy-card", "seat-agent-proxy-context", "seat-agent-proxy-key", "seat-agent-proxy-relay", "seat-agent-proxy-service"]
+may_import = [
+  "agent-wire-src",
+  "card-client-src",
+  "classify-src",
+  "fido-src",
+  "machine-config-src",
+  "seat-agent-proxy-card",
+  "seat-agent-proxy-context",
+  "seat-agent-proxy-key",
+  "seat-agent-proxy-relay",
+  "seat-agent-proxy-service",
+]
 public = []
 external = ["rustix", "ssh-key"]
 consumers = ["seat-agent-proxy-card", "seat-agent-proxy-service"]
@@ -284,7 +393,15 @@ budget_lines = 320
 reason = "Added 2026-12-02 with the plan 2026-12-02-relay-logins-to-a-remote-seat; the owner approved the module and its charter changes (\"approved\"). Size plus 15%."
 owns = "Passes a verified local caller's host-bound login to the seat the owner chose, or to every connected seat when this seat cannot sign, and returns the first answer."
 capabilities = []
-may_import = ["agent-wire-src", "host-lock-src", "requester-src", "seat-agent-proxy-context", "seat-choice-src", "seat-locator-src", "socket-resolver-src"]
+may_import = [
+  "agent-wire-src",
+  "host-lock-src",
+  "requester-src",
+  "seat-agent-proxy-context",
+  "seat-choice-src",
+  "seat-locator-src",
+  "socket-resolver-src",
+]
 public = []
 external = []
 consumers = ["seat-agent-proxy-conn", "seat-agent-proxy-service"]
@@ -292,33 +409,71 @@ exceptions = []
 
 [[module]]
 name = "seat-agent-proxy-context"
-paths = ["crates/seat-agent-proxy/src/binds.rs", "crates/seat-agent-proxy/src/local.rs", "crates/seat-agent-proxy/src/lock.rs", "crates/seat-agent-proxy/src/queue.rs"]
+paths = [
+  "crates/seat-agent-proxy/src/binds.rs",
+  "crates/seat-agent-proxy/src/local.rs",
+  "crates/seat-agent-proxy/src/lock.rs",
+  "crates/seat-agent-proxy/src/queue.rs",
+]
 budget_lines = 700
 reason = "Split from seat-agent-proxy-src on 2026-12-01 by file globs. Raised 2026-12-02 with the owner's agreement: reads ssh -F files to verify herdr's connections; keeps each connection's binds for the relay."
 owns = "Knows what surrounds a request: who the local caller is, the connection's verified host binds, whether the seat is locked, and the auth turn."
 capabilities = ["subprocess"]
-may_import = ["card-client-src", "classify-src", "host-lock-src", "seat-agent-proxy-card"]
+may_import = [
+  "card-client-src",
+  "classify-src",
+  "host-lock-src",
+  "seat-agent-proxy-card",
+]
 public = []
 external = ["rustix"]
-consumers = ["seat-agent-proxy-card", "seat-agent-proxy-conn", "seat-agent-proxy-relay", "seat-agent-proxy-service"]
+consumers = [
+  "seat-agent-proxy-card",
+  "seat-agent-proxy-conn",
+  "seat-agent-proxy-relay",
+  "seat-agent-proxy-service",
+]
 exceptions = []
 
 [[module]]
 name = "seat-agent-proxy-card"
-paths = ["crates/seat-agent-proxy/src/card.rs", "crates/seat-agent-proxy/src/pin.rs", "crates/seat-agent-proxy/src/pin/**"]
+paths = [
+  "crates/seat-agent-proxy/src/card.rs",
+  "crates/seat-agent-proxy/src/pin.rs",
+  "crates/seat-agent-proxy/src/pin/**",
+]
 budget_lines = 672
 reason = "Split from seat-agent-proxy-src on 2026-12-01 by file globs; budgets share its 3772 lines in proportion to size."
 owns = "Decides what the owner sees and types: the rows on each card, and the one-PIN socket that only the card's helper may use."
 capabilities = []
-may_import = ["approval-msg-src", "card-client-src", "classify-src", "fido-src", "layout-src", "machine-config-src", "seat-agent-proxy-conn", "seat-agent-proxy-context", "seat-agent-proxy-service"]
+may_import = [
+  "approval-msg-src",
+  "card-client-src",
+  "classify-src",
+  "fido-src",
+  "layout-src",
+  "machine-config-src",
+  "seat-agent-proxy-conn",
+  "seat-agent-proxy-context",
+  "seat-agent-proxy-service",
+]
 public = []
 external = ["rustix", "ssh-key"]
-consumers = ["seat-agent-proxy-conn", "seat-agent-proxy-context", "seat-agent-proxy-service"]
+consumers = [
+  "seat-agent-proxy-conn",
+  "seat-agent-proxy-context",
+  "seat-agent-proxy-service",
+]
 exceptions = []
 
 [[module]]
 name = "seat-agent-proxy-key"
-paths = ["crates/seat-agent-proxy/src/auth.rs", "crates/seat-agent-proxy/src/keyops.rs", "crates/seat-agent-proxy/src/keys.rs", "crates/seat-agent-proxy/src/sksig.rs"]
+paths = [
+  "crates/seat-agent-proxy/src/auth.rs",
+  "crates/seat-agent-proxy/src/keyops.rs",
+  "crates/seat-agent-proxy/src/keys.rs",
+  "crates/seat-agent-proxy/src/sksig.rs",
+]
 budget_lines = 654
 reason = "Split from seat-agent-proxy-src on 2026-12-01 by file globs; budgets share its 3772 lines in proportion to size."
 owns = "Reaches the security keys: loads each handle from seat.toml, finds the device that holds it, keeps one sign per device, and wraps the signature."
@@ -326,17 +481,29 @@ capabilities = []
 may_import = ["agent-wire-src", "fido-src", "machine-config-src"]
 public = []
 external = ["sha2", "ssh-key"]
-consumers = ["seat-agent-proxy-conn", "seat-agent-proxy-service", "seat-agent-proxy-testkit"]
+consumers = [
+  "seat-agent-proxy-conn",
+  "seat-agent-proxy-service",
+  "seat-agent-proxy-testkit",
+]
 exceptions = []
 
 [[module]]
 name = "seat-agent-proxy-testkit"
-paths = ["crates/seat-agent-proxy/src/testkit.rs", "crates/seat-agent-proxy/src/testkit/**"]
+paths = [
+  "crates/seat-agent-proxy/src/testkit.rs",
+  "crates/seat-agent-proxy/src/testkit/**",
+]
 budget_lines = 415
 reason = "Split from seat-agent-proxy-src on 2026-12-01 by file globs; budgets share its 3772 lines in proportion to size."
 owns = "Gives the proxy's tests a fake key, fake cards, and fake turns, built only with the testkit feature."
 capabilities = []
-may_import = ["fido-src", "machine-config-src", "seat-agent-proxy-key", "trust-src"]
+may_import = [
+  "fido-src",
+  "machine-config-src",
+  "seat-agent-proxy-key",
+  "trust-src",
+]
 public = []
 external = ["ssh-key"]
 consumers = []
@@ -352,7 +519,13 @@ capabilities = ["network"]
 may_import = []
 public = ["crates/seat-choice/src/lib.rs"]
 external = ["rustix"]
-consumers = ["approval-seat-src", "approve-pam-src", "seat-agent-proxy-relay", "seat-locator-src", "socket-resolver-src"]
+consumers = [
+  "approval-seat-src",
+  "approve-pam-src",
+  "seat-agent-proxy-relay",
+  "seat-locator-src",
+  "socket-resolver-src",
+]
 exceptions = []
 
 [[module]]
@@ -362,7 +535,12 @@ budget_lines = 209
 reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
 owns = "Picks which seats a target asks: the owner's choice first, then the requester's SSH session, then every seat when a desktop request finds this host locked."
 capabilities = ["network"]
-may_import = ["host-lock-src", "requester-src", "seat-choice-src", "socket-resolver-src"]
+may_import = [
+  "host-lock-src",
+  "requester-src",
+  "seat-choice-src",
+  "socket-resolver-src",
+]
 public = ["crates/seat-locator/src/lib.rs"]
 external = []
 consumers = ["approve-pam-src", "seat-agent-proxy-relay"]

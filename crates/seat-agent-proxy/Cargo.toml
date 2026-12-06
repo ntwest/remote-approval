@@ -10,7 +10,11 @@ publish.workspace = true
 testkit = ["dep:trust"]
 
 [dependencies]
-ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
+ssh-key = { version = "0.6.7", default-features = false, features = [
+  "ed25519",
+  "alloc",
+  "std",
+] }
 journal = { path = "../journal" }
 host-lock = { path = "../host-lock" }
 layout = { path = "../layout" }
@@ -38,7 +42,11 @@ socket-resolver = { path = "../socket-resolver", features = ["testkit"] }
 seat-agent-proxy = { path = ".", features = ["testkit"] }
 signature = "2"
 serde_json = "1.0.154"
-ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "alloc", "std"] }
+ssh-key = { version = "0.6.7", default-features = false, features = [
+  "ed25519",
+  "alloc",
+  "std",
+] }
 tempfile = "3.27.0"
 trust = { path = "../trust", features = ["testkit"] }
 

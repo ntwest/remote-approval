@@ -41,8 +41,12 @@ Each item gives its state, the evidence, and the next step. Done items stay list
 
 ### Owner decisions from this review
 
+<!-- The item numbers continue the earlier review list. -->
+<!-- markdownlint-disable MD029 -->
 9. **The `seat-choice` charter does not list `sha2`.** `d24665b` added the `sha2` dependency for the pane socket digest. The charter's `external` still reads `["rustix"]`. Sprawl does not check Rust externals, so nothing fails. This review did not widen the charter. Next step: the owner adds `sha2` to `seat-choice-src`'s `external`.
 10. **The `seat-agent-proxy` split is by charter only.** The six new charters map the files as they are today. Rust imports inside one crate are not checked by sprawl, so `may_import` between the six is a record, not a rule. `card` and `conn` import each other, and so do `service` and `conn`. Next step: if the owner wants the boundary enforced, move `card.rs` and `pin/` into a crate of their own. That is a larger change than this review.
+
+<!-- markdownlint-enable MD029 -->
 
 ### Done, with evidence
 
