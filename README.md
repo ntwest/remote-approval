@@ -1,3 +1,9 @@
+---
+kind: process
+status: active
+last_verified: 2026-12-05
+---
+
 # remote-approval
 
 remote-approval lets you approve a root action on one machine by touching a security key on
@@ -7,9 +13,24 @@ action through.
 
 ## Pictures of the request path
 
-[The architecture](docs/architecture.md) walks from the whole system down to the seat key service, then through an approval, the PIN check, and a login. The pictures are on that page. Click one to open the next step.
+[The architecture](docs/architecture/README.md) explains target approval, seat selection, the key
+service, PIN entry, SSH logins, and installation. Each topic embeds SVG pictures beside the
+behavior they explain and links its code and tests.
 
 [The picture index](docs/diagrams/README.md) is the same set, one picture per section.
+
+The [documentation workflow](AGENT-PRACTICE-DOCS.md) governs repository docs. Agent instructions
+remain in [AGENTS.md](AGENTS.md), also available as [CLAUDE.md](CLAUDE.md).
+The [current state](docs/context/current-state.md), [intent map](docs/context/intent-map.md), and
+[decisions](docs/context/decisions.md) separate built behavior from unfinished work and history.
+
+## Check the source
+
+Run `just check-all` for formatting, pedantic clippy, and workspace tests. Card protocol tests
+read `/mnt/work/projects/auth-cards/protocol/examples` by default; set `AUTH_CARDS_PROTOCOL`
+for another checkout. The real auth-turn contract test is ignored by default and requires
+`OMARCHY_AUTH_TURN` when explicitly selected. See
+[integration limits](docs/architecture/installation-and-integration.md).
 
 ## Roles
 
@@ -36,7 +57,8 @@ config file, so write that first.
 5. Run `target/release/remote-approval-install install --role target`. The root step runs
    through `pkexec-queued`, and its dialog is named `APPROVE-install-target`.
 6. Run `remote-approval-install doctor --role seat` or `--role target`. It reports each piece as
-   ok or FAIL, and names any generated file that no longer matches its config. On a seat it
+   ok, FAIL, warn, or ?? when it cannot inspect a piece, and names generated files that no longer
+   match their config. On a seat it
    also warns of a `logins` host that no entry in `~/.ssh/known_hosts` names; a hashed entry
    cannot be read, so a host named only by one is warned of too.
 

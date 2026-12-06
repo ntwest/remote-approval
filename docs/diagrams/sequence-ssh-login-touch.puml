@@ -1,4 +1,5 @@
 @startuml
+' Evidence (crates/ paths unless stated): classify/src/login.rs, session_bind.rs; seat-agent-proxy/src/conn/request.rs; tests/local.rs and tests/proxy.rs.
 !include <C4/C4_Sequence>
 !include names.puml
 title SSH login from the seat with a touch key, and with a PIN key

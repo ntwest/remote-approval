@@ -31,6 +31,10 @@
 !$pinLabel = "pin"
 ' keyops: keyops. Rust. Component. One sign per device.
 !$keyopsLabel = "keyops"
+' relay: relay. Rust. Component. Routes eligible host-bound local logins.
+!$relayLabel = "relay"
+' remote_seat: Remote seat. Rust. System_Ext. Another checked forwarded seat endpoint.
+!$remoteSeatLabel = "Remote seat"
 ' omarchy_auth_prompts: omarchy-auth-prompts. Python and QML. System_Ext. UI. Local polkit card, ssh gate, auth-turn queue and PAM waiter, in the omarchy-auth-prompts repo.
 !$omarchyAuthPromptsLabel = "omarchy-auth-prompts"
 ' herdr: Herdr. Rust. System_Ext. Terminal multiplexer; sets HERDR_PANE_ID and HERDR_SOCKET_PATH.

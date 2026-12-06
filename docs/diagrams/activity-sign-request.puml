@@ -1,54 +1,68 @@
 @startuml
-title seat-agent-proxy: the checks a sign request passes, in order
-
+' Evidence: seat-agent-proxy/src/conn/{mod,request,pin_flow}.rs; relay.rs; tests/{proxy,local,pin}.rs.
+title Seat key service: route the request before showing a card
 start
-:SIGN_REQUEST arrives on seat.sock or local.sock;
-if (which socket?) then (seat.sock, forwarded)
-  if (an unexpired approval challenge,\nor a host-bound login tied to this connection's verified binds?) then (yes)
-  else (no: plain publickey, SSHSIG, git, anything else)
-    :FAILURE (5), no card;
+:classify the request and check key purpose and destination;
+note right
+  seat.sock: approvals or verified host-bound login
+  local.sock: login only; host-bound uses binds,
+  plain login uses the reported caller destination
+end note
+if (request allowed?) then (no)
+  :FAILURE (5), no card;
+  stop
+endif
+if (local caller unverified and key needs PIN?) then (yes)
+  :FAILURE (5), no card;
+  stop
+endif
+if (local, verified host-bound login?) then (yes)
+  :recheck caller PID/start time and live choice;
+  if (caller cannot be placed?) then (yes)
+    :FAILURE (5), no local fallback;
     stop
   endif
-else (local.sock, the seat's own ssh)
-  if (an approval challenge?) then (yes)
-    :FAILURE (5), no card;
+  if (choice exists or seat locked?) then (yes)
+    :take a local pending place;
+    :relay to chosen seat, else connected seats;
+    note right: No local turn or card. Chosen disconnected seat fails.
+    :first signature or owner refusal wins; close others;
     stop
   endif
-  :destination = the host on the caller's command line,\nmapped through ~[[host]] aliases;
 endif
-if (key listed for this purpose, and for a login, for this user@host?) then (yes)
-else (no)
+if (seat unlocked and pending place available?) then (no)
   :FAILURE (5), no card;
   stop
 endif
-if (local.sock, unverified caller, and a PIN key?) then (yes)
-  :FAILURE (5), no card;
+:take auth-turn; recheck unlocked state;
+:probe the credential inside the turn;
+if (device found?) then (no)
+  :release turn;
+  if (eligible local host-bound relay?) then (yes)
+    :relay to connected seats; keep local pending place;
+    :first signature or owner refusal wins; close others;
+  else (no)
+    :FAILURE (5), no card;
+  endif
   stop
 endif
-if (seat unlocked? unknown counts as locked) then (yes)
-else (no)
-  :FAILURE (5), no card;
-  stop
+if (key needs PIN?) then (yes)
+  :read retries; refuse unknown or blocked count;
+  :open one-use PIN socket;
 endif
-if (under the socket's pending cap? 1 forwarded, 8 local) then (yes)
-else (no)
-  :FAILURE (5), no card;
-  stop
+:show card; wait for SHOWN before any sign;
+if (key needs PIN?) then (yes)
+  :read PIN via card-pin; precheck without touch;
+  :detected wrong PIN asks again while tries and deadline permit;
+  note right: If precheck unavailable, normal sign checks PIN.
 endif
-:wait for a turn in auth-turn;
-:probe: which plugged key holds the credential;
-:show the card; wait for SHOWN;
-if (key needs a PIN?) then (yes)
-  :open a one-use PIN socket; card-pin sends the PIN;
-  :check the PIN with no touch; a wrong PIN asks again while tries remain;
-endif
-:sign at the key, asking for a touch;
-if (how the wait ends) then (the key signs)
+:sign at key; track device until call returns;
+if (wait outcome) then (signature)
   :SIGN_RESPONSE (14);
-elseif (how the wait ends) then (Escape, 1.5 s or more left)
+elseif (wait outcome) then (Escape, at least 1.5 s left)
   :REFUSED_BY_OWNER (28);
-else (late Escape, lock, expiry, asker gone)
-  :FAILURE (5);
+else (late Escape, lock, expiry, withdrawal)
+  :FAILURE (5); cancel; hold device until sign returns;
 endif
 stop
 @enduml

@@ -1,4 +1,5 @@
 @startuml
+' Evidence (crates/ paths unless stated): remote-approval-install/src/target.rs, seat.rs; seat-agent-proxy/src/lib.rs; installer tests/install.rs.
 !include <C4/C4_Container>
 !include names.puml
 
@@ -34,4 +35,7 @@ Rel(seat_agent_proxy, auth_cards, "show, update, close", "JSON")
 Rel(auth_cards, card_pin, "Runs the helper")
 Rel(card_pin, seat_agent_proxy, "FETCH, then PIN", "pin socket")
 Rel(seat_agent_proxy, security_key, "Checks the PIN, then signs", "libfido2")
+Lay_D(approval_record, approve_pam)
+Lay_D(approve_pam, session_agent)
+Lay_D(session_agent, approval_seat)
 @enduml

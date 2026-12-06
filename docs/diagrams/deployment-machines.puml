@@ -1,8 +1,9 @@
 @startuml
+' Evidence (crates/ paths unless stated): historical shared facts through 2026-12-01, retained from master 5231eab; no current machine verification.
 !include <C4/C4_Deployment>
 !include names.puml
 
-title Where each role runs (recorded in shared facts through 2026-12-01)
+title Historical role snapshot through 2026-12-01; not current deployment verification
 
 Person(owner, $ownerLabel, "Sits at whichever seat machine is in use")
 

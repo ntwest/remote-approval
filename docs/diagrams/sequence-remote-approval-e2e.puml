@@ -1,7 +1,9 @@
 @startuml
+' Evidence (crates/ paths unless stated): polkit/90-remote-approval.rules; requester/src/record.rs; approve-pam/src/lib.rs; tests/run.rs.
 !include <C4/C4_Sequence>
 !include names.puml
 title Remote approval, end to end: owner at main, pkexec on Legion
+caption Role example; not a new live check
 
 actor "Owner" as owner
 box "Seat machine (main)"
@@ -29,7 +31,7 @@ session_agent -> polkit: register an agent that never prompts
 == One request ==
 owner -> sshd: pkexec <command>, typed in that session
 polkit -> approval_record: polkit rule
-approval_record --> polkit: record: action, program, argv, subject pid
+approval_record --> polkit: record: action, program, joined command_line, subject pid
 polkit -> session_agent: begin authentication
 session_agent -> polkit: start the helper; PAM decides
 polkit -> approve_pam: polkit-1 auth line 1, pam_exec
@@ -54,7 +56,7 @@ approve_pam --> polkit: exit 0; success=done
 polkit --> owner: the command runs as root on Legion
 note over approve_pam
   With several seats, race sends the same challenge to each.
-  The first accepted signature wins; Escape at any seat refuses.
+  The first accepted signature or owner refusal ends the race.
   The approval picture shows Escape, lock and timeout.
 end note
 @enduml

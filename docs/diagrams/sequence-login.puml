@@ -1,4 +1,5 @@
 @startuml
+' Evidence (crates/ paths unless stated): seat-agent-proxy/src/conn/request.rs, local.rs, relay.rs; tests/local.rs.
 !include <C4/C4_Sequence>
 !include names.puml
 
@@ -11,11 +12,6 @@ box "Seat machine"
   participant "seat-agent-proxy" as seat_agent_proxy
   participant "auth-cards" as auth_cards
   participant "Security key" as security_key
-end box
-box "Remote seat machine"
-  participant "seat-agent-proxy on the remote seat" as remote_proxy
-  participant "auth-cards on the remote seat" as remote_cards
-  participant "Security key on the remote seat" as remote_key
 end box
 
 alt onward login on the forwarded socket
@@ -38,15 +34,7 @@ else the seat's own ssh on local.sock, and the caller may use this key
   seat_agent_proxy --> seat_ssh: SIGN_RESPONSE
 else local.sock, a verified caller's host-bound login, and a remote seat is chosen, or this seat cannot sign
   seat_ssh -> seat_agent_proxy: session-bind, then SIGN_REQUEST, host-bound
-  seat_agent_proxy -> seat_agent_proxy: allowed check passes; the owner's choice names one seat, else every connected seat
-  seat_agent_proxy -> remote_proxy: the same session-binds in order, then the SIGN_REQUEST unchanged
-  remote_proxy -> remote_cards: show the onward-login card, with the hops
-  remote_cards --> remote_proxy: SHOWN
-  owner -> remote_key: touch
-  remote_key --> remote_proxy: signature
-  remote_proxy --> seat_agent_proxy: SIGN_RESPONSE, or byte 28 on Escape
-  seat_agent_proxy -> remote_proxy: shut the other seats' connections, which closes their cards
-  seat_agent_proxy --> seat_ssh: the first answer, with no card here
+  ref over seat_ssh, seat_agent_proxy: Relay sequence: sequence-login-relay.svg
 else local.sock, an unverified caller, and a key that needs a PIN
   seat_ssh -> seat_agent_proxy: SIGN_REQUEST
   seat_agent_proxy --> seat_ssh: FAILURE

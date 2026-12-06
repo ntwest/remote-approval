@@ -1,4 +1,5 @@
 @startuml
+' Evidence (crates/ paths unless stated): approve-pam/src/lib.rs; seat-agent-proxy/src/lib.rs; tests/run.rs and tests/proxy.rs.
 !include <C4/C4_Context>
 !include names.puml
 

@@ -1,4 +1,5 @@
 @startuml
+' Evidence (crates/ paths unless stated): approve-pam/src/lib.rs; seat-agent-proxy/src/conn/card_wait.rs; tests/proxy.rs and approve-pam/tests/refusal.rs.
 !include <C4/C4_Sequence>
 !include names.puml
 

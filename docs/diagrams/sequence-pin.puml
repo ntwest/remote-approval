@@ -1,50 +1,51 @@
 @startuml
-!include <C4/C4_Sequence>
-!include names.puml
-
-actor "Owner" as owner
-box "Seat machine"
-  participant "seat-agent-proxy" as seat_agent_proxy
-  participant "auth-cards" as auth_cards
-  participant "card-pin" as card_pin
-  participant "Security key" as security_key
-end box
-
-seat_agent_proxy -> seat_agent_proxy: open one pin socket and set the card to Pin
-seat_agent_proxy -> auth_cards: show, with the pin socket
-auth_cards --> seat_agent_proxy: SHOWN
-auth_cards -> card_pin: card-pin fetch, then card-pin send
-card_pin -> seat_agent_proxy: FETCH
-seat_agent_proxy --> card_pin: one line of card JSON
-card_pin --> auth_cards: the card text
-alt the key accepts the PIN
-  owner -> auth_cards: types the PIN
-  card_pin -> seat_agent_proxy: PIN, then the PIN line
-  seat_agent_proxy -> security_key: check the PIN, with no touch
-  security_key --> seat_agent_proxy: accepted
-  seat_agent_proxy -> auth_cards: update to Touch
-  seat_agent_proxy -> security_key: sign with that PIN
-else the PIN is wrong and tries remain
-  owner -> auth_cards: types the PIN
-  card_pin -> seat_agent_proxy: PIN, then the PIN line
-  seat_agent_proxy -> security_key: check the PIN, with no touch
-  security_key --> seat_agent_proxy: wrong PIN
-  seat_agent_proxy -> seat_agent_proxy: drop this socket and open another
-  seat_agent_proxy -> auth_cards: update, still asking for a PIN
-else PinBlocked, PinNotSet, PinAuthBlocked, or a repeat with an unknown try count
-  seat_agent_proxy -> auth_cards: show the error, then close
-  seat_agent_proxy --> seat_agent_proxy: FAILURE (5)
-else Escape during the PIN wait
-  auth_cards --> seat_agent_proxy: CANCEL
-  alt fewer than 1.5 seconds left
-    seat_agent_proxy -> auth_cards: close, no error card
-    seat_agent_proxy --> seat_agent_proxy: FAILURE (5)
-  else time remains
-    seat_agent_proxy -> auth_cards: close, no error card
-    seat_agent_proxy --> seat_agent_proxy: REFUSED_BY_OWNER (28)
+' Evidence: conn/pin_flow.rs::first_pin_ask, check_pin, next_pin_ask; pin.rs; card-pin/src/lib.rs.
+' Tests: seat-agent-proxy/tests/pin.rs and card-pin/tests/card_pin.rs.
+title PIN check before the touch
+actor Owner as owner
+participant "seat-agent-proxy" as proxy
+participant "auth-cards" as cards
+participant "card-pin" as helper
+participant "Security key" as key
+proxy -> key: read PIN retries
+alt unknown first count or zero retries
+  proxy -> proxy: refuse; no PIN entry card
+else known positive retries
+  proxy -> proxy: open private one-use PIN socket
+  proxy -> cards: summon PIN card with socket path
+  cards -> helper: fetch
+  helper -> proxy: FETCH; both ends check peer
+  proxy --> helper: service-authored card JSON
+  helper --> cards: card text
+  cards --> proxy: SHOWN
+  owner -> cards: type PIN
+  cards -> helper: send PIN on stdin
+  helper -> proxy: PIN and one PIN line
+  proxy -> proxy: remove socket; accept one PIN
+  proxy --> helper: OK
+  proxy -> key: credential-management precheck, no touch
+  alt accepted
+    key --> proxy: PIN accepted
+    proxy -> cards: update to Touch
+    proxy -> key: sign with PIN
+  else precheck unavailable or non-PIN error
+    key --> proxy: CouldNotCheck
+    proxy -> cards: update to Touch
+    proxy -> key: normal sign validates PIN
+  else detected wrong PIN, usable retries remain
+    key --> proxy: PIN_INVALID
+    proxy -> proxy: query retries or derive previous minus one
+    proxy -> proxy: open new channel within same deadline
+    proxy -> cards: ask again; warn at one try left
+  else PIN blocked, unset, or auth blocked
+    key --> proxy: PIN error
+    proxy -> cards: show error then close
+    proxy -> proxy: FAILURE (5)
   end
-else lock, expiry, or the asker is gone
-  seat_agent_proxy -> auth_cards: close, no error card
-  seat_agent_proxy --> seat_agent_proxy: FAILURE (5)
 end
+note over proxy,cards
+  Escape: byte 28, except last 1.5 s -> byte 5.
+  Lock, expiry, caller loss: close channel, byte 5.
+  Late PIN input is discarded.
+end note
 @enduml

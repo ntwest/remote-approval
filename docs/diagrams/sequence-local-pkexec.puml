@@ -1,7 +1,9 @@
 @startuml
+' Evidence (crates/ paths unless stated): remote-approval side: seat-locator/src/lib.rs and tests/locate.rs; installer/tests/install.rs; sibling flow is integration expectation.
 !include <C4/C4_Sequence>
 !include names.puml
 title pkexec on the machine the owner sits at (a local seat)
+caption Integration example; sibling internals and live deployment are not verified here
 
 actor "Owner" as owner
 box "This machine: it is a target and the owner's seat"
@@ -24,7 +26,7 @@ approval_record --> polkit: request record written
 polkit -> local_card: the session's polkit agent begins the flow
 polkit -> approve_pam: auth line 1, pam_exec
 alt no seat choice, and this desktop is unlocked or its lock state is unknown
-  approve_pam --> polkit: exit 1, "step aside: no seat chosen"
+  approve_pam --> polkit: exit 1, step aside: desktop request while this host is unlocked (or unknown)
   polkit -> approve_pam: auth line 2, ~--was-refused
   approve_pam --> polkit: exit 1: no refusal note
   polkit -> pam_u2f: next auth lines

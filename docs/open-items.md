@@ -1,8 +1,20 @@
+---
+kind: process
+status: active
+last_verified: 2026-12-05
+---
+
 # remote-approval open items and gaps
 
 Most of what the 28 November handoff left open is done. The open work is a short list of owner decisions, a few tests, and some contracts that only one side of a repository boundary writes down.
 
 Reviewed on 2026-12-01 against master `b3db416`, on branch `review-20261201`. Sources: [`AGENTS.md`](../AGENTS.md), [`docs/architecture.md`](architecture.md), the 28 November handoff in omarchy-auth-prompts, `git log`, the branches and worktrees, the code, and the shared facts that `knowledge-remember search remote-approval` returns. Nothing here was checked on a live machine.
+
+Documentation migration update, 2026-12-05: code references were checked against `5231eab`.
+Live-state claims, branch-ahead counts, and old-worktree lists below remain dated review
+snapshots; they were not revalidated as current state. The
+[intent map](context/intent-map.md) keeps unfinished design intent. The
+[retirement log](context/decisions.md) records promoted sources.
 
 ## Open items
 
@@ -53,7 +65,11 @@ Each item gives its state, the evidence, and the next step. Done items stay list
 ### Missing tests
 
 - **`approval-record` and `session-agent` have no tests.** Each binary is thin. `approval-record` must always exit 0, because the polkit rule must never fail. A test that runs it with bad arguments and checks the exit code would hold that.
-- **The `auth-turn` command line is untested against the real tool.** `AuthTurn` in `crates/seat-agent-proxy/src/queue.rs` runs `auth-turn register --kind ssh --pid <pid> --label <text>`, then `wait <seq> --timeout <secs>`, then `release <seq>`. Tests use a fake queue. If omarchy-auth-prompts changes those arguments, the seat stops taking turns and fails every request with no card. Add a contract test that runs the real `auth-turn` from an omarchy-auth-prompts checkout, the way `card-client`'s contract test reads the auth-cards examples.
+- **The default gate does not exercise the real `auth-turn`.** `AuthTurn` runs register, one
+  full-deadline wait, and release. The ignored test `sibling_auth_turn_registers_waits_and_releases`
+  in [queue.rs](../crates/seat-agent-proxy/tests/queue.rs) runs the real tool when
+  `OMARCHY_AUTH_TURN` is supplied and the test is explicitly selected. This migration did not
+  run it. Next step: choose when to include that external contract in verification.
 
 ### Code that sprawl warns about
 
@@ -62,22 +78,39 @@ Each item gives its state, the evidence, and the next step. Done items stay list
 ### Contracts that only one side writes down
 
 - **`auth-turn`'s arguments and its path.** The path `~/.local/bin/auth-turn` is written in `crates/seat-agent-proxy/src/main.rs`, not in `layout`. omarchy-auth-prompts documents the turn list but not this caller. The proxy registers as kind `ssh`, so the turn list cannot tell a seat card from an SSH login.
-- **The PAM line order on a target.** `approve-pam`'s two lines go first in `polkit-1`. omarchy-auth-prompts' PAM waiter keeps the card hidden only when "no module that talks to the user runs before the waiter line". `crates/approve-pam/tests/silent.rs` checks only that `approve-pam` prints nothing. `pam_line_is_first_auth_line` and `the_refusal_line_follows_the_approve_line` in `crates/remote-approval-install/tests/install.rs` pin this repository's two lines, but no test checks them against the waiter's line. Neither repository names the other's lines as a contract. Next step: name the order in both architecture pages.
+- **The PAM line order on a target.** The installer tests place this repo's two lines before
+  a fixture containing the auth-turn PAM waiter. The
+  [integration page](architecture/installation-and-integration.md) now names that contract.
+  The tests do not inspect every installed sibling release. Next step: the sibling migration
+  records its side and any remaining runtime check.
 - **The desktop shell path.** `card-pin` is served only when its parent is `/usr/bin/quickshell` (`DESKTOP_SHELL` in `crates/layout/src/lib.rs`). A Quickshell installed at another path would break every PIN card. This repository does not say which package or repository must keep that path.
 - **The card summon command and `shell.json`.** `card-client` runs `omarchy-shell shell summon remote-approval.auth-cards`. The seat install edits the `plugins` list in `~/.config/omarchy/shell.json`. Both are Omarchy interfaces with no test here beyond the installer's own fixtures.
 - **Herdr's environment and pane list.** `approval-seat` reads `HERDR_PANE_ID` and `HERDR_SOCKET_PATH` and runs `herdr pane list` to drop choices for closed panes. This repository does not record which Herdr build provides them.
-- **The protocol examples path.** `crates/card-client/tests/contract.rs` reads `/mnt/work/projects/auth-cards/protocol/examples` unless `AUTH_CARDS_PROTOCOL` is set. A clone without that sibling checkout fails the gate. The README does not say so.
-- **`knowledge-owner-ssh`.** machine-configuration-common's Git login helper signs through `$XDG_RUNTIME_DIR/remote-approval/local.sock` with the touch keys' public files (fact `knowledge-owner-seat-login-20261201`). A change to the socket name or to the login rules in `seat.toml` breaks Git sync, and nothing here names that caller.
+- **The protocol examples path is now documented.** `crates/card-client/tests/contract.rs`
+  reads `/mnt/work/projects/auth-cards/protocol/examples` unless `AUTH_CARDS_PROTOCOL` is set.
+  The [README](../README.md#check-the-source) now names this prerequisite. A clone still needs
+  those examples to run the gate.
+- **`knowledge-owner-ssh` is now named as a consumer.** The
+  [integration page](architecture/installation-and-integration.md) records its `local.sock`
+  dependency. Fact `knowledge-owner-seat-login-20261201` records its configured login use.
+  Changes to the socket or login allowlist still need coordination with its owning repository;
+  this migration adds no external consumer test.
 
 ### Drift between docs and code
 
 - **`AGENTS.md` lists 2 of the 24 crates.** Its Crates section names only `approval-msg` and `trust`. Next step: list all 24, or point at `agent-practice-sprawl.toml`, whose charters now describe every module.
-- **The architecture page's PR plan stops at `3e7bc8d`.** Later work is not in it: `c64b370` (card waits), `6643be4` (module split), `8629534` (target trust format), `d24665b` (Herdr pane choices scoped to the server socket) and `b3db416` (Agent Practice Sprawl). The rest of the page was corrected in this review. Next step: extend the PR plan the next time the page changes.
+- **Architecture chronology drift is closed by the 2026-12-05 migration.** Topic pages replace
+  the obsolete PR plan and describe current waits, module ownership, typed trust entries,
+  pane/server choices, and login relay with source/test evidence. Build and Sprawl configuration
+  stay unchanged. See [architecture](architecture/README.md).
 - **omarchy-auth-prompts' three-repository map contradicts itself on the `privilege-ssh` wrapper.** That session refreshed `docs/architecture/three-repositories.md` in `c6b1bc5` during this review. Its line 199 says the wrapper was removed from all four machines. Its line 222 still lists the wrapper as reached by `herdr --remote` on this machine. Next step: the omarchy-auth-prompts session fixes line 222.
 
 ### Risky spots
 
-- **Every polkit check spawns a process.** `polkit/90-remote-approval.rules` runs `approval-record` for every action from every subject that no earlier rule decided. Besides the "ambiguous request" step-aside in open item 3, each authorization check pays for a process spawn. The spool cap of 256 records stops the files from growing.
+- **Every polkit check spawns a process.** `polkit/90-remote-approval.rules` runs `approval-record`
+  for each check no earlier rule decided. Each check pays for that process spawn. Before a new
+  write, the recorder prunes existing records to 256; the write can bring the count to 257.
+  This bounds growth but does not resolve the historical ambiguity in open item 3.
 - **An unknown lock state is treated two ways.** The target treats unknown as unlocked and steps aside. The seat treats unknown as locked and refuses. Both are deliberate and documented in `docs/architecture.md`. A Hyprland socket problem on a seat therefore looks like a refused approval, not like a broken seat.
 - **There is no rollback copy on install.** The installer overwrites binaries in place. The facts record rollback folders made by hand, such as `~/.local/state/remote-approval/rollback-20261125T210138`. An install that writes a bad `approve-pam` takes effect on the next `pkexec`. The local `pam_u2f` lines still run after a step aside, so the owner keeps a way in.
 - **The test gate depends on a sibling checkout.** See the protocol examples path above.

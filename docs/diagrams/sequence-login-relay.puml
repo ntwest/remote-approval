@@ -1,0 +1,42 @@
+@startuml
+' Evidence: seat-agent-proxy/src/relay.rs::route, route_unsignable, converse; conn/mod.rs::relayed.
+' Tests: local.rs::an_unplugged_key_relays_after_the_turn_is_released, two_distinct_binds_arrive_in_order_before_the_sign_request.
+title Relay one eligible local host-bound login
+actor Owner as owner
+participant "Local SSH" as ssh
+participant "Local seat service" as local
+participant "Remote seat service(s)" as remote
+participant "Remote auth-cards" as cards
+participant "Remote security key" as key
+ssh -> local: verified session-binds, host-bound SIGN_REQUEST
+local -> local: check allowed key/destination and caller identity
+alt live pane or global choice
+  local -> local: choose that seat only; disconnected means FAILURE
+else no choice and seat locked
+  local -> local: choose every checked connected seat
+else unlocked but credential missing
+  local -> local: release probe's auth turn; choose connected seats
+end
+note right of local: Hold one local pending place. No local card or turn during relay.
+loop each checked connected contender
+  local -> remote: raw verified binds in order, then unchanged sign payload
+  remote -> remote: apply forwarded-login checks
+  remote -> cards: show login and verified hops
+  cards --> remote: SHOWN
+  remote -> key: sign; PIN path if needed
+end
+alt first SIGN_RESPONSE
+  owner -> key: touch
+  key --> remote: signature
+  remote --> local: SIGN_RESPONSE
+  local --> ssh: unchanged SIGN_RESPONSE; destination server verifies
+else first owner refusal
+  cards --> remote: Escape with time remaining
+  remote --> local: REFUSED_BY_OWNER (28)
+  local --> ssh: byte 28
+else no usable reply before deadline, or caller withdraws
+  local --> ssh: FAILURE if caller still present
+end
+local -> remote: close all remaining connections; cards withdraw
+note over local,remote: Other replies drop one seat out. Deadline = configured card duration + 5 s.
+@enduml

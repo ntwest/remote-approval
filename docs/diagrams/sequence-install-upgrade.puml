@@ -1,4 +1,5 @@
 @startuml
+' Evidence (crates/ paths unless stated): remote-approval-install/src/seat.rs, target.rs, pam.rs; tests/install.rs; sequence describes code, not a run.
 !include <C4/C4_Sequence>
 !include names.puml
 title Install and upgrade: one build, a seat install and a target install
