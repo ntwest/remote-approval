@@ -25,7 +25,7 @@ PIN keys exist in the code. The 2026-11-22 spec said there would be none. A PIN 
 
 ## Background and motivation
 
-The approved spec is [`/mnt/work/projects/omarchy-auth-prompts/docs/specs/2026-11-22-remote-approval-design.md`](/mnt/work/projects/omarchy-auth-prompts/docs/specs/2026-11-22-remote-approval-design.md). The owner approved it on 2026-11-22. It replaces an older remote-root broker with a small Rust workspace on stock OpenSSH agent forwarding. The frozen local prompts stay installed. This project does not move them.
+The approved spec is [`docs/specs/2026-11-22-remote-approval-design.md`](specs/2026-11-22-remote-approval-design.md). The owner approved it on 2026-11-22. It replaces an older remote-root broker with a small Rust workspace on stock OpenSSH agent forwarding. The frozen local prompts stay installed. This project does not move them.
 
 The pain the spec names is still the reason the system exists. The old broker was large, had several protocol versions, and was slow to change. The replacement has one challenge version, one job per crate, and no network service of its own. The seat path uses SSH connections the owner already has.
 
@@ -436,7 +436,7 @@ None remain. The two holes in the local PIN path are remaining work, not undecid
 
 ## References
 
-- Original detail design: [`/mnt/work/projects/omarchy-auth-prompts/docs/specs/2026-11-22-remote-approval-design.md`](/mnt/work/projects/omarchy-auth-prompts/docs/specs/2026-11-22-remote-approval-design.md)
+- Original detail design: [`docs/specs/2026-11-22-remote-approval-design.md`](specs/2026-11-22-remote-approval-design.md)
 - Picture index: [`diagrams/README.md`](diagrams/README.md)
 - Context: [`context.puml`](diagrams/context.puml), [`context.svg`](diagrams/context.svg)
 - Containers: [`container.puml`](diagrams/container.puml), [`container.svg`](diagrams/container.svg)

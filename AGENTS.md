@@ -1,8 +1,9 @@
 # remote-approval
 
 Approve a `pkexec` on machine B by touching the security key plugged into machine A.
-The design is `/mnt/work/projects/omarchy-auth-prompts/docs/specs/2026-11-22-remote-approval-design.md`.
-Read it before changing anything here.
+The design is `docs/specs/2026-11-22-remote-approval-design.md`; the seat key service design is
+`docs/specs/2026-11-24-seat-key-service-design.md`.
+Read them before changing anything here. Their implementation plans are in `docs/plans/`.
 
 ## Rules
 
