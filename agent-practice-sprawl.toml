@@ -1,5 +1,5 @@
 [growth]
-mode = "observe"
+mode = "enforce"
 dup_min_lines = 8
 source = ["crates/*/**/*.rs"]
 tests = [
