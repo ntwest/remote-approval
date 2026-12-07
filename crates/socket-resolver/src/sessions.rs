@@ -2,8 +2,7 @@
 
 use std::net::IpAddr;
 
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::OwnedObjectPath;
+use zbus::{Connection, OwnedObjectPath, Proxy};
 
 use seat_choice::SeatFile;
 
@@ -21,36 +20,40 @@ impl Sessions for Logind {
 }
 
 fn list(uid: u32) -> zbus::Result<Vec<SshSession>> {
-    let conn = Connection::system()?;
-    let manager = Proxy::new(
-        &conn,
-        "org.freedesktop.login1",
-        "/org/freedesktop/login1",
-        "org.freedesktop.login1.Manager",
-    )?;
-    let rows: Vec<SessionRow> = manager.call("ListSessions", &())?;
-    let mut out = Vec::new();
-    for (_, session_uid, _, _, path) in rows {
-        if session_uid != uid {
-            continue;
-        }
-        let s = Proxy::new(
+    zbus::block_on(async move {
+        let conn = Connection::system().await?;
+        let manager = Proxy::new(
             &conn,
             "org.freedesktop.login1",
-            path,
-            "org.freedesktop.login1.Session",
-        )?;
-        let service: String = s.get_property("Service")?;
-        if service != "sshd" {
-            continue;
+            "/org/freedesktop/login1",
+            "org.freedesktop.login1.Manager",
+        )
+        .await?;
+        let rows: Vec<SessionRow> = manager.call("ListSessions", &()).await?;
+        let mut out = Vec::new();
+        for (_, session_uid, _, _, path) in rows {
+            if session_uid != uid {
+                continue;
+            }
+            let s = Proxy::new(
+                &conn,
+                "org.freedesktop.login1",
+                path,
+                "org.freedesktop.login1.Session",
+            )
+            .await?;
+            let service: String = s.get_property("Service").await?;
+            if service != "sshd" {
+                continue;
+            }
+            out.push(SshSession {
+                leader_pid: s.get_property("Leader").await?,
+                remote_host: s.get_property("RemoteHost").await?,
+                uid,
+            });
         }
-        out.push(SshSession {
-            leader_pid: s.get_property("Leader")?,
-            remote_host: s.get_property("RemoteHost")?,
-            uid,
-        });
-    }
-    Ok(out)
+        Ok(out)
+    })
 }
 
 impl SeatAddresses for SeatFile {

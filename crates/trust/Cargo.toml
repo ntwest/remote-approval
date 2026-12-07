@@ -15,7 +15,7 @@ agent-wire = { path = "../agent-wire" }
 approval-msg = { path = "../approval-msg" }
 ed25519-dalek = "3.0.0"
 sha2 = "0.10"
-ssh-key = { version = "0.6.7", default-features = false, features = [
+ssh-key = { version = "0.7.0", default-features = false, features = [
   "ed25519",
   "alloc",
   "std",

@@ -9,7 +9,7 @@ publish.workspace = true
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
-ssh-key = { version = "0.6.7", default-features = false, features = [
+ssh-key = { version = "0.7.0", default-features = false, features = [
   "ed25519",
   "alloc",
   "std",

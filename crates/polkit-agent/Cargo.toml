@@ -11,9 +11,10 @@ publish.workspace = true
 agent-wire = { path = "../agent-wire" }
 blocking = "1.7.0"
 rustix = { version = "1", features = ["fs", "process"] }
-zbus = { version = "5", default-features = false, features = [
-  "blocking-api",
-  "async-io",
+zbus = { version = "6", default-features = false, features = [
+  "default-rt",
+  "proxy",
+  "service",
 ] }
 
 [lints]

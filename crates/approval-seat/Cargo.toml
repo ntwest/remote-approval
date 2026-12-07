@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 layout = { path = "../layout" }
 seat-choice = { path = "../seat-choice" }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 rustix = { version = "1", features = ["process"] }
 
 [lints]

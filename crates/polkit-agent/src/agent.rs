@@ -7,8 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
 use crate::helper::{HelperOutcome, authenticate_on};
 
@@ -40,7 +39,7 @@ impl std::fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
-type Identity = (String, HashMap<String, OwnedValue>);
+type Identity = (String, HashMap<String, OwnedVariant>);
 
 /// The errors polkitd understands from an agent: `Cancelled` means dismissed.
 #[derive(Debug, zbus::DBusError)]
@@ -144,6 +143,15 @@ fn failed(why: &str) -> PolkitError {
 ///
 /// Returns a D-Bus error from connecting, serving or registering.
 pub fn run_agent(session_id: &str, user: &str, uid: u32, log: fn(&str)) -> Result<(), AgentError> {
+    zbus::block_on(run_agent_async(session_id, user, uid, log))
+}
+
+async fn run_agent_async(
+    session_id: &str,
+    user: &str,
+    uid: u32,
+    log: fn(&str),
+) -> Result<(), AgentError> {
     let agent = Agent {
         user: user.to_owned(),
         uid,
@@ -151,25 +159,30 @@ pub fn run_agent(session_id: &str, user: &str, uid: u32, log: fn(&str)) -> Resul
         cancelled: Arc::default(),
         log,
     };
-    let conn = zbus::blocking::connection::Builder::system()?
-        .serve_at(OBJECT_PATH, agent)?
-        .build()?;
+    let conn = zbus::connection::Builder::system()
+        .serve_at(OBJECT_PATH, agent)
+        .build()
+        .await?;
     let authority = Proxy::new(
         &conn,
         "org.freedesktop.PolicyKit1",
         "/org/freedesktop/PolicyKit1/Authority",
         "org.freedesktop.PolicyKit1.Authority",
-    )?;
+    )
+    .await?;
     let subject = (
         "unix-session",
-        HashMap::from([("session-id", Value::from(session_id))]),
+        HashMap::from([("session-id", Variant::from(session_id))]),
     );
-    let options: HashMap<&str, Value> = HashMap::new();
+    let options: HashMap<&str, Variant<'_>> = HashMap::new();
     let locale = std::env::var("LANG").unwrap_or_else(|_| "C".to_owned());
-    if let Err(e) = authority.call_method(
-        "RegisterAuthenticationAgentWithOptions",
-        &(&subject, locale.as_str(), OBJECT_PATH, &options),
-    ) {
+    if let Err(e) = authority
+        .call_method(
+            "RegisterAuthenticationAgentWithOptions",
+            &(&subject, locale.as_str(), OBJECT_PATH, &options),
+        )
+        .await
+    {
         // polkitd allows one agent per session; another one already serves this session.
         if e.to_string().contains("already exists") {
             log(&format!("session {session_id} already has an agent"));
@@ -184,20 +197,26 @@ pub fn run_agent(session_id: &str, user: &str, uid: u32, log: fn(&str)) -> Resul
         "org.freedesktop.login1",
         "/org/freedesktop/login1",
         "org.freedesktop.login1.Manager",
-    )?;
+    )
+    .await?;
     loop {
-        std::thread::sleep(SESSION_POLL);
-        if !session_open(&conn, &manager, session_id) {
+        blocking::unblock(|| std::thread::sleep(SESSION_POLL)).await;
+        if !session_open(&conn, &manager, session_id).await {
             break;
         }
     }
-    let _ = authority.call_method("UnregisterAuthenticationAgent", &(&subject, OBJECT_PATH));
+    let _ = authority
+        .call_method("UnregisterAuthenticationAgent", &(&subject, OBJECT_PATH))
+        .await;
     log(&format!("session {session_id} closed"));
     Ok(())
 }
 
-fn session_open(conn: &Connection, manager: &Proxy<'_>, session_id: &str) -> bool {
-    let Ok(path) = manager.call::<_, _, OwnedObjectPath>("GetSession", &(session_id,)) else {
+async fn session_open(conn: &Connection, manager: &Proxy<'_>, session_id: &str) -> bool {
+    let Ok(path) = manager
+        .call::<_, _, OwnedObjectPath>("GetSession", &(session_id,))
+        .await
+    else {
         return false;
     };
     let Ok(session) = Proxy::new(
@@ -205,11 +224,14 @@ fn session_open(conn: &Connection, manager: &Proxy<'_>, session_id: &str) -> boo
         "org.freedesktop.login1",
         path,
         "org.freedesktop.login1.Session",
-    ) else {
+    )
+    .await
+    else {
         return false;
     };
     session
         .get_property::<String>("State")
+        .await
         .is_ok_and(|s| s != "closing")
 }
 

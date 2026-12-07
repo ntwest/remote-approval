@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 classify = { path = "../classify" }
 layout = { path = "../layout" }
 machine-config = { path = "../machine-config" }
