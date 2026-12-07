@@ -1,14 +1,16 @@
 ---
 kind: architecture
 status: built
-last_verified: 2026-12-05
+last_verified: 2026-12-07
 ---
 
 # Local, forwarded, and relayed SSH logins
 
 Forwarded logins must be bound to a verified destination. A local plain login can instead
-display the destination reported by its caller. Only a verified local caller's host-bound
-login can relay to another seat.
+display the destination reported by its caller. A verified local caller's host-bound login
+can relay to another seat, and a verified forwarded peer with an explicit `approval-seat`
+choice can relay approvals, verified host-bound logins, and `REQUEST_IDENTITIES` to that
+chosen seat.
 
 ## Constrain forwarded logins with session binds
 
@@ -43,14 +45,20 @@ PIN credentials or relay.
 
 ## Relay only eligible host-bound logins
 
-After the local key-purpose and destination checks pass, the service rechecks the caller's
-PID/start time and applies live pane choice before global choice. A chosen seat receives
-the request even if this seat could sign. If that seat is disconnected, the request fails
-without signing locally.
+For local logins, after the local key-purpose and destination checks pass, the service
+rechecks the caller's PID/start time and applies live pane choice before global choice. On
+`seat.sock`, an explicit live choice relays before the local key check so the chosen seat
+enforces its own `seat.toml` and `known_hosts` (with SSH `ControlMaster`, `SO_PEERCRED` sees
+the master `ssh` process, so pane choices follow the pane that started the master while a
+global choice applies everywhere). A chosen seat receives the request even if
+this seat could sign. If that seat is disconnected, the request fails without signing locally.
 
 With no choice, a locked seat relays to all connected seats before taking a turn. An unlocked
 seat tries its ordinary local path. If the in-turn probe finds no credential, it releases
-the turn and relays. Plain logins, unverified callers, and the forwarded front never relay.
+the turn and relays. Plain logins and unverified callers never relay. On the forwarded front,
+approvals, verified host-bound logins, and `REQUEST_IDENTITIES` listings relay only when the
+local `ssh` peer has an explicit live `approval-seat` choice, failing closed without local
+fallback if that seat is disconnected.
 
 ![A forwarded login uses verified binds. A local login either signs here, refuses an unverified PIN caller, or relays an eligible host-bound request to a chosen or available remote seat.](../diagrams/sequence-login.svg)
 
@@ -69,10 +77,13 @@ destination SSH server verifies authentication. This differs from the target app
 
 [Editable relay sequence](../diagrams/sequence-login-relay.puml).
 
-The relay deadline is the requested credential's configured card duration plus five seconds,
-measured from relay start. Deadline or caller withdrawal shuts every connection. Relays hold
-a local pending place, but no local auth turn or card. A relayed login does not refresh the
-root-owned seat-choice usage clock. Logs identify the remote seat and outcome.
+For local logins, the relay deadline is the requested credential's configured card duration
+plus five seconds, measured from relay start; for forwarded relays, approvals are capped by
+both challenge expiry and the configured card wait (no grace), and logins use the longer
+configured wait plus five seconds. Deadline or caller withdrawal shuts every connection.
+Local relays hold a local pending place and forwarded relays hold a forwarded pending place,
+with no local auth turn or card. A relayed request does not refresh the root-owned
+seat-choice usage clock. Logs identify the remote seat and outcome.
 
 ## Evidence
 

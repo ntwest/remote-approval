@@ -24,7 +24,8 @@ use machine_config::{Purposes, UserHost};
 use seat_agent_proxy::keys::EnrolledKey;
 use seat_agent_proxy::testkit::{FakeAuthenticator, enrolled};
 use seat_agent_proxy::{
-    Caller, Deps, Limits, LockState, RelaySeats, SeatQueue, State, Turn, serve_local,
+    Caller, Deps, Limits, LockState, RelaySeats, SeatQueue, State, Turn, serve_forwarded,
+    serve_local,
 };
 use trust::testkit::SoftSkKey;
 
@@ -157,6 +158,27 @@ impl FakeSeats {
                 if answer == Answer::Hangup {
                     return;
                 }
+                if msg[0] == wire::REQUEST_IDENTITIES {
+                    if answer == Answer::Never {
+                        while !shut(&theirs) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        note(CLOSED);
+                        return;
+                    }
+                    if !delay.is_zero() {
+                        std::thread::sleep(delay);
+                    }
+                    let mut reply = vec![wire::IDENTITIES_ANSWER];
+                    reply.extend_from_slice(&1u32.to_be_bytes());
+                    let mut blob = Vec::new();
+                    wire::put_string(&mut blob, format!("remote-key-{name}").as_bytes())
+                        .expect("put");
+                    wire::put_string(&mut reply, &blob).expect("put");
+                    wire::put_string(&mut reply, name.as_bytes()).expect("put");
+                    let _ = wire::write_message(&theirs, &reply);
+                    continue;
+                }
                 if msg[0] == wire::EXTENSION {
                     let ok = if answer == Answer::FailBind {
                         wire::FAILURE
@@ -264,6 +286,7 @@ struct Rig {
     tmp: tempfile::TempDir,
     auth: Arc<FakeAuthenticator>,
     socket: PathBuf,
+    forwarded: PathBuf,
     shell: Arc<FakeShell>,
     queue: Arc<CountingQueue>,
     /// Touch only.
@@ -317,6 +340,7 @@ struct Seat {
 fn build(ssh_exe: &Path, limits: Limits, touch_after: Duration, seat: Seat) -> Rig {
     let tmp = tempfile::tempdir().expect("tmp");
     let socket = tmp.path().join("local.sock");
+    let forwarded = tmp.path().join("seat.sock");
     let (touch, pin, approval) = (
         SoftSkKey::generate(),
         SoftSkKey::generate(),
@@ -364,12 +388,16 @@ fn build(ssh_exe: &Path, limits: Limits, touch_after: Duration, seat: Seat) -> R
         relay: seat.relay,
     };
     let listener = UnixListener::bind(&socket).expect("bind");
+    let fwd_listener = UnixListener::bind(&forwarded).expect("bind forwarded");
     let state = State::new(deps, limits);
+    let fwd_state = Arc::clone(&state);
     std::thread::spawn(move || serve_local(&listener, &state));
+    std::thread::spawn(move || serve_forwarded(&fwd_listener, &fwd_state));
     Rig {
         tmp,
         auth,
         socket,
+        forwarded,
         shell,
         queue,
         touch,
@@ -397,12 +425,20 @@ impl Drop for Peer {
 }
 
 fn peer(r: &Rig, args: &[&str]) -> Peer {
-    peer_with(r, args, &[])
+    peer_at(&r.socket, args, &[])
+}
+
+fn peer_forwarded(r: &Rig, args: &[&str]) -> Peer {
+    peer_at(&r.forwarded, args, &[])
 }
 
 /// A caller run with `args` and, besides a clean environment, `env`. cargo sets loader
 /// variables such as `LD_LIBRARY_PATH` for tests; a clean caller has none.
 fn peer_with(r: &Rig, args: &[&str], env: &[(&str, &str)]) -> Peer {
+    peer_at(&r.socket, args, env)
+}
+
+fn peer_at(socket: &Path, args: &[&str], env: &[(&str, &str)]) -> Peer {
     let (conn, theirs) = UnixStream::pair().expect("pair");
     let out = OwnedFd::from(theirs.try_clone().expect("clone"));
     let mut cmd = Command::new(this_exe());
@@ -416,7 +452,7 @@ fn peer_with(r: &Rig, args: &[&str], env: &[(&str, &str)]) -> Peer {
         .arg0("ssh")
         .args(args)
         .envs(env.iter().copied())
-        .env(PEER_SOCKET, &r.socket)
+        .env(PEER_SOCKET, socket)
         .stdin(Stdio::from(OwnedFd::from(theirs)))
         .stdout(Stdio::from(out))
         // The loader warns there about the missing libraries the tests name.
@@ -1306,6 +1342,372 @@ fn a_caller_that_cannot_be_placed_fails_with_no_local_sign() {
     assert!(seats.heard_by("legion").is_empty(), "legion heard nothing");
 }
 
+fn approval_sign_request_at(key_blob: &[u8], expires_unix: u64) -> Vec<u8> {
+    let challenge = encode(&Challenge {
+        host_key_fingerprint: "SHA256:legionhost".to_owned(),
+        user: "ntw".to_owned(),
+        uid: 1000,
+        request_hash: [1; 32],
+        action_id: "org.freedesktop.policykit.exec".to_owned(),
+        program: "/usr/bin/true".to_owned(),
+        argv: vec!["/usr/bin/true APPROVE-RELAY".to_owned()],
+        reported_chain: vec!["bash".to_owned()],
+        nonce: [2; 32],
+        expires_unix,
+    })
+    .expect("encodes");
+    let mut req = vec![wire::SIGN_REQUEST];
+    wire::put_string(&mut req, key_blob).expect("put");
+    wire::put_string(&mut req, &challenge).expect("put");
+    req.extend_from_slice(&0u32.to_be_bytes());
+    req
+}
+
+fn approval_sign_request(key_blob: &[u8]) -> Vec<u8> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    approval_sign_request_at(key_blob, now + 25)
+}
+
+fn first_listed_key_blob(reply: &[u8]) -> Vec<u8> {
+    let (&wire::IDENTITIES_ANSWER, mut rest) = reply.split_first().expect("identities answer")
+    else {
+        panic!("expected IDENTITIES_ANSWER, got {reply:?}");
+    };
+    let count = wire::take_u32(&mut rest).expect("count");
+    assert!(count >= 1, "expected at least one key");
+    wire::take_string(&mut rest).expect("blob").to_vec()
+}
+
+fn forwarded_approval_with_choice_relays_identities_and_signs() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![seat("asus", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    // Unlocked, local keys plugged: choice still relays and uses asus's key (not in main's config).
+    let r = relay_rig(&seats, false);
+    let p = peer_forwarded(&r, &["legion"]);
+    let ids = send(&p, &[wire::REQUEST_IDENTITIES]);
+    let remote_blob = first_listed_key_blob(&ids);
+    assert!(
+        String::from_utf8_lossy(&remote_blob).contains("remote-key-asus"),
+        "expected asus's key from relayed REQUEST_IDENTITIES"
+    );
+    let legion_key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let bind = session_bind_with(&legion_key, b"sess-legion", b"sess-legion", true);
+    let mut bind_msg = vec![wire::EXTENSION];
+    bind_msg.extend_from_slice(&bind);
+    assert_eq!(send(&p, &bind_msg), vec![wire::SUCCESS]);
+
+    let sign = approval_sign_request(&remote_blob);
+    let relayed = log_count("relayed to asus: signed");
+    assert_eq!(send(&p, &sign), signed_by("asus"));
+    assert_eq!(log_count("relayed to asus: signed"), relayed + 1);
+    assert_nothing_local(&r);
+    let heard: Vec<Vec<u8>> = seats
+        .heard_by("asus")
+        .into_iter()
+        .filter(|m| m != CLOSED)
+        .collect();
+    assert_eq!(heard, [vec![wire::REQUEST_IDENTITIES], bind_msg, sign]);
+}
+
+fn forwarded_approval_with_disconnected_choice_fails_closed() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p = peer_forwarded(&r, &["legion"]);
+    let disconnected = log_count("asus chosen but not connected");
+    assert_eq!(send(&p, &[wire::REQUEST_IDENTITIES]), vec![wire::FAILURE]);
+    let sign = approval_sign_request(&r.approval.public().to_bytes().expect("blob"));
+    assert_eq!(send(&p, &sign), vec![wire::FAILURE]);
+    assert_eq!(log_count("asus chosen but not connected"), disconnected + 2);
+    assert_nothing_local(&r);
+}
+
+fn forwarded_approval_refused_by_chosen_seat_returns_byte_28() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![seat("asus", Answer::Refuse, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p = peer_forwarded(&r, &["legion"]);
+    let sign = approval_sign_request(&r.approval.public().to_bytes().expect("blob"));
+    assert_eq!(send(&p, &sign), vec![wire::REFUSED_BY_OWNER]);
+    assert_nothing_local(&r);
+}
+
+fn forwarded_approval_without_choice_never_relays_even_when_locked() {
+    let seats = Arc::new(FakeSeats {
+        choice: None,
+        connected: vec![seat("asus", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, true);
+    let p = peer_forwarded(&r, &["legion"]);
+    let ids = send(&p, &[wire::REQUEST_IDENTITIES]);
+    assert_eq!(ids.first(), Some(&wire::IDENTITIES_ANSWER));
+    assert!(
+        seats.heard_by("asus").is_empty(),
+        "asus should not hear REQUEST_IDENTITIES without a choice"
+    );
+    let sign = approval_sign_request(&r.approval.public().to_bytes().expect("blob"));
+    assert_eq!(send(&p, &sign), vec![wire::FAILURE]);
+    assert!(
+        seats.heard_by("asus").is_empty(),
+        "asus should not hear SIGN_REQUEST without a choice"
+    );
+    assert_nothing_local(&r);
+}
+
+fn forwarded_approval_withdrawn_shuts_chosen_seat() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![seat("asus", Answer::Never, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p = peer_forwarded(&r, &["legion"]);
+    let sign = approval_sign_request(&r.approval.public().to_bytes().expect("blob"));
+    wire::write_message(&p.conn, &sign).expect("write");
+    let wait = Instant::now() + Duration::from_secs(2);
+    while seats.heard_by("asus").is_empty() && Instant::now() < wait {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(seats.heard_by("asus"), [sign]);
+    drop(p);
+    let wait = Instant::now() + Duration::from_secs(2);
+    while !seats.heard_by("asus").iter().any(|m| m == CLOSED) && Instant::now() < wait {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        seats.heard_by("asus").iter().any(|m| m == CLOSED),
+        "asus connection should be shut when requester withdraws"
+    );
+    assert_nothing_local(&r);
+}
+
+fn forwarded_login_with_choice_relays_and_replays_binds() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![seat("asus", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, true);
+    let p = peer_forwarded(&r, &["legion"]);
+    let login = hostbound_login(&r, &p);
+    let relayed = log_count("relayed to asus: signed");
+    assert_eq!(send(&p, &login.sign), signed_by("asus"));
+    assert_eq!(log_count("relayed to asus: signed"), relayed + 1);
+    assert_nothing_local(&r);
+    assert_eq!(seats.heard_by("asus")[..2], [login.bind, login.sign]);
+}
+
+fn forwarded_login_without_choice_never_relays_even_when_locked() {
+    let seats = Arc::new(FakeSeats {
+        choice: None,
+        connected: vec![seat("asus", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, true);
+    let p = peer_forwarded(&r, &["legion"]);
+    let login = hostbound_login(&r, &p);
+    assert_eq!(send(&p, &login.sign), vec![wire::FAILURE]);
+    assert!(
+        seats.heard_by("asus").is_empty(),
+        "forwarded login must not relay without an explicit choice"
+    );
+    assert_nothing_local(&r);
+}
+
+fn concurrent_forwarded_identity_relay_is_refused() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![seat("asus", Answer::Never, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p1 = peer_forwarded(&r, &["legion"]);
+    wire::write_message(&p1.conn, &[wire::REQUEST_IDENTITIES]).expect("write");
+    let wait = Instant::now() + Duration::from_secs(2);
+    while seats.heard_by("asus").is_empty() && Instant::now() < wait {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let p2 = peer_forwarded(&r, &["legion"]);
+    let busy = log_count("refused: identity relay already in flight");
+    assert_eq!(send(&p2, &[wire::REQUEST_IDENTITIES]), vec![wire::FAILURE]);
+    assert_eq!(
+        log_count("refused: identity relay already in flight"),
+        busy + 1
+    );
+    drop(p1);
+}
+
+fn forwarded_approval_with_huge_expiry_is_capped_not_panicking() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![seat("asus", Answer::Never, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let limits = Limits {
+        card_secs: 1,
+        pin_card_secs: 1,
+        ..Limits::default()
+    };
+    let r = relay_rig_with(&seats, false, limits);
+    let p = peer_forwarded(&r, &["legion"]);
+    let sign = approval_sign_request_at(&r.approval.public().to_bytes().expect("blob"), u64::MAX);
+    let start = Instant::now();
+    assert_eq!(send(&p, &sign), vec![wire::FAILURE]);
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "huge expires_unix should be capped to configured card wait"
+    );
+    assert_nothing_local(&r);
+}
+
+fn forwarded_relay_holds_forwarded_cap_and_refuses_second_request() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![seat("asus", Answer::Never, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p1 = peer_forwarded(&r, &["legion"]);
+    let sign = approval_sign_request(&r.approval.public().to_bytes().expect("blob"));
+    wire::write_message(&p1.conn, &sign).expect("write");
+    let wait = Instant::now() + Duration::from_secs(2);
+    while seats.heard_by("asus").is_empty() && Instant::now() < wait {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let p2 = peer_forwarded(&r, &["legion"]);
+    let capped = log_count("refused: too many requests");
+    assert_eq!(send(&p2, &sign), vec![wire::FAILURE]);
+    assert_eq!(log_count("refused: too many requests"), capped + 1);
+    drop(p1);
+}
+
+fn forwarded_choice_error_and_unverified_peer_do_not_leak_or_relay() {
+    // choice_error fails closed on both REQUEST_IDENTITIES and SIGN_REQUEST.
+    let err_seats = Arc::new(FakeSeats {
+        choice_error: Some("the caller's process cannot be read"),
+        connected: vec![seat("asus", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&err_seats, false);
+    let p = peer_forwarded(&r, &["legion"]);
+    assert_eq!(send(&p, &[wire::REQUEST_IDENTITIES]), vec![wire::FAILURE]);
+    let sign = approval_sign_request(&r.approval.public().to_bytes().expect("blob"));
+    assert_eq!(send(&p, &sign), vec![wire::FAILURE]);
+    assert!(
+        err_seats.heard_by("asus").is_empty(),
+        "asus should hear nothing on choice_error"
+    );
+    assert_nothing_local(&r);
+
+    // Unverified peer on seat.sock does not relay REQUEST_IDENTITIES or SIGN_REQUEST.
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![seat("asus", Answer::Sign, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r2 = relay_rig(&seats, true);
+    let unverified = peer_at(
+        &r2.forwarded,
+        &["legion"],
+        &[("LD_PRELOAD", "/nonexistent")],
+    );
+    let ids = send(&unverified, &[wire::REQUEST_IDENTITIES]);
+    assert_eq!(ids.first(), Some(&wire::IDENTITIES_ANSWER));
+    let sign2 = approval_sign_request(&r2.approval.public().to_bytes().expect("blob"));
+    assert_eq!(send(&unverified, &sign2), vec![wire::FAILURE]);
+    assert!(
+        seats.heard_by("asus").is_empty(),
+        "unverified peer must not relay"
+    );
+    assert_nothing_local(&r2);
+}
+
+fn forwarded_identities_remote_hangup_fails_closed() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![seat("asus", Answer::Hangup, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p = peer_forwarded(&r, &["legion"]);
+    let logged = log_count("relayed identities to asus: no answer");
+    assert_eq!(send(&p, &[wire::REQUEST_IDENTITIES]), vec![wire::FAILURE]);
+    assert_eq!(
+        log_count("relayed identities to asus: no answer"),
+        logged + 1
+    );
+    assert_nothing_local(&r);
+}
+
+fn withdrawn_forwarded_identity_relay_releases_slot_promptly() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![seat("asus", Answer::Never, Duration::ZERO)],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p1 = peer_forwarded(&r, &["legion"]);
+    wire::write_message(&p1.conn, &[wire::REQUEST_IDENTITIES]).expect("write");
+    let wait = Instant::now() + Duration::from_secs(2);
+    while seats.heard_by("asus").is_empty() && Instant::now() < wait {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Dropping p1 should shut the remote identity connection well before the 5s timeout.
+    drop(p1);
+    let start = Instant::now();
+    while !seats.heard_by("asus").iter().any(|m| m == CLOSED)
+        && start.elapsed() < Duration::from_secs(2)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        seats.heard_by("asus").iter().any(|m| m == CLOSED),
+        "remote identity relay should close promptly when requester withdraws"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "withdrawal should not wait for 5s timeout"
+    );
+}
+
+fn concurrent_forwarded_identity_relay_waits_and_succeeds() {
+    let seats = Arc::new(FakeSeats {
+        choice: Some("asus"),
+        connected: vec![seat("asus", Answer::Sign, Duration::from_millis(100))],
+        ..FakeSeats::default()
+    });
+    let r = relay_rig(&seats, false);
+    let p1 = peer_forwarded(&r, &["legion"]);
+    let p2 = peer_forwarded(&r, &["basement"]);
+    wire::write_message(&p1.conn, &[wire::REQUEST_IDENTITIES]).expect("write p1");
+    wire::write_message(&p2.conn, &[wire::REQUEST_IDENTITIES]).expect("write p2");
+    let r1 = wire::read_message(&p1.conn, Instant::now() + Duration::from_secs(2)).expect("r1");
+    let r2 = wire::read_message(&p2.conn, Instant::now() + Duration::from_secs(2)).expect("r2");
+    assert_eq!(r1.first(), Some(&wire::IDENTITIES_ANSWER));
+    assert_eq!(r2.first(), Some(&wire::IDENTITIES_ANSWER));
+    assert!(
+        String::from_utf8_lossy(&first_listed_key_blob(&r1)).contains("remote-key-asus"),
+        "p1 should get asus's key"
+    );
+    assert!(
+        String::from_utf8_lossy(&first_listed_key_blob(&r2)).contains("remote-key-asus"),
+        "p2 should wait for the slot and get asus's key"
+    );
+}
+
 /// Every test, named as its function is.
 fn tests() -> Vec<(&'static str, fn())> {
     macro_rules! named {
@@ -1349,6 +1751,20 @@ fn tests() -> Vec<(&'static str, fn())> {
         every_seat_dropping_out_fails,
         the_local_cap_refuses_an_extra_relay,
         a_caller_that_cannot_be_placed_fails_with_no_local_sign,
+        forwarded_approval_with_choice_relays_identities_and_signs,
+        forwarded_approval_with_disconnected_choice_fails_closed,
+        forwarded_approval_refused_by_chosen_seat_returns_byte_28,
+        forwarded_approval_without_choice_never_relays_even_when_locked,
+        forwarded_approval_withdrawn_shuts_chosen_seat,
+        forwarded_login_with_choice_relays_and_replays_binds,
+        forwarded_login_without_choice_never_relays_even_when_locked,
+        concurrent_forwarded_identity_relay_is_refused,
+        forwarded_approval_with_huge_expiry_is_capped_not_panicking,
+        forwarded_relay_holds_forwarded_cap_and_refuses_second_request,
+        forwarded_choice_error_and_unverified_peer_do_not_leak_or_relay,
+        forwarded_identities_remote_hangup_fails_closed,
+        withdrawn_forwarded_identity_relay_releases_slot_promptly,
+        concurrent_forwarded_identity_relay_waits_and_succeeds,
     ]
 }
 

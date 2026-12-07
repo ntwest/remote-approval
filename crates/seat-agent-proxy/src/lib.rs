@@ -12,7 +12,9 @@
 //!
 //! A host-bound login from a verified local caller may go to another seat instead (see
 //! [`RelaySeats`]): the one the owner chose, or, when this seat cannot sign it, every connected
-//! seat. The first answer is the reply, and this seat shows no card for it.
+//! seat. On the forwarded socket, an approval challenge or verified host-bound login whose local
+//! `ssh` has a live seat choice goes to that chosen seat instead (along with its key listing).
+//! The first answer is the reply, and this seat shows no card for it.
 //!
 //! A sign request goes, in order: the request's own checks; the allowed check, where the key
 //! must be listed for this purpose and, for a login, for this user and destination; the seat's
@@ -148,6 +150,8 @@ pub struct State {
     card_waits: RwLock<(u64, u64)>,
     /// Requests pending from the forwarded socket.
     pub(crate) pending: AtomicUsize,
+    /// Relayed identity listings currently in flight on the forwarded socket, guarding cycles.
+    pub(crate) relay_identities: AtomicUsize,
     /// Requests pending from the local socket.
     pub(crate) pending_local: AtomicUsize,
     pub(crate) keyops: KeyOps,
@@ -184,6 +188,7 @@ impl State {
             limits,
             card_waits: RwLock::new((limits.card_secs, limits.pin_card_secs)),
             pending: AtomicUsize::new(0),
+            relay_identities: AtomicUsize::new(0),
             pending_local: AtomicUsize::new(0),
             keyops,
         })
@@ -206,9 +211,11 @@ pub fn serve(listener: &UnixListener, deps: Deps, limits: Limits) {
 }
 
 /// Serves forwarded connections on `listener` until it fails, one thread per connection, at most
-/// `limits.connections` at once.
+/// `limits.connections` at once; each connection's local peer is identified as it starts.
 pub fn serve_forwarded(listener: &UnixListener, state: &Arc<State>) {
-    accept(listener, state, |_, _| Front::Forwarded);
+    accept(listener, state, |s, stream| {
+        Front::Forwarded(local::caller(stream, &s.deps.ssh_exe))
+    });
 }
 
 /// Serves the seat's own ssh on `listener` until it fails, as [`serve_forwarded`] does; each

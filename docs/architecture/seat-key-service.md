@@ -1,7 +1,7 @@
 ---
 kind: architecture
 status: built
-last_verified: 2026-12-05
+last_verified: 2026-12-07
 ---
 
 # Seat key service and device lifetime
@@ -15,12 +15,12 @@ Systemd activates two mode-0600 sockets under `$XDG_RUNTIME_DIR/remote-approval/
 
 | Socket | Callers and allowed requests | Default pending cap |
 | --- | --- | --- |
-| `seat.sock` | Forwarded callers; approvals and verified host-bound logins | 1 |
+| `seat.sock` | Forwarded callers; approvals and verified host-bound logins (relayed when a live `approval-seat` choice is set) | 1 |
 | `local.sock` | Local callers; login keys only, never approvals | 8 |
 
 Each front accepts at most 16 connections. A new connection has 30 seconds for its first
 message; subsequent idle waits allow 3600 seconds. Listings remain available while a sign waits.
-The limits bound pending work, not just visible cards. Relays consume a local pending place.
+The limits bound pending work, not just visible cards. Relayed local logins consume a local pending place; relayed forwarded requests consume a forwarded pending place, and relayed identity listings allow one in flight (waiting up to 500 ms before refusing) to break choice cycles.
 
 `machine-config` parses `seat.toml`. Each handle has purposes `approval`, `login`, or both.
 Login credentials also name allowed `user@host` destinations. Optional `on` links a credential
@@ -30,7 +30,9 @@ Missing or PIN-requiring `found_by` handles fail loading.
 
 ## Classify and check before showing a card
 
-`conn/request.rs` checks request structure, expiry, listed key, purpose, and destination.
+`conn/request.rs` checks request structure, expiry, listed key, purpose, and destination
+(relayed forwarded requests check structure and expiry locally and delegate key/purpose
+checks to the chosen seat).
 `classify` verifies session binds and host-bound logins; [SSH logins](ssh-logins.md) explains
 local caller checks and relay routing. Unverified local callers cannot request PIN credentials.
 

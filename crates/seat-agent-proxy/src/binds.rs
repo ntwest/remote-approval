@@ -64,6 +64,12 @@ impl Binds {
             .first()
             .filter(|b| b.forwarding && self.failed.is_none())
     }
+
+    /// Whether at least one further hop was bound beyond the first hop.
+    #[must_use]
+    pub fn has_further_hops(&self) -> bool {
+        self.list.len() > 1
+    }
 }
 
 #[cfg(test)]

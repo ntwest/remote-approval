@@ -140,7 +140,7 @@ impl KnownHosts {
 pub enum HostKind {
     /// The connection's verified destination is the host that asked, and the seat knows it.
     Trusted,
-    /// The host that asked is known, reached through another known host.
+    /// The host that asked is known, reached through a known hop (or claimed from beyond it).
     Observed,
     /// Unknown, or not verified.
     Warning,
@@ -154,11 +154,16 @@ pub struct HostName {
 }
 
 /// How the host that asked should be named on a card, in names a person can check: the host that asked, and when the
-/// connection's verified destination is a different host, the host it came through (normal
+/// connection's verified destination is a different host (or further hops were bound beyond it), the host it came through (normal
 /// for more than one hop). A host this seat does not know, or no verified destination, is a
 /// warning.
 #[must_use]
-pub fn host_name(challenge: &Challenge, bound: Option<&Bound>, known: &KnownHosts) -> HostName {
+pub fn host_name(
+    challenge: &Challenge,
+    bound: Option<&Bound>,
+    further_hops: bool,
+    known: &KnownHosts,
+) -> HostName {
     let asked = &challenge.host_key_fingerprint;
     let asked_name = known.name(asked);
     let (value, kind) = match bound {
@@ -167,11 +172,15 @@ pub fn host_name(challenge: &Challenge, bound: Option<&Bound>, known: &KnownHost
             let seen_name = known
                 .name(&seen)
                 .unwrap_or_else(|| "a host this seat does not know".to_owned());
-            match (&seen == asked, asked_name) {
-                (true, Some(n)) => (n, HostKind::Trusted),
-                (true, None) => (seen_name, HostKind::Warning),
-                (false, Some(n)) => (format!("{n}, through {seen_name}"), HostKind::Observed),
-                (false, None) => (
+            match (&seen == asked, further_hops, asked_name) {
+                (true, false, Some(n)) => (n, HostKind::Trusted),
+                (true, true, Some(n)) => (
+                    format!("{n}, claimed from beyond {seen_name}"),
+                    HostKind::Observed,
+                ),
+                (true, _, None) => (seen_name, HostKind::Warning),
+                (false, _, Some(n)) => (format!("{n}, through {seen_name}"), HostKind::Observed),
+                (false, _, None) => (
                     format!("a host this seat does not know, through {seen_name}"),
                     HostKind::Warning,
                 ),

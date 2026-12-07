@@ -570,6 +570,34 @@ fn a_later_bind_cannot_make_a_claimed_host_trusted() {
 }
 
 #[test]
+fn a_further_hop_cannot_claim_the_first_hop_as_trusted() {
+    let r = rig(Some("CANCEL"), 50, limits());
+    let first = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+    let second = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+    let line = |name: &str, k: &ed25519_dalek::SigningKey| {
+        let key = ssh_key::PublicKey::from_bytes(&host_blob(k)).expect("key");
+        format!("{name} {}\n", key.to_openssh().expect("openssh"))
+    };
+    std::fs::write(
+        r.tmp.path().join("known_hosts"),
+        line("first-host", &first) + &line("second-host", &second),
+    )
+    .expect("known_hosts");
+    let s = UnixStream::connect(&r.proxy).expect("connect");
+    assert_eq!(send(&s, &bind(&first, b"sid-1")), vec![6]);
+    assert_eq!(send(&s, &bind(&second, b"sid-2")), vec![6]);
+    // Downstream host claims the first hop's fingerprint; must be Observed, not Trusted.
+    let _ = send(&s, &sign_request(&r.key, &challenge(&fingerprint(&first))));
+    let seen = r.shell.seen.lock().expect("lock");
+    let card = seen.iter().find(|v| v["action"] == "show").expect("card");
+    assert_eq!(card["rows"][0]["kind"], "observed", "{card}");
+    assert_eq!(
+        card["rows"][0]["value"],
+        "first-host, claimed from beyond first-host"
+    );
+}
+
+#[test]
 fn a_card_never_reported_on_screen_never_asks_the_key() {
     let r = rig(
         None,

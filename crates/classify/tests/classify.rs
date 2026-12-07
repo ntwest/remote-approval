@@ -147,7 +147,7 @@ fn host_rows_match_names_the_host() {
     let k = host_key();
     let kh = known_hosts(&[("omarchy-legion-laptop", &k)]);
     let b = parse_session_bind(&session_bind(&k, b"s", b"s")).expect("verifies");
-    let host = host_name(&challenge(&fingerprint(&k)), Some(&b), &kh);
+    let host = host_name(&challenge(&fingerprint(&k)), Some(&b), false, &kh);
     assert_eq!(host.kind, HostKind::Trusted);
     assert_eq!(host.name, "omarchy-legion-laptop");
 }
@@ -160,7 +160,7 @@ fn host_rows_two_known_hops_is_not_a_warning() {
         ("omarchy-basement", &basement),
     ]);
     let b = parse_session_bind(&session_bind(&legion, b"s", b"s")).expect("verifies");
-    let host = host_name(&challenge(&fingerprint(&basement)), Some(&b), &kh);
+    let host = host_name(&challenge(&fingerprint(&basement)), Some(&b), false, &kh);
     assert_eq!(host.kind, HostKind::Observed);
     assert_eq!(host.name, "omarchy-basement, through omarchy-legion-laptop");
 }
@@ -170,7 +170,7 @@ fn host_rows_unknown_asker_warns_in_words() {
     let k = host_key();
     let kh = known_hosts(&[("omarchy-legion-laptop", &k)]);
     let b = parse_session_bind(&session_bind(&k, b"s", b"s")).expect("verifies");
-    let host = host_name(&challenge("SHA256:someoneelse"), Some(&b), &kh);
+    let host = host_name(&challenge("SHA256:someoneelse"), Some(&b), false, &kh);
     assert_eq!(host.kind, HostKind::Warning);
     assert_eq!(
         host.name,
@@ -182,10 +182,20 @@ fn host_rows_unknown_asker_warns_in_words() {
 fn host_rows_unbound_warns() {
     let k = host_key();
     let kh = known_hosts(&[("omarchy-legion-laptop", &k)]);
-    let host = host_name(&challenge(&fingerprint(&k)), None::<&Bound>, &kh);
+    let host = host_name(&challenge(&fingerprint(&k)), None::<&Bound>, false, &kh);
     assert_eq!(host.kind, HostKind::Warning);
     assert_eq!(
         host.name,
         "omarchy-legion-laptop (destination not verified)"
     );
+}
+
+#[test]
+fn host_rows_with_further_hops_cannot_claim_first_hop_as_trusted() {
+    let k = host_key();
+    let kh = known_hosts(&[("omarchy-main", &k)]);
+    let b = parse_session_bind(&session_bind(&k, b"s", b"s")).expect("verifies");
+    let host = host_name(&challenge(&fingerprint(&k)), Some(&b), true, &kh);
+    assert_eq!(host.kind, HostKind::Observed);
+    assert_eq!(host.name, "omarchy-main, claimed from beyond omarchy-main");
 }

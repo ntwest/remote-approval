@@ -1,7 +1,7 @@
 ---
 kind: architecture
 status: built
-last_verified: 2026-12-05
+last_verified: 2026-12-07
 ---
 
 # Seat choices and forwarded socket discovery
@@ -43,7 +43,7 @@ The default idle lifetime is 8 hours. `--for` changes it, up to 30 days.
 Files record `seat`, `set`, and `idle`. The helper accepts regular files owned by the user.
 Successful approvals write root-owned usage notes under `/run/remote-approval/used`, allowing
 the idle clock to restart without writing the user's choice directory from the PAM sandbox.
-A refused request does not restart that clock. Relayed logins do not write usage notes.
+A refused request does not restart that clock. Relayed requests do not write usage notes.
 
 The CLI reads `HERDR_PANE_ID` and `HERDR_SOCKET_PATH` and uses `herdr pane list` to prune
 choices for closed panes. Installed agent skills expose the same choice operation;

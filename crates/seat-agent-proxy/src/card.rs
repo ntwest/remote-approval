@@ -8,6 +8,7 @@ use classify::{Bound, HostKind, KnownHosts, Login, Target, host_name};
 use machine_config::SecurityKey;
 
 use crate::KEY_TOUCH_SECS;
+use crate::binds::Binds;
 use crate::conn::Front;
 use crate::local::Caller;
 
@@ -49,7 +50,7 @@ pub(crate) fn label(r: &Request) -> String {
 /// waiting at the key.
 pub(crate) fn build(
     r: &Request,
-    bound: Option<&Bound>,
+    binds: &Binds,
     known: &KnownHosts,
     via: &str,
     front: &Front,
@@ -64,11 +65,14 @@ pub(crate) fn build(
     let key_name = security_key.map(|k| k.name.clone());
     match r {
         Request::Approval(c) => Card {
-            title: format!("Approve root on {}", host_name(c, bound, known).name),
+            title: format!(
+                "Approve root on {}",
+                host_name(c, binds.first_hop(), binds.has_further_hops(), known).name
+            ),
             subtitle: format!("as {} (uid {})", c.user, c.uid),
             command: approval_command(c),
             state: CardState::Touch,
-            rows: rows(c, bound, known, via),
+            rows: rows(c, binds.first_hop(), binds.has_further_hops(), known, via),
             deadline_unix,
             held_by: None,
             pin: None,
@@ -78,7 +82,7 @@ pub(crate) fn build(
         },
         Request::Login(l, dest) => {
             let caller = match front {
-                Front::Forwarded => None,
+                Front::Forwarded(_) => None,
                 Front::Local(c) => Some(c),
             };
             login_card(l, dest, known, via, caller, security_key, deadline_unix)
@@ -242,7 +246,13 @@ fn approval_command(c: &Challenge) -> String {
     card_client::clean_text(&c.argv.join(" "))
 }
 
-fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> Vec<Row> {
+fn rows(
+    c: &Challenge,
+    bound: Option<&Bound>,
+    further_hops: bool,
+    known: &KnownHosts,
+    via: &str,
+) -> Vec<Row> {
     // Every value is the far host's text. The same cap as the command keeps one row, and the
     // JSON of all of them, inside the PIN card's 64 KiB fetch.
     let row = |label: &str, value: String, kind| Row {
@@ -250,7 +260,7 @@ fn rows(c: &Challenge, bound: Option<&Bound>, known: &KnownHosts, via: &str) -> 
         value: card_client::clean_text(&value),
         kind,
     };
-    let host = host_name(c, bound, known);
+    let host = host_name(c, bound, further_hops, known);
     let mut rows = vec![row(
         "Host",
         host.name,

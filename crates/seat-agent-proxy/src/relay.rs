@@ -9,7 +9,7 @@
 //! shows no card and holds no auth turn while a login is relayed.
 //!
 //! A choice's clock restarts when an approval uses it. That note is written as root, and this
-//! service runs as the user, so a relayed login does not write it: the choice still lasts
+//! service runs as the user, so a relayed request does not write it: the choice still lasts
 //! its idle time (8 hours, or what `--for` set).
 
 use std::net::Shutdown;
@@ -30,6 +30,9 @@ use crate::local::Caller;
 
 /// How long past the card's own deadline a remote seat gets to answer.
 const GRACE: Duration = Duration::from_secs(5);
+
+/// How long a relayed `REQUEST_IDENTITIES` waits for the chosen seat to list its keys.
+const IDENTITIES_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often a waiting relay checks whether its own ssh has gone.
 const POLL: Duration = Duration::from_millis(100);
@@ -167,6 +170,31 @@ pub(crate) struct Ask<'a> {
 /// A place held until dropped.
 pub(crate) type Place<'a> = Box<dyn Send + 'a>;
 
+/// Connects to the owner's chosen seat for `caller`, holding a place from `admit`.
+/// `Ok(None)` means no choice is live; `Err(reply)` is the failure reply to return at once.
+fn chosen_seat<'a>(
+    seats: &dyn RelaySeats,
+    caller: &Caller,
+    log: fn(&str),
+    admit: &dyn Fn() -> Option<Place<'a>>,
+) -> Result<Option<(String, UnixStream, Place<'a>)>, Vec<u8>> {
+    let Some(name) = seats.chosen(caller).map_err(|why| {
+        log(&format!("refused: {why}"));
+        vec![wire::FAILURE]
+    })?
+    else {
+        return Ok(None);
+    };
+    let Some(place) = admit() else {
+        return Err(vec![wire::FAILURE]);
+    };
+    let Some(stream) = seats.connect(&name) else {
+        log(&format!("{name} chosen but not connected"));
+        return Err(vec![wire::FAILURE]);
+    };
+    Ok(Some((name, stream, place)))
+}
+
 /// The reply to `ask` when it goes to another seat; `None` when this seat handles it as usual.
 ///
 /// This is the first look, before the seat's turn, and it never touches a key. A live choice
@@ -183,27 +211,82 @@ pub(crate) fn route(seats: &dyn RelaySeats, ask: &Ask, locked: bool) -> Option<V
         log("not relayed: a plain publickey login, which a remote seat refuses");
         return None;
     }
-    let chosen = match seats.chosen(ask.caller) {
-        Ok(chosen) => chosen,
-        Err(why) => {
-            log(&format!("refused: {why}"));
-            return Some(vec![wire::FAILURE]);
+    match chosen_seat(seats, ask.caller, log, ask.admit) {
+        Ok(Some((name, stream, _place))) => {
+            let deadline = Instant::now() + Duration::from_secs(ask.card_secs) + GRACE;
+            Some(relay(&[(name, stream)], ask, deadline))
         }
+        Err(reply) => Some(reply),
+        Ok(None) if locked => relay_all(seats, ask),
+        Ok(None) => None,
+    }
+}
+
+/// Relays `REQUEST_IDENTITIES` on the forwarded socket when the owner chose another seat; `None`
+/// when no choice is live (or the peer is not a verified ssh), leaving this seat to list its own
+/// keys. Holds a place from `admit` so a choice cycle cannot exhaust connections, and withdraws
+/// promptly if `asker_here` turns false.
+pub(crate) fn identities<'a>(
+    seats: &dyn RelaySeats,
+    caller: &Caller,
+    log: fn(&str),
+    asker_here: &dyn Fn() -> bool,
+    admit: &dyn Fn() -> Option<Place<'a>>,
+) -> Option<Vec<u8>> {
+    if !caller.verified {
+        return None;
+    }
+    let (name, stream, _place) = match chosen_seat(seats, caller, log, admit) {
+        Ok(Some(chosen)) => chosen,
+        Ok(None) => return None,
+        Err(reply) => return Some(reply),
     };
-    if let Some(name) = chosen {
-        let Some(_place) = (ask.admit)() else {
-            return Some(vec![wire::FAILURE]);
+    let deadline = Instant::now() + IDENTITIES_TIMEOUT;
+    let (tx, rx) = mpsc::channel();
+    let reply = std::thread::scope(|scope| {
+        let cloned = stream.try_clone();
+        scope.spawn(move || {
+            let res =
+                cloned.and_then(|s| wire::exchange(&s, wire::REQUEST_IDENTITIES, &[], deadline));
+            let _ = tx.send(res);
+        });
+        let got = loop {
+            if !asker_here() || Instant::now() >= deadline {
+                break None;
+            }
+            match rx.recv_timeout(POLL) {
+                Ok(Ok(r)) if r.first() == Some(&wire::IDENTITIES_ANSWER) => break Some(r),
+                Ok(_) | Err(RecvTimeoutError::Disconnected) => break None,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
         };
-        let Some(stream) = seats.connect(&name) else {
-            log(&format!("{name} chosen but not connected"));
-            return Some(vec![wire::FAILURE]);
-        };
-        return Some(relay(&[(name, stream)], ask));
+        let _ = stream.shutdown(Shutdown::Both);
+        got
+    });
+    reply.or_else(|| {
+        log(&format!("relayed identities to {name}: no answer"));
+        Some(vec![wire::FAILURE])
+    })
+}
+
+/// Relays a forwarded approval challenge or verified host-bound login when the owner chose
+/// another seat; `None` when no choice is live (or the peer is not a verified ssh), leaving this
+/// seat to handle it locally. Never fans out to all seats.
+pub(crate) fn route_forwarded(seats: &dyn RelaySeats, ask: &Ask, grace: bool) -> Option<Vec<u8>> {
+    if !ask.caller.verified {
+        return None;
     }
-    if locked {
-        return relay_all(seats, ask);
+    match chosen_seat(seats, ask.caller, ask.log, ask.admit) {
+        Ok(Some((name, stream, _place))) => {
+            let mut deadline = Instant::now() + Duration::from_secs(ask.card_secs);
+            if grace {
+                deadline += GRACE;
+            }
+            Some(relay(&[(name, stream)], ask, deadline))
+        }
+        Err(reply) => Some(reply),
+        Ok(None) => None,
     }
-    None
 }
 
 /// The second look, for an unlocked seat whose turn found no plugged key holding the credential,
@@ -228,7 +311,8 @@ fn relay_all(seats: &dyn RelaySeats, ask: &Ask) -> Option<Vec<u8>> {
         (ask.log)("no connected seat to relay to");
         return None;
     }
-    Some(relay(&all, ask))
+    let deadline = Instant::now() + Duration::from_secs(ask.card_secs) + GRACE;
+    Some(relay(&all, ask, deadline))
 }
 
 /// How a seat's side of the conversation ended: its reply to return, or why it dropped out.
@@ -236,11 +320,10 @@ type Answer = Result<Vec<u8>, &'static str>;
 
 /// Asks every seat in `contenders`; the first signature or refusal is the reply, and anything
 /// else is byte 5.
-fn relay(contenders: &[(String, UnixStream)], ask: &Ask) -> Vec<u8> {
+fn relay(contenders: &[(String, UnixStream)], ask: &Ask, deadline: Instant) -> Vec<u8> {
     let log = ask.log;
     let names: Vec<&str> = contenders.iter().map(|(name, _)| name.as_str()).collect();
     log(&format!("relayed to {}", names.join(", ")));
-    let deadline = Instant::now() + Duration::from_secs(ask.card_secs) + GRACE;
     let mut request = vec![wire::SIGN_REQUEST];
     request.extend_from_slice(ask.payload);
     let (tx, rx) = mpsc::channel::<(usize, Answer)>();
