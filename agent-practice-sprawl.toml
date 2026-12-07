@@ -28,8 +28,8 @@ paths = [
   "crates/*/**/*.test.*",
   "crates/*/**/*.spec.*",
 ]
-budget_lines = 10691
-reason = "Set by sprawl init 2026-11-25: current size plus 15%. Owner to review."
+budget_lines = 12512
+reason = "Raised 2026-12-07 from 10691: test suite grew to 10880 lines (+15% headroom). Owner to review."
 
 [[module]]
 name = "agent-wire-src"
